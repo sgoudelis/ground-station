@@ -17,36 +17,42 @@ connection on a single failed read, so tracking stopped until the operator press
 CONNECT again. The second behaviour meant that during tracking the rotator never moved,
 although `rotctld` received and accepted every move command.
 
-## What Ground Station does
+## What Ground Station can do
 
-- **Transient position errors are retried.** A position read that returns `RPRT -8`
-  or `RPRT -5` is repeated up to `GS_ROTATOR_POSITION_RETRIES` times, with a pause of
-  `GS_ROTATOR_POSITION_RETRY_DELAY` seconds, before the read is treated as failed.
-  An `RPRT` line is a complete reply, so the TCP stream stays in sync and retrying is
-  safe. Any other error behaves exactly as before. The connect-time ping also accepts
-  these two codes, because they prove that `rotctld` is answering.
-- **Optional quiet period before move commands.** When
+All of the following is **opt-in**. With none of the variables below set, the rotator
+code behaves exactly as before: same commands, same timing, same errors and log messages.
+
+- **Retry transient position errors.** When `GS_ROTATOR_POSITION_RETRIES` is greater
+  than zero, a position read that returns `RPRT -8` or `RPRT -5` is repeated up to that
+  many times, with a pause of `GS_ROTATOR_POSITION_RETRY_DELAY` seconds. An `RPRT`
+  line is a complete reply, so the TCP stream stays in sync and retrying is safe. The
+  last attempt uses the original error handling, so a persistent failure is reported
+  exactly as before. With retries enabled, the connect-time ping also accepts these two
+  codes, because they prove that `rotctld` is answering.
+- **Quiet period before move commands.** When
   `GS_ROTATOR_MOVE_QUIET_SECONDS` is greater than zero, the controller waits until that
   many seconds have passed since the previous command before sending `P` (tracking
   moves, manual moves and coordinate parking). The wait happens while the device lock
-  is held, so no position poll can slip in between. It is disabled by default.
-- **Configurable position polling.** The station hardware worker polls the rotator
-  position every `GS_ROTATOR_POLL_SECONDS` seconds (minimum and default 1).
+  is held, so no position poll can slip in between.
+- **Slower position polling.** The station hardware worker polls the rotator position
+  every `GS_ROTATOR_POLL_SECONDS` seconds (minimum and default 1, as before).
 
 ## Environment variables
 
 | Variable | Default | Effect |
 |---|---|---|
-| `GS_ROTATOR_POSITION_RETRIES` | `3` | Extra attempts for a position read that fails with `RPRT -8` or `RPRT -5`. `0` disables retries. |
+| `GS_ROTATOR_POSITION_RETRIES` | `0` | Extra attempts for a position read that fails with `RPRT -8` or `RPRT -5`. `0` disables retries. |
 | `GS_ROTATOR_POSITION_RETRY_DELAY` | `0.3` | Seconds between those attempts. |
 | `GS_ROTATOR_MOVE_QUIET_SECONDS` | `0` | Minimum silence on the rotator connection before a move command. `0` disables the wait. |
 | `GS_ROTATOR_POLL_SECONDS` | `1` | Position polling interval of the hardware worker. Values below 1 are raised to 1. |
 
-The variables are read when the rotator controller or hardware worker starts, so
-restart the container after changing them. With Docker, pass them with `-e`:
+Invalid values are ignored and the default is used. The variables are read when the
+rotator controller or hardware worker starts, so restart the container after changing
+them. With Docker, pass them with `-e`:
 
 ```bash
 docker run ... \
+  -e GS_ROTATOR_POSITION_RETRIES=3 \
   -e GS_ROTATOR_MOVE_QUIET_SECONDS=1.5 \
   ghcr.io/sgoudelis/ground-station:<version>
 ```
@@ -56,6 +62,8 @@ docker run ... \
 - Start `rotctld` with Hamlib defaults: `rotctld -m 603 -r <serial port> -s 9600 -t 4533`.
   Custom `-C timeout=...,post_write_delay=...` values made the RTC-200 lose its first
   reply on every query, so each read took about 2 s instead of 0.2 s.
+- `GS_ROTATOR_POSITION_RETRIES=3`. Transient `RPRT -8` reads then recover on the
+  first retry instead of dropping the rotator connection.
 - `GS_ROTATOR_MOVE_QUIET_SECONDS=1.5`. In tests, gaps of 1 s and more were always
   executed, while shorter gaps were dropped unpredictably.
 - In the rotator settings: disable **Controller supports Stop** (the RTC-200 ignores

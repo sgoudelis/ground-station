@@ -29,6 +29,14 @@ class _TransientPositionError(Exception):
     """A complete RPRT reply that is worth retrying."""
 
 
+def _env_number(name: str, default: float, minimum: float) -> float:
+    """Read an optional numeric tuning knob; invalid values fall back to the default."""
+    try:
+        return max(minimum, float(os.environ.get(name, default)))
+    except ValueError:
+        return default
+
+
 class StopRejected(RuntimeError):
     """The controller explicitly rejected the standard Hamlib Stop."""
 
@@ -61,20 +69,18 @@ class RotatorController:
         self.writer: Optional[asyncio.StreamWriter] = None
         self.connected = False
         self.timeout = timeout
-        # Transient position errors are retried before the connection is
-        # treated as broken.
-        self.position_retries = max(0, int(os.environ.get("GS_ROTATOR_POSITION_RETRIES", "3")))
-        self.position_retry_delay = max(
-            0.0, float(os.environ.get("GS_ROTATOR_POSITION_RETRY_DELAY", "0.3"))
-        )
-        # Some controllers (e.g. RTC-200) silently drop a move command that
-        # arrives too soon after a previous query. Disabled by default.
-        self.move_quiet_seconds = max(
-            0.0, float(os.environ.get("GS_ROTATOR_MOVE_QUIET_SECONDS", "0"))
-        )
+        # Opt-in tuning for slow controllers (e.g. RTC-200).
+        # Retry position reads that fail with a transient RPRT code.
+        self.position_retries = int(_env_number("GS_ROTATOR_POSITION_RETRIES", 0, 0))
+        self.position_retry_delay = _env_number("GS_ROTATOR_POSITION_RETRY_DELAY", 0.3, 0.0)
+        # Keep the line quiet before a move: some controllers silently drop a
+        # move command that arrives too soon after a previous query.
+        self.move_quiet_seconds = _env_number("GS_ROTATOR_MOVE_QUIET_SECONDS", 0.0, 0.0)
         self._last_command_at = 0.0
 
     async def _wait_quiet_before_move(self):
+        if self.move_quiet_seconds <= 0:
+            return
         remaining = self.move_quiet_seconds - (time.monotonic() - self._last_command_at)
         if remaining > 0:
             await asyncio.sleep(remaining)
@@ -244,9 +250,11 @@ class RotatorController:
                 # Handle different response formats
                 if response.startswith("RPRT"):
                     error_code = int(response.split()[1])
-                    # rotctld answered: a transient controller error still
-                    # proves the daemon is alive.
-                    return error_code >= 0 or error_code in self._TRANSIENT_RPRT
+                    # With retries enabled, a transient controller error still
+                    # proves that rotctld is answering.
+                    if self.position_retries > 0 and error_code in self._TRANSIENT_RPRT:
+                        return True
+                    return error_code >= 0
 
                 elif response.startswith("get_pos:"):
                     parts = response.split(":")[1].strip().split()
@@ -286,16 +294,15 @@ class RotatorController:
     _TRANSIENT_RPRT = {-5, -8}
 
     async def get_position(self) -> Tuple[float, float]:
-        """Get the current azimuth and elevation, retrying transient RPRT errors."""
-        attempt = 0
-        while True:
+        """Get the current azimuth and elevation.
+
+        When GS_ROTATOR_POSITION_RETRIES is set, transient RPRT errors are retried.
+        The last attempt (the only one by default) uses the original error handling.
+        """
+        for attempt in range(1, self.position_retries + 1):
             try:
-                return await self._get_position_once()
+                return await self._get_position_once(retry_transient=True)
             except _TransientPositionError as e:
-                attempt += 1
-                if attempt > self.position_retries:
-                    self.logger.error(f"Error getting position: {e}")
-                    raise RuntimeError(f"Error getting position: {e}")
                 self.logger.warning(
                     "Transient position error (%s), retry %d/%d",
                     e,
@@ -303,15 +310,16 @@ class RotatorController:
                     self.position_retries,
                 )
                 await asyncio.sleep(self.position_retry_delay)
+        return await self._get_position_once()
 
-    async def _get_position_once(self) -> Tuple[float, float]:
+    async def _get_position_once(self, retry_transient: bool = False) -> Tuple[float, float]:
         try:
             response = await self._send_command("p")
 
             # Handle various response formats
             if response.startswith("RPRT"):
                 error_code = int(response.split()[1])
-                if error_code in self._TRANSIENT_RPRT:
+                if retry_transient and error_code in self._TRANSIENT_RPRT:
                     raise _TransientPositionError(response)
                 if error_code < 0:
                     raise RuntimeError(f"Error getting position: {response}")

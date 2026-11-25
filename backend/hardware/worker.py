@@ -25,10 +25,13 @@ async def run_device(connection, kind, device_id, details, epoch, parent_pid):
         connection.send({"request_id": request["request_id"], **reply})
 
     last_poll = 0.0
-    # Slow controllers (e.g. RTC-200) choke on frequent get_pos queries.
+    # Opt-in: poll slow rotator controllers less often (default 1 s).
     poll_seconds = 1.0
     if kind == "rotator":
-        poll_seconds = max(1.0, float(os.environ.get("GS_ROTATOR_POLL_SECONDS", "1")))
+        try:
+            poll_seconds = max(1.0, float(os.environ.get("GS_ROTATOR_POLL_SECONDS", "1")))
+        except ValueError:
+            poll_seconds = 1.0
     try:
         while os.getppid() == parent_pid:
             while connection.poll():
