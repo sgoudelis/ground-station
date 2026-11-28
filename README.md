@@ -473,8 +473,6 @@ The SDR architecture uses a pub/sub pattern (IQ Broadcaster) to separate IQ acqu
 *   **Data Decoders** (AFSK) for signal decoding
     *   **UI Audio Stream** for live monitoring in browser
 
-> **Note:** The signal processing components (demodulators, broadcasters, decoders) were developed with assistance from Claude AI (Anthropic) to handle complex DSP algorithms. These components are clearly marked in the source code and are licensed under GPL-3.0 like the rest of the project.
-
 ## IQ Recording & Playback
 
 Ground Station includes comprehensive IQ recording and playback capabilities using the [SigMF (Signal Metadata Format)](https://github.com/gnuradio/SigMF) standard:
@@ -715,13 +713,6 @@ for device-specific udev rules, USB passthrough, and verification steps.
 ## Contributing
 
 We welcome contributions! Please see the [CONTRIBUTING.md](CONTRIBUTING.md) file for details on how to get started.
-
-## AI-Assisted Development
-
-Ground Station is developed with the assistance of large language model (LLM) coding agents. They are used for tasks
-such as implementation, debugging, testing, documentation, and code review. The project maintainer directs their work,
-manages architectural decisions, serves as the final reviewer of all changes, and remains responsible for what is
-accepted into the project.
 
 ## Sponsorship
 
