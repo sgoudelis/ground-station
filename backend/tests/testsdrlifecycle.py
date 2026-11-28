@@ -161,6 +161,42 @@ def _tuning_manager():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("protocol", [None, "udp", "tcp"])
+async def test_new_remote_stream_uses_saved_transport_instead_of_tuning_payload(
+    monkeypatch, protocol
+):
+    manager = _new_manager()
+    manager.sio.enter_room = AsyncMock()
+    manager._create_ready_waiter = Mock(return_value=None)
+    manager._wait_until_sdr_ready = AsyncMock()
+    manager._monitor_data_queue = AsyncMock()
+    monkeypatch.setattr(processlifecycle, "_load_soapy_worker_process", Mock(return_value=Mock()))
+    monkeypatch.setattr(processlifecycle.multiprocessing, "Queue", queue.Queue)
+    monkeypatch.setattr(
+        processlifecycle.multiprocessing, "Process", Mock(return_value=Mock(pid=42))
+    )
+    monkeypatch.setattr(processlifecycle, "IQBroadcaster", Mock())
+    device = {
+        "id": "radio",
+        "type": "soapysdrremote",
+        "driver": "rtlsdr",
+        "host": "radio.example.org",
+        "port": 55132,
+    }
+    if protocol is not None:
+        device["stream_protocol"] = protocol
+
+    # This shared startup path is used by browser sessions and observations.
+    await manager._start_sdr_process(
+        device, {"stream_protocol": "tcp" if protocol != "tcp" else "udp"}, "viewer"
+    )
+    info = manager.processes["radio"]
+    assert info["config_queue"].get_nowait()["stream_protocol"] == (protocol or "udp")
+    assert info["config"]["stream_protocol"] == (protocol or "udp")
+    await asyncio.sleep(0)  # Drain the mocked queue-monitor task.
+
+
+@pytest.mark.asyncio
 async def test_tuning_burst_restarts_decoders_once_after_latest_hardware_ack():
     manager, info = _tuning_manager()
     manager._restart_decoder_async = AsyncMock()

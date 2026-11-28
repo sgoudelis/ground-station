@@ -262,7 +262,12 @@
     "server_host": "Hostname oder IP-Adresse des Servers",
     "soapy_discovery_subtitle": "Server und Geräte suchen und anschließend das ausgewählte SDR auf Fähigkeiten abfragen.",
     "tx_antenna_ports": "TX-Antennen-Ports",
-    "scan_task_summary": "{{status}} · {{duration}}"
+    "scan_task_summary": "{{status}} · {{duration}}",
+    "stream_protocol": "Stream-Transport",
+    "stream_protocol_help": "UDP ist die Standardeinstellung. Wählen Sie TCP, wenn UDP-Streaming mit Docker Desktop, NAT oder Firewalls fehlschlägt. Änderungen gelten ab dem nächsten Streaming-Start.",
+    "cancel_discovery": "Suche abbrechen",
+    "cancelling_discovery": "Suche wird abgebrochen…",
+    "cancel_discovery_failed": "Die Suche konnte nicht abgebrochen werden. Versuchen Sie es erneut."
   },
   "shared": {
     "all": "Alle",

@@ -68,3 +68,25 @@ Open <http://localhost:7002>. To update, pull again, recreate the test container
 and reuse its named data volume. Give concurrent containers separate volumes.
 Enter network SDR addresses explicitly; USB forwarding and multicast discovery
 require additional Windows/WSL setup.
+
+For remote SoapySDR receivers, edit the SDR definition and select **TCP** in
+**Stream transport**, next to the port, if UDP streaming fails under
+Docker Desktop, NAT, or a firewall. UDP remains the default for new and existing
+definitions. The choice is saved per receiver, included in database backups,
+and applies when streaming next starts, including scheduled observations.
+Retuning and sample-rate changes retain that stream's selected transport.
+
+Device discovery and control can succeed while UDP samples time out if the
+network translates the UDP ports negotiated by SoapyRemote. TCP opens an
+outbound connection to the server's data port and avoids that port mismatch.
+The `tcp://` server address selects the control connection and does not by
+itself enable TCP IQ streaming. Servers behind a firewall must also allow
+the dynamically allocated TCP data connection.
+
+USB receivers attached to Windows are not automatically available to Linux
+containers. Forward the device into WSL 2 using
+[usbipd-win](https://learn.microsoft.com/windows/wsl/connect-usb), verify that
+the Docker Desktop Linux environment can see it, then expose its USB device
+nodes to the container. `--device` or `/dev/bus/usb` mappings only work after
+those Linux nodes exist; adding them alone cannot forward a Windows USB device.
+Keep the USB mapping and permissions specific to the receiver where possible.

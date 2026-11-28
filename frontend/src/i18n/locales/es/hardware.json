@@ -262,7 +262,12 @@
     "soapy_discovery_subtitle": "Detecte servidores y dispositivos y luego sondee el SDR seleccionado para leer sus capacidades.",
     "tx_antenna_ports": "Puertos de antena TX",
     "scan_task_summary": "{{status}} · {{duration}}",
-    "manual_server": "Manuel"
+    "manual_server": "Manuel",
+    "stream_protocol": "Transporte de la transmisión",
+    "stream_protocol_help": "UDP es la opción predeterminada. Elija TCP si la transmisión UDP falla con Docker Desktop, NAT o cortafuegos. Los cambios se aplican la próxima vez que se inicia la transmisión.",
+    "cancel_discovery": "Cancelar búsqueda",
+    "cancelling_discovery": "Cancelando búsqueda…",
+    "cancel_discovery_failed": "No se pudo cancelar la búsqueda. Inténtelo de nuevo."
   },
   "shared": {
     "all": "Todos",

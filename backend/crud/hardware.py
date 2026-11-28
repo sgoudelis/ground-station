@@ -59,6 +59,14 @@ def _normalize_camera_type(value: object) -> str:
     return normalized
 
 
+def _normalize_stream_protocol(value: object) -> str:
+    """Older SDR definitions omit transport and keep SoapyRemote's UDP default."""
+    protocol = "udp" if value is None else str(value).strip().lower()
+    if protocol not in ("udp", "tcp"):
+        raise ValueError("stream_protocol must be 'udp' or 'tcp'")
+    return protocol
+
+
 def _normalize_antenna_labels(value: object) -> dict:
     """
     Normalize persisted user antenna labels.
@@ -703,6 +711,7 @@ async def add_sdr(session: AsyncSession, data: dict) -> dict:
                     raise AssertionError("Field 'port' is required for TCP type SDRs")
 
         data["antenna_labels"] = _normalize_antenna_labels(data.get("antenna_labels"))
+        data["stream_protocol"] = _normalize_stream_protocol(data.get("stream_protocol"))
 
         new_sdr = SDRs(**{key: value for key, value in data.items() if hasattr(SDRs, key)})
 
@@ -758,6 +767,9 @@ async def edit_sdr(session: AsyncSession, data: dict) -> dict:
 
         if not sdr:
             return {"success": False, "error": f"SDR with id {sdr_id} not found"}
+
+        if "stream_protocol" in data:
+            data["stream_protocol"] = _normalize_stream_protocol(data["stream_protocol"])
 
         # Update fields dynamically from the input data
         for key, value in data.items():

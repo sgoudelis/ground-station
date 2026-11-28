@@ -48,6 +48,7 @@ class SDRConfig:
     ppm_error: Optional[Number] = None
     loop_playback: Optional[bool] = None
     sdr_settings: Optional[Dict[str, Any]] = None
+    stream_protocol: Optional[str] = None
 
     def to_dict(self) -> Dict[str, Any]:
         payload: Dict[str, Any] = {
@@ -84,6 +85,8 @@ class SDRConfig:
             payload["connection_type"] = self.connection_type
         if self.driver is not None:
             payload["driver"] = self.driver
+        if self.stream_protocol is not None:
+            payload["stream_protocol"] = self.stream_protocol
         if self.soapy_agc is not None:
             payload["soapy_agc"] = self.soapy_agc
         if self.offset_freq is not None:

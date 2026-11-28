@@ -182,7 +182,17 @@ def soapysdr_remote_worker_process(
         hostname = config.get("host", "127.0.0.1")
         port = config.get("port", 55132)
 
-        # The format should be 'remote:host=HOSTNAME:port=PORT,driver=DRIVER,serial=SERIAL'
+        stage = "configuring remote stream transport"
+        stream_protocol = config.get("stream_protocol") or "udp"
+        if stream_protocol not in ("udp", "tcp"):
+            raise ValueError("stream_protocol must be 'udp' or 'tcp'")
+        # Port translation can break SoapyRemote's negotiated UDP endpoints.
+        # TCP opens the data connection outward and avoids that mismatch.
+        # Reuse these arguments for every stream recreation after tuning.
+        stream_args = {"remote:prot": stream_protocol}
+        logger.info("Remote SoapySDR stream transport: %s", stream_protocol)
+
+        # Control always uses TCP; setupStream selects the IQ transport separately.
         device_args = f"remote=tcp://{hostname}:{port},driver=remote,remote:driver={driver}"
 
         # Add a serial number if provided
@@ -355,7 +365,7 @@ def soapysdr_remote_worker_process(
 
         # Set up the streaming
         stage = "setting up RX stream"
-        rx_stream = sdr.setupStream(SOAPY_SDR_RX, SOAPY_SDR_CF32)
+        rx_stream = sdr.setupStream(SOAPY_SDR_RX, SOAPY_SDR_CF32, [], stream_args)
 
         # Now check MTU - after setupStream but before activateStream
         try:
@@ -476,7 +486,9 @@ def soapysdr_remote_worker_process(
                                 default_bandwidth = read_bandwidth(sdr, SOAPY_SDR_RX, channel)
 
                             # Setup stream again with a new sample rate
-                            rx_stream = sdr.setupStream(SOAPY_SDR_RX, SOAPY_SDR_CF32)
+                            rx_stream = sdr.setupStream(
+                                SOAPY_SDR_RX, SOAPY_SDR_CF32, [], stream_args
+                            )
                             sdr.activateStream(rx_stream)
 
                             # Number of samples required for each iteration
@@ -497,7 +509,9 @@ def soapysdr_remote_worker_process(
                             actual_freq = sdr.getFrequency(SOAPY_SDR_RX, channel)
 
                             # Restart stream with the new frequency
-                            rx_stream = sdr.setupStream(SOAPY_SDR_RX, SOAPY_SDR_CF32)
+                            rx_stream = sdr.setupStream(
+                                SOAPY_SDR_RX, SOAPY_SDR_CF32, [], stream_args
+                            )
                             sdr.activateStream(rx_stream)
 
                             logger.info(
@@ -572,7 +586,9 @@ def soapysdr_remote_worker_process(
                             actual_freq = sdr.getFrequency(SOAPY_SDR_RX, channel)
 
                             # Restart stream with new frequency
-                            rx_stream = sdr.setupStream(SOAPY_SDR_RX, SOAPY_SDR_CF32)
+                            rx_stream = sdr.setupStream(
+                                SOAPY_SDR_RX, SOAPY_SDR_CF32, [], stream_args
+                            )
                             sdr.activateStream(rx_stream)
 
                             logger.info(

@@ -29,6 +29,7 @@ import {
     CircularProgress,
     Divider,
     FormControl,
+    FormHelperText,
     IconButton,
     InputAdornment,
     InputLabel,
@@ -78,6 +79,7 @@ import {toRowSelectionModel, toSelectedIds} from '../../utils/datagrid-selection
 import SelectionActionBar from './selection-action-bar.jsx';
 import SoapyProbeControls from './soapy-probe-controls.jsx';
 import SoapyServersPanel from './soapy-servers-panel.jsx';
+import {stopBackgroundTask, taskStopped} from '../tasks/tasks-slice.jsx';
 
 // SDR type field configurations with default values
 const sdrTypeFields = {
@@ -132,6 +134,7 @@ const sdrTypeFields = {
             host: '',
             port: 55132,
             name: 'SoapySDR Remote',
+            stream_protocol: 'udp',
             frequency_min: 24,
             frequency_max: 1800,
             driver: '',
@@ -318,6 +321,11 @@ export default function SDRsPage() {
     const [selectedAirspyDevice, setSelectedAirspyDevice] = useState('');
     const [deleteConfirmText, setDeleteConfirmText] = useState('');
     const [discovering, setDiscovering] = useState(false);
+    const [discoveryTaskId, setDiscoveryTaskId] = useState(null);
+    const [cancellingDiscovery, setCancellingDiscovery] = useState(false);
+    const [discoveryCancelFailed, setDiscoveryCancelFailed] = useState(false);
+    const discoveryRequestGeneration = useRef(0);
+    const discoveryStopInFlight = useRef(false);
     const [manualSoapyServer, setManualSoapyServer] = useState(false);
     const [probing, setProbing] = useState(false);
     const [autoProbeRequest, setAutoProbeRequest] = useState(null);
@@ -354,12 +362,22 @@ export default function SDRsPage() {
     const rowSelectionModel = useMemo(() => toRowSelectionModel(selected), [selected]);
     const isEditing = Boolean(formValues.id);
     const isLocalSoapyProbeLoading = formValues.type === 'soapysdrlocal' && loadingLocalSDRs;
+    const acknowledgedDiscoveryStatus = backgroundTasks[discoveryTaskId]?.status;
+    // The start acknowledgement may arrive before the shared task event.
+    const acknowledgedDiscoveryRunning = Boolean(discoveryTaskId
+        && (!acknowledgedDiscoveryStatus || acknowledgedDiscoveryStatus === 'running'));
+    useEffect(() => {
+        // Forget finished IDs before task-history pruning removes their records.
+        if (discoveryTaskId && acknowledgedDiscoveryStatus && acknowledgedDiscoveryStatus !== 'running') {
+            setDiscoveryTaskId(null);
+        }
+    }, [discoveryTaskId, acknowledgedDiscoveryStatus]);
     const isSoapyServerDiscoveryRunning = useMemo(
         () =>
-            Object.values(backgroundTasks).some(
+            acknowledgedDiscoveryRunning || Object.values(backgroundTasks).some(
                 (task) => task?.status === 'running' && isSoapyDiscoveryTask(task)
             ),
-        [backgroundTasks]
+        [backgroundTasks, acknowledgedDiscoveryRunning]
     );
     // The scan keeps running after its start request has been acknowledged.
     const isRemoteSoapyDiscoveryLoading = formValues.type === 'soapysdrremote'
@@ -368,7 +386,8 @@ export default function SDRsPage() {
         && soapyServerQuery.status === 'loading';
     const isDialogSoapyDiscoveryLoading = isRemoteSoapyDiscoveryLoading
         || isRemoteSoapyQueryLoading || isLocalSoapyProbeLoading;
-    const dialogDiscoveryLabel = isRemoteSoapyQueryLoading ? t('sdr.querying_server')
+    const dialogDiscoveryLabel = isRemoteSoapyDiscoveryLoading && cancellingDiscovery ? t('sdr.cancelling_discovery')
+        : isRemoteSoapyQueryLoading ? t('sdr.querying_server')
         : isLocalSoapyProbeLoading ? t('sdr.probing_local') : t('sdr.discovering_servers');
     const formServerKey = getSoapyServerKey(formValues.host, formValues.port);
     const currentServerQuery = soapyServerQuery.endpoint === formServerKey ? soapyServerQuery : null;
@@ -402,6 +421,8 @@ export default function SDRsPage() {
         () => soapyDiscoveryTasks.find((task) => task?.status === 'running') || null,
         [soapyDiscoveryTasks]
     );
+    const cancellableDiscoveryTaskId = runningSoapyDiscoveryTask?.task_id
+        || (acknowledgedDiscoveryRunning ? discoveryTaskId : null);
     const latestSoapyDiscoveryTask = useMemo(() => {
         if (soapyDiscoveryTasks.length === 0) return null;
         return [...soapyDiscoveryTasks].sort((a, b) => {
@@ -504,17 +525,59 @@ export default function SDRsPage() {
     }, [dispatch, formValues.type, loadingLocalAirspySDRs, openAddDialog, socket]);
 
     const handleStartSoapyDiscovery = async () => {
-        if (!socket || discovering || isSoapyServerDiscoveryRunning || isRemoteSoapyQueryLoading) return;
+        if (!socket || discovering || cancellingDiscovery || isSoapyServerDiscoveryRunning || isRemoteSoapyQueryLoading) return;
+        const generation = ++discoveryRequestGeneration.current;
+        setDiscoveryTaskId(null);
+        setDiscoveryCancelFailed(false);
         setDiscovering(true);
         try {
-            await dispatch(startSoapySDRDiscovery({ socket })).unwrap();
+            const result = await dispatch(startSoapySDRDiscovery({ socket })).unwrap();
+            if (generation === discoveryRequestGeneration.current) {
+                setDiscoveryTaskId(result.task_id || null);
+            }
         } catch (error) {
-            console.error('Failed to start SoapySDR discovery:', error);
-            toast.error(t('sdr.discovery_failed', 'Failed to start SoapySDR discovery'));
+            if (generation === discoveryRequestGeneration.current) {
+                setCancellingDiscovery(false);
+                console.error('Failed to start SoapySDR discovery:', error);
+                toast.error(t('sdr.discovery_failed', 'Failed to start SoapySDR discovery'));
+            }
         } finally {
-            setDiscovering(false);
+            if (generation === discoveryRequestGeneration.current) setDiscovering(false);
         }
     };
+
+    useEffect(() => {
+        // A click before startup finishes records intent. Either the task event
+        // or the start acknowledgement supplies the ID needed to stop the worker.
+        if (!cancellingDiscovery || discoveryStopInFlight.current) return;
+        if (!cancellableDiscoveryTaskId) {
+            // The scan may finish naturally before a queued cancellation gets its ID.
+            if (!discovering) setCancellingDiscovery(false);
+            return;
+        }
+        discoveryStopInFlight.current = true;
+        const taskId = cancellableDiscoveryTaskId;
+        dispatch(stopBackgroundTask({socket, task_id: taskId})).unwrap()
+            .then(() => {
+                // A late start reply must not revive the cancelled scan's overlay.
+                discoveryRequestGeneration.current += 1;
+                setDiscovering(false);
+                setDiscoveryTaskId(null);
+                // Stop confirmation is authoritative even if its event is delayed.
+                // Preserve terminal event metadata if it has already arrived.
+                dispatch((taskDispatch, getState) => {
+                    const task = getState().backgroundTasks?.tasks?.[taskId];
+                    if (!task || task.status === 'running') {
+                        taskDispatch(taskStopped({task_id: taskId, name: 'SoapySDR Discovery'}));
+                    }
+                });
+            })
+            .catch(() => setDiscoveryCancelFailed(true))
+            .finally(() => {
+                discoveryStopInFlight.current = false;
+                setCancellingDiscovery(false);
+            });
+    }, [cancellingDiscovery, cancellableDiscoveryTaskId, discovering, dispatch, socket]);
 
     const handleQuerySoapyServer = () => {
         if (!socket || isDialogFormInputsDisabled) return;
@@ -664,6 +727,7 @@ export default function SDRsPage() {
                             event.stopPropagation();
                             dispatch(setFormValues({
                                 ...params.row,
+                                stream_protocol: params.row.stream_protocol || 'udp',
                                 antenna_labels: normalizeAntennaLabels(params.row.antenna_labels),
                             }));
                             dispatch(setOpenAddDialog(true));
@@ -908,6 +972,7 @@ export default function SDRsPage() {
     const handleSubmit = () => {
         const payload = {
             ...formValues,
+            stream_protocol: formValues.type === 'soapysdrremote' ? (formValues.stream_protocol || 'udp') : 'udp',
             antenna_labels: getPersistedAntennaLabels(),
         };
 
@@ -1639,9 +1704,43 @@ export default function SDRsPage() {
                 }
             }
 
-            // Discovered and saved SoapyRemote endpoints already include their port.
-            if (!config.excludeFields.includes('port')
-                && (selectedType !== 'soapysdrremote' || (!isEditing && useManualSoapyServer))) {
+            if (selectedType === 'soapysdrremote') {
+                fields.push(
+                    <Box key="soapy-connection-row">
+                        <Box sx={{display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 1.5}}>
+                            <TextField
+                                name="port"
+                                label={t('sdr.port')}
+                                fullWidth
+                                size="small"
+                                type="number"
+                                onChange={handleChange}
+                                value={getFieldValue('port')}
+                                error={Boolean(validationErrors.port)}
+                                disabled={isEditing || !useManualSoapyServer}
+                                required
+                            />
+                            <FormControl fullWidth size="small" disabled={isDialogFormInputsDisabled}>
+                                <InputLabel id="sdr-stream-protocol-label">{t('sdr.stream_protocol')}</InputLabel>
+                                <Select
+                                    name="stream_protocol"
+                                    labelId="sdr-stream-protocol-label"
+                                    label={t('sdr.stream_protocol')}
+                                    value={getFieldValue('stream_protocol') || 'udp'}
+                                    onChange={handleChange}
+                                    aria-describedby="sdr-stream-protocol-help"
+                                >
+                                    <MenuItem value="udp">UDP</MenuItem>
+                                    <MenuItem value="tcp">TCP</MenuItem>
+                                </Select>
+                            </FormControl>
+                        </Box>
+                        <FormHelperText id="sdr-stream-protocol-help">
+                            {t('sdr.stream_protocol_help')}
+                        </FormHelperText>
+                    </Box>
+                );
+            } else if (!config.excludeFields.includes('port')) {
                 fields.push(
                     <TextField
                         key="port"
@@ -2079,6 +2178,7 @@ export default function SDRsPage() {
                                         if (selectedRow) {
                                             dispatch(setFormValues({
                                                 ...selectedRow,
+                                                stream_protocol: selectedRow.stream_protocol || 'udp',
                                                 antenna_labels: normalizeAntennaLabels(selectedRow.antenna_labels),
                                             }));
                                             dispatch(setOpenAddDialog(true));
@@ -2205,6 +2305,25 @@ export default function SDRsPage() {
                                     <Stack spacing={2} alignItems="center" role="status">
                                         <CircularProgress aria-label={dialogDiscoveryLabel}/>
                                         <Typography variant="body2">{dialogDiscoveryLabel}</Typography>
+                                        {isRemoteSoapyDiscoveryLoading && (
+                                            <>
+                                                {discoveryCancelFailed && (
+                                                    <Alert severity="error">{t('sdr.cancel_discovery_failed')}</Alert>
+                                                )}
+                                                <CapsButton
+                                                    variant="outlined"
+                                                    size="small"
+                                                    disabled={cancellingDiscovery}
+                                                    onClick={() => {
+                                                        setDiscoveryCancelFailed(false);
+                                                        setCancellingDiscovery(true);
+                                                    }}
+                                                    sx={{pointerEvents: 'auto'}}
+                                                >
+                                                    {cancellingDiscovery ? t('sdr.cancelling_discovery') : t('sdr.cancel_discovery')}
+                                                </CapsButton>
+                                            </>
+                                        )}
                                     </Stack>
                                 </Box>
                             )}

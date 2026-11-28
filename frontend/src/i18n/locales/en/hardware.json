@@ -270,7 +270,12 @@
     "tx_antenna_ports": "TX Antenna Ports",
     "antenna_labels_title": "Antenna Port Labels",
     "antenna_labels_subtitle": "Internal port names are probed from hardware. Labels are your own reminders.",
-    "antenna_label": "Label"
+    "antenna_label": "Label",
+    "stream_protocol": "Stream transport",
+    "stream_protocol_help": "UDP is the default. Choose TCP if UDP streaming fails behind Docker Desktop, NAT, or firewalls. Changes apply the next time streaming starts.",
+    "cancel_discovery": "Cancel discovery",
+    "cancelling_discovery": "Cancelling discovery…",
+    "cancel_discovery_failed": "Could not cancel discovery. Try again."
   },
   "common": {
     "type_delete_to_confirm": "Type DELETE to confirm"

@@ -270,7 +270,12 @@
     "server_host": "Ονομα κεντρικού ή διεύθυνση IP του διακομιστή",
     "soapy_discovery_subtitle": "Εντοπίστε διακομιστές και συσκευές και στη συνέχεια εξετάστε τον επιλεγμένο SDR για τις δυνατοότητες του.",
     "tx_antenna_ports": "Θύρες κεραίας TX",
-    "scan_task_summary": "{{status}} · {{duration}}"
+    "scan_task_summary": "{{status}} · {{duration}}",
+    "stream_protocol": "Πρωτόκολλο μεταφοράς ροής",
+    "stream_protocol_help": "Το UDP είναι η προεπιλογή. Επιλέξτε TCP αν η ροή μέσω UDP αποτυγχάνει σε Docker Desktop ή πίσω από NAT ή τείχος προστασίας. Οι αλλαγές εφαρμόζονται την επόμενη φορά που ξεκινά η ροή.",
+    "cancel_discovery": "Ακύρωση αναζήτησης",
+    "cancelling_discovery": "Ακύρωση αναζήτησης…",
+    "cancel_discovery_failed": "Δεν ήταν δυνατή η ακύρωση της αναζήτησης. Δοκιμάστε ξανά."
   },
   "common": {
     "type_delete_to_confirm": "Πληκτρολογήστε DELETE για επιβεβαίωση"

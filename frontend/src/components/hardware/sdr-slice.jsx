@@ -263,6 +263,7 @@ const defaultSDR = {
     type: '',
     serial: '',
     driver: '',
+    stream_protocol: 'udp',
     antenna_labels: {},
     frequency_min: 24,
     frequency_max: 1800,
@@ -421,16 +422,15 @@ const sdrsSlice = createSlice({
                 state.error = action.payload;
             })
             .addCase(startSoapySDRDiscovery.pending, (state) => {
-                state.loading = true;
+                // The dialog tracks scan startup/running state separately so a
+                // confirmed stop can unlock it before a delayed start reply.
                 state.error = null;
                 state.status = 'loading';
             })
             .addCase(startSoapySDRDiscovery.fulfilled, (state) => {
-                state.loading = false;
                 state.status = 'succeeded';
             })
             .addCase(startSoapySDRDiscovery.rejected, (state, action) => {
-                state.loading = false;
                 state.status = 'failed';
                 state.error = action.payload;
             })

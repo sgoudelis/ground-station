@@ -262,7 +262,12 @@
     "max_frequency_mhz": "Frequenza massima (MHz)",
     "refresh_airspy_devices": "Aggiorna i dispositivi Airspy",
     "no_airspy_devices": "Nessun dispositivo Airspy locale rilevato. Collega un dispositivo e aggiorna.",
-    "configured": "Configurato"
+    "configured": "Configurato",
+    "stream_protocol": "Trasporto del flusso",
+    "stream_protocol_help": "UDP è il protocollo predefinito. Scegli TCP se lo streaming UDP non funziona con Docker Desktop, NAT o firewall. Le modifiche vengono applicate al successivo avvio del flusso.",
+    "cancel_discovery": "Annulla ricerca",
+    "cancelling_discovery": "Annullamento della ricerca…",
+    "cancel_discovery_failed": "Impossibile annullare la ricerca. Riprova."
   },
   "shared": {
     "all": "Tutto",

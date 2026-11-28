@@ -262,7 +262,12 @@
     "server_host": "Nom d'hôte ou adresse IP du serveur",
     "soapy_discovery_subtitle": "Découvrez les serveurs et périphériques, puis sondez le SDR sélectionné pour lire ses capacités.",
     "tx_antenna_ports": "Ports d'antenne TX",
-    "scan_task_summary": "{{status}} · {{duration}}"
+    "scan_task_summary": "{{status}} · {{duration}}",
+    "stream_protocol": "Transport du flux",
+    "stream_protocol_help": "UDP est utilisé par défaut. Choisissez TCP si le flux UDP échoue avec Docker Desktop, un NAT ou un pare-feu. Les modifications prennent effet au prochain démarrage du flux.",
+    "cancel_discovery": "Annuler la recherche",
+    "cancelling_discovery": "Annulation de la recherche…",
+    "cancel_discovery_failed": "Impossible d’annuler la recherche. Réessayez."
   },
   "shared": {
     "all": "Tous",

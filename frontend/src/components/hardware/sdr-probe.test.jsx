@@ -7,7 +7,7 @@ import {expect, it, vi} from 'vitest';
 import {setupTheme} from '../../theme.js';
 import '../../i18n/config.js';
 import sdrReducer, {fetchSDRs, fetchSoapySDRServers, querySoapySDRServer, setFormValues, setOpenAddDialog} from './sdr-slice.jsx';
-import tasksReducer, {taskStarted, taskCompleted} from '../tasks/tasks-slice.jsx';
+import tasksReducer, {taskStarted, taskCompleted, taskStopped} from '../tasks/tasks-slice.jsx';
 import SDRsPage from './sdr-table.jsx';
 
 const {socket} = vi.hoisted(() => ({socket: {emit: vi.fn(), timeout: vi.fn()}}));
@@ -17,6 +17,59 @@ vi.mock('@mui/x-data-grid', () => ({DataGrid: ({rows, columns}) => <div>
         {row.name}{columns.find((column) => column.field === 'row_actions').renderCell({row})}
     </div>)}
 </div>, gridClasses: {}}));
+
+it.each([undefined, 'udp', 'tcp'])('saves and reopens a remote receiver transport (%s)', async (protocol) => {
+    const store = configureStore({reducer: {
+        sdrs: sdrReducer, backgroundTasks: () => ({tasks: {}}),
+    }});
+    let radios = [{
+        id: 'remote-radio', type: 'soapysdrremote', name: 'Remote receiver',
+        host: 'radio.example.org', port: 55132, driver: 'rtlsdr', serial: 'ABC',
+        frequency_min: 24, frequency_max: 1700,
+        ...(protocol ? {stream_protocol: protocol} : {}),
+    }];
+    // A previous form's TCP choice must not leak into an older definition.
+    store.dispatch(setFormValues({stream_protocol: 'tcp'}));
+    store.dispatch(fetchSDRs.fulfilled(radios, 'load'));
+    let saved;
+    socket.emit.mockImplementation((_event, request, reply) => {
+        if (request.cmd === 'edit-sdr') {
+            saved = request.data;
+            radios = [saved];
+            reply({success: true, data: radios});
+        } else reply({success: true, data: request.cmd === 'get-sdrs' ? radios : {}});
+    });
+    render(<Provider store={store}><ThemeProvider theme={setupTheme('dark')}><SDRsPage/></ThemeProvider></Provider>);
+    const openEditor = () => fireEvent.click(screen.getAllByRole('button', {name: 'Edit'})
+        .find((button) => !button.disabled));
+    openEditor();
+    let dialog = screen.getByRole('dialog');
+    const selector = within(dialog).getByRole('combobox', {name: 'Stream transport'});
+    await waitFor(() => expect(selector).not.toHaveAttribute('aria-disabled', 'true'));
+    expect(selector).toHaveTextContent(protocol === 'tcp' ? 'TCP' : 'UDP');
+    const nextProtocol = protocol === 'tcp' ? 'udp' : 'tcp';
+    fireEvent.mouseDown(selector);
+    fireEvent.click(screen.getByRole('option', {name: nextProtocol.toUpperCase()}));
+    fireEvent.click(within(dialog).getByRole('button', {name: 'Submit'}));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(saved).toMatchObject({id: 'remote-radio', stream_protocol: nextProtocol});
+
+    openEditor();
+    dialog = screen.getByRole('dialog');
+    expect(within(dialog).getByRole('combobox', {name: 'Stream transport'}))
+        .toHaveTextContent(nextProtocol.toUpperCase());
+});
+
+it.each(['soapysdrlocal', 'rtlsdrtcpv3'])('hides remote stream transport for %s receivers', (type) => {
+    const store = configureStore({reducer: {
+        sdrs: sdrReducer, backgroundTasks: () => ({tasks: {}}),
+    }});
+    store.dispatch(setFormValues({id: 'radio', type, name: 'Other receiver', serial: 'ABC'}));
+    store.dispatch(setOpenAddDialog(true));
+    socket.emit.mockImplementation((_event, _request, reply) => reply({success: true, data: {}}));
+    render(<Provider store={store}><ThemeProvider theme={setupTheme('dark')}><SDRsPage/></ThemeProvider></Provider>);
+    expect(screen.queryByRole('combobox', {name: 'Stream transport'})).not.toBeInTheDocument();
+});
 
 it('adds antenna ports from a dialog probe while preserving the name and custom labels', async () => {
     const store = configureStore({reducer: {
@@ -175,6 +228,86 @@ it.each([false, true])('starts discovery on remote type selection unless a scan 
     expect(discoveries).toHaveLength(running ? 0 : 1);
 });
 
+it.each(['acknowledgement', 'event', 'pending-acknowledgement', 'pending-event'])(
+    'cancels the discovery worker and keeps the dialog usable (%s supplies the ID)', async (source) => {
+        const store = configureStore({reducer: {sdrs: sdrReducer, backgroundTasks: tasksReducer}});
+        store.dispatch(taskStarted({task_id: 'unrelated', name: 'Other background task'}));
+        store.dispatch(setOpenAddDialog(true));
+        const scan = {task_id: 'scan', name: 'SoapySDR Discovery'};
+        let startReply, stopReply;
+        const stops = [];
+        socket.emit.mockImplementation((_event, request, reply) => {
+            if (request.cmd === 'background-task.start') startReply = reply;
+            else if (request.cmd === 'background-task.stop') {
+                stops.push(request.data);
+                stopReply = reply;
+            } else reply({success: true, data: {}});
+        });
+        render(<Provider store={store}><ThemeProvider theme={setupTheme('dark')}><SDRsPage/></ThemeProvider></Provider>);
+        const dialog = screen.getByRole('dialog');
+        await waitFor(() => expect(within(dialog).getByRole('combobox', {name: 'SDR Type'}))
+            .not.toHaveAttribute('aria-disabled', 'true'));
+        fireEvent.mouseDown(within(dialog).getByRole('combobox', {name: 'SDR Type'}));
+        fireEvent.click(screen.getByRole('option', {name: 'SoapySDR Remote'}));
+        const supplyId = async () => {
+            await act(async () => {
+                if (source.endsWith('event')) store.dispatch(taskStarted(scan));
+                else startReply({success: true, task_id: 'scan'});
+            });
+        };
+        if (!source.startsWith('pending-')) await supplyId();
+        fireEvent.click(within(dialog).getByRole('button', {name: 'Cancel discovery'}));
+        expect(within(dialog).getByRole('button', {name: 'Cancelling discovery…'})).toBeDisabled();
+        if (source.startsWith('pending-')) {
+            expect(stops).toHaveLength(0);
+            await supplyId();
+        }
+        await waitFor(() => expect(stops).toEqual([{task_id: 'scan', timeout: 5}]));
+        expect(within(dialog).getByRole('textbox', {name: 'Name'})).toBeDisabled();
+        await act(async () => stopReply({success: true, task_id: 'scan'}));
+        expect(dialog).toBeInTheDocument();
+        expect(within(dialog).queryByRole('progressbar')).not.toBeInTheDocument();
+        expect(within(dialog).getByRole('textbox', {name: 'Name'})).toBeEnabled();
+        expect(store.getState().backgroundTasks.tasks.scan.status).toBe('stopped');
+        expect(store.getState().backgroundTasks.tasks.unrelated.status).toBe('running');
+        if (source.endsWith('event')) {
+            // A delayed start acknowledgement cannot bring back the stopped scan.
+            await act(async () => startReply({success: true, task_id: 'scan'}));
+            expect(within(dialog).queryByRole('progressbar')).not.toBeInTheDocument();
+        }
+        expect(stops).toHaveLength(1);
+    }
+);
+
+it('keeps discovery running after a failed cancellation and allows retry', async () => {
+    const store = configureStore({reducer: {sdrs: sdrReducer, backgroundTasks: tasksReducer}});
+    store.dispatch(taskStarted({task_id: 'scan', name: 'SoapySDR Discovery'}));
+    store.dispatch(setFormValues({type: 'soapysdrremote', name: 'Keep my receiver'}));
+    store.dispatch(setOpenAddDialog(true));
+    const stops = [];
+    socket.emit.mockImplementation((_event, request, reply) => {
+        if (request.cmd === 'background-task.stop') stops.push(reply);
+        else reply({success: true, data: {}});
+    });
+    render(<Provider store={store}><ThemeProvider theme={setupTheme('dark')}><SDRsPage/></ThemeProvider></Provider>);
+    const dialog = screen.getByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('button', {name: 'Cancel discovery'}));
+    await waitFor(() => expect(stops).toHaveLength(1));
+    await act(async () => stops[0]({success: false, error: 'Worker is still stopping'}));
+    expect(within(dialog).getByRole('alert')).toHaveTextContent('Could not cancel discovery. Try again.');
+    expect(within(dialog).getByRole('textbox', {name: 'Name'})).toBeDisabled();
+    fireEvent.click(within(dialog).getByRole('button', {name: 'Cancel discovery'}));
+    await waitFor(() => expect(stops).toHaveLength(2));
+    await act(async () => {
+        store.dispatch(taskStopped({task_id: 'scan', duration: 12.5}));
+        stops[1]({success: true, task_id: 'scan'});
+    });
+    expect(within(dialog).queryByRole('progressbar')).not.toBeInTheDocument();
+    expect(within(dialog).getByRole('textbox', {name: 'Name'})).toBeEnabled();
+    expect(store.getState().sdrs.formValues.name).toBe('Keep my receiver');
+    expect(store.getState().backgroundTasks.tasks.scan.duration).toBe(12.5);
+});
+
 it.each([false, true])('queries a manual server and retains its devices after discovery refresh (other servers: %s)', async (hasDiscoveredServer) => {
     const store = configureStore({reducer: {sdrs: sdrReducer, backgroundTasks: tasksReducer}});
     const discovered = {found: {ip: 'radio.local', port: 55132, name: 'Discovered server', sdrs: [
@@ -227,7 +360,7 @@ it.each([false, true])('queries a manual server and retains its devices after di
         await act(async () => store.dispatch(fetchSoapySDRServers.fulfilled(discovered, 'refresh')));
         fireEvent.mouseDown(within(dialog).getByRole('combobox', {name: 'SoapySDR Server'}));
         fireEvent.click(screen.getByRole('option', {name: /Discovered server/}));
-        expect(within(dialog).queryByRole('spinbutton', {name: 'Port'})).not.toBeInTheDocument();
+        expect(within(dialog).getByRole('spinbutton', {name: 'Port'})).toBeDisabled();
         expect(store.getState().sdrs.formValues.port).toBe(55132);
         fireEvent.mouseDown(within(dialog).getByRole('combobox', {name: 'SDR Device'}));
         expect(screen.getByRole('option', {name: 'Discovered radio :: FOUND'})).toBeInTheDocument();

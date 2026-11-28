@@ -384,6 +384,8 @@ class SDRs(Base):
     port = Column(Integer, nullable=True)
     type = Column(Enum(SDRType), nullable=True)
     driver = Column(String, nullable=True)
+    # Store transport with the receiver so interactive and scheduled streams agree.
+    stream_protocol = Column(String(3), nullable=False, default="udp", server_default="udp")
     antenna_labels = Column(JsonField, nullable=True)
     frequency_min = Column(Integer, nullable=True)
     frequency_max = Column(Integer, nullable=True)

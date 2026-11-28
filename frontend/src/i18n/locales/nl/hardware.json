@@ -262,7 +262,12 @@
     "server_host": "Hostname of IP-adres van de server",
     "soapy_discovery_subtitle": "Ontdek servers en apparaten en ondervraag daarna de gekozen SDR voor mogelijkheden.",
     "tx_antenna_ports": "TX-antennepoorten",
-    "scan_task_summary": "{{status}} · {{duration}}"
+    "scan_task_summary": "{{status}} · {{duration}}",
+    "stream_protocol": "Streamtransport",
+    "stream_protocol_help": "UDP is de standaardinstelling. Kies TCP als UDP-streaming mislukt met Docker Desktop, NAT of firewalls. Wijzigingen gelden vanaf de volgende keer dat de stream wordt gestart.",
+    "cancel_discovery": "Zoeken annuleren",
+    "cancelling_discovery": "Zoeken wordt geannuleerd…",
+    "cancel_discovery_failed": "Het zoeken kon niet worden geannuleerd. Probeer het opnieuw."
   },
   "shared": {
     "all": "Alles",

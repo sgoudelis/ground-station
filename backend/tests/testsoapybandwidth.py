@@ -126,9 +126,9 @@ def test_driver_rounding_and_failure_are_reported_with_readback():
     assert apply(receiver, 5e6)["error"] == "Device rejected the filter"
 
 
-@pytest.mark.parametrize("kind", ["local", "remote"])
+@pytest.mark.parametrize("kind,protocol", [("local", None), ("remote", None), ("remote", "tcp")])
 @pytest.mark.parametrize("selection", ["auto", 6e6])
-def test_worker_reapplies_bandwidth_after_sample_rate_reset(monkeypatch, kind, selection):
+def test_worker_reapplies_bandwidth_after_sample_rate_reset(monkeypatch, kind, protocol, selection):
     pytest.importorskip("SoapySDR")
     worker = importlib.import_module(f"workers.soapysdr{kind}worker")
     stopped = threading.Event()
@@ -152,7 +152,7 @@ def test_worker_reapplies_bandwidth_after_sample_rate_reset(monkeypatch, kind, s
     receiver.getFrequency = lambda *_args: 1090e6
     receiver.getGain = lambda *_args: 48
     receiver.hasDCOffsetMode = lambda *_args: False
-    receiver.setupStream = lambda *_args: object()
+    receiver.setupStream = Mock(return_value=object())
     receiver.readStream = read
     for method in (
         "setFrequency",
@@ -173,6 +173,8 @@ def test_worker_reapplies_bandwidth_after_sample_rate_reset(monkeypatch, kind, s
         "sample_rate": 4e6,
         "sdr_settings": {"bandwidth": selection},
     }
+    if protocol is not None:
+        config["stream_protocol"] = protocol
     configs, messages = queue.Queue(), queue.Queue()
     configs.put(config)
     # Both updates omit settings; the frequency update must not erase the mode
@@ -194,3 +196,25 @@ def test_worker_reapplies_bandwidth_after_sample_rate_reset(monkeypatch, kind, s
     expected = 5e6 if selection == "auto" else selection
     assert [item["actual_hz"] for item in bandwidth_updates] == [expected, 6e6]
     assert [item["sample_rate"] for item in bandwidth_updates] == [4e6, 6e6]
+    if kind == "remote":
+        # Initial setup, retuning, and changing rate must all retain TCP;
+        # reverting to the driver's UDP default silently loses samples on NAT.
+        assert receiver.setupStream.call_count >= 3
+        for call in receiver.setupStream.call_args_list:
+            assert call.args[3] == {"remote:prot": "tcp" if protocol else "udp"}
+
+
+def test_remote_worker_rejects_invalid_transport_before_opening_device(monkeypatch):
+    pytest.importorskip("SoapySDR")
+    worker = importlib.import_module("workers.soapysdrremoteworker")
+    device = Mock()
+    monkeypatch.setattr(worker, "SoapySDR", SimpleNamespace(Device=device))
+    configs, messages = queue.Queue(), queue.Queue()
+    configs.put({"sdr_id": "radio", "stream_protocol": "none"})
+
+    worker.soapysdr_remote_worker_process(configs, messages, threading.Event())
+
+    device.assert_not_called()
+    errors = [item for item in messages.queue if item["type"] == "error"]
+    assert errors
+    assert "stream_protocol" in str(errors)

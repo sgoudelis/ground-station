@@ -270,7 +270,12 @@
     "no_uhd_devices": "未检测到本地 UHD/USRP 设备。请连接设备后刷新。",
     "no_antenna_ports_found": "所选设备未返回任何天线端口。",
     "rx_antenna_ports": "接收天线端口",
-    "tx_antenna_ports": "发射天线端口"
+    "tx_antenna_ports": "发射天线端口",
+    "stream_protocol": "流传输协议",
+    "stream_protocol_help": "默认使用 UDP。如果在 Docker Desktop、NAT 或防火墙环境下 UDP 流传输失败，请选择 TCP。更改将在下次启动流传输时生效。",
+    "cancel_discovery": "取消发现",
+    "cancelling_discovery": "正在取消发现…",
+    "cancel_discovery_failed": "无法取消发现，请重试。"
   },
   "common": {
     "type_delete_to_confirm": "输入 DELETE 以确认"

@@ -718,6 +718,13 @@ class ProcessLifecycleManager:
                 ppm_error=sdr_config.get("ppm_error"),
                 loop_playback=sdr_config.get("loop_playback", True),
                 sdr_settings=sdr_config.get("sdr_settings") or {},
+                # The saved definition owns the connection transport, including
+                # observation starts; browser tuning updates must not override it.
+                stream_protocol=(
+                    sdr_device.get("stream_protocol") or "udp"
+                    if connection_type == "soapysdrremote"
+                    else None
+                ),
             ).to_dict()
 
             if not worker_process:
