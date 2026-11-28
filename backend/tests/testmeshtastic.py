@@ -20,7 +20,7 @@ from tests.testtelemetryflow import decoder
 
 pytestmark = pytest.mark.unit
 
-# Captured on rfbox5, EU_868 LongFast. Keep ciphertext to exercise the actual
+# Captured using EU_868 LongFast. Keep ciphertext to exercise the actual
 # Meshtastic AES key, sender/packet-ID byte order and application wire layout.
 POSITION = bytes.fromhex(
     "ffffffff99e20820094bf14d610800049d713938121cc125eb6837b28f18b7ea45f2fc"

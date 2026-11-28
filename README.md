@@ -602,6 +602,8 @@ docker build \
 
 Pre-built multi-architecture Docker images are available for each release. For detailed instructions on using a specific release, see the [Releases page](https://github.com/sgoudelis/ground-station/releases).
 
+Maintainers can publish test images to a configured container registry. See [Development images](docs/DEVELOPMENT_IMAGES.md) for CI configuration, build tags, and Windows setup.
+
 ### Pull the image
 
 ```bash

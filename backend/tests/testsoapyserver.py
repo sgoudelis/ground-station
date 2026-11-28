@@ -2,7 +2,8 @@
 
 import asyncio
 import logging
-from unittest.mock import AsyncMock
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -116,3 +117,27 @@ async def test_server_query_preserves_native_result_status(monkeypatch, status):
         soapysdrbrowser, "query_sdrs_with_python_module", AsyncMock(return_value=([], status))
     )
     assert await soapysdrbrowser.query_server_for_sdrs("radio.local", 55132) == ([], status)
+
+
+@pytest.mark.parametrize(
+    "host,port,url",
+    [
+        ("radio.example", 55132, "tcp://radio.example:55132"),
+        ("192.0.2.10", 55133, "tcp://192.0.2.10:55133"),
+        ("2001:db8::5", 55132, "tcp://[2001:db8::5]:55132"),
+        ("[2001:db8::5]", 55133, "tcp://[2001:db8::5]:55133"),
+    ],
+)
+def test_native_query_targets_explicit_server_without_discovery(monkeypatch, host, port, url):
+    enumerate_devices = Mock(return_value=RADIOS)
+    monkeypatch.setattr(
+        soapysdrbrowser,
+        "SoapySDR",
+        SimpleNamespace(Device=SimpleNamespace(enumerate=enumerate_devices)),
+    )
+    monkeypatch.setattr(soapysdrbrowser, "HAS_SOAPYSDR", True)
+
+    assert soapysdrbrowser._query_with_soapysdr_module(host, port) == RADIOS
+
+    # Without the plugin's remote URL, enumeration silently uses discovery.
+    enumerate_devices.assert_called_once_with({"driver": "remote", "remote": url})

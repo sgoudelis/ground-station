@@ -78,7 +78,7 @@ The received headers report CR4/5 and a payload CRC. The transmitter database
 currently supplies SF8/BW125 in its description; set sync 0x34 explicitly.
 
 The full 43.122688-second, 2 MS/s recording was run through the new worker in
-an isolated directory on rfbox5. It produced 13 independent CRC-valid packets
+an isolated test directory. It produced 13 independent CRC-valid packets
 (12 × 107 bytes and 1 × 87 bytes), 1371 payload bytes, matching the previous
 independent decode byte-for-byte. This does not establish a satellite rule of
 13 packets per beacon or an application-level relationship between the packets.
@@ -96,7 +96,7 @@ are included in performance counters.
 GNU Radio with `gr-lora_sdr` is required (already included in the Docker image).
 If its imports fail, the registry reports LoRa as unavailable. Native ABI problems
 must be fixed in that installation. The development workstation's installation
-currently aborts even after a standalone import; the rfbox5 container passes the
+currently aborts even after a standalone import; the reference test container passes the
 native regression tests.
 
 Run from `backend/`:
@@ -111,7 +111,7 @@ limits. The compact fixture's provenance is in `tests/fixtures/lora/README.md`.
 
 Validation for this change:
 
-- 33 focused backend checks passed in the isolated rfbox5 copy, including six
+- 33 focused backend checks passed in the isolated test checkout, including six
   native receiver scenarios, scheduler mapping, output-directory preservation,
   and IQ/frequency contracts.
 - All 479 frontend tests passed; ESLint passed on the changed frontend files.

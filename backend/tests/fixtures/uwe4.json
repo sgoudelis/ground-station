@@ -1,6 +1,6 @@
 {
  "beacon_1": {
-  "description": "UWE-4 (DP0UWH) AX.25 beacon captured on rfbox5 {'binary': 'fsk_9600baud_20261018_110923_716500.bin', 'binary_path': '/app/backend/data/observations/UWE-4_20261018_110711.gsobs/decoded/fsk_9600baud_20261018_110923_716500.bin'}",
+  "description": "UWE-4 (DP0UWH) AX.25 beacon captured on {'binary': 'fsk_9600baud_20261018_110923_716500.bin', 'binary_path': '/app/backend/data/observations/UWE-4_20261018_110711.gsobs/decoded/fsk_9600baud_20261018_110923_716500.bin'}",
   "packet_hex": "7e888860aaae8a6088a060aaae90e103f025821f0f020101000e2e1f0005af2305ad9f4ea10100f00000031f09760000047f0b5e0b548a006810ab001c102a051100121200141b108b2fec7e",
   "source": "DP0UWH-0",
   "expected_values": {
@@ -29,7 +29,7 @@
   }
  },
  "beacon_2": {
-  "description": "UWE-4 (DP0UWH) AX.25 beacon captured on rfbox5 {'binary': 'fsk_9600baud_20261018_111121_284566.bin', 'binary_path': '/app/backend/data/observations/UWE-4_20261018_110711.gsobs/decoded/fsk_9600baud_20261018_111121_284566.bin'}",
+  "description": "UWE-4 (DP0UWH) AX.25 beacon captured on {'binary': 'fsk_9600baud_20261018_111121_284566.bin', 'binary_path': '/app/backend/data/observations/UWE-4_20261018_110711.gsobs/decoded/fsk_9600baud_20261018_111121_284566.bin'}",
   "packet_hex": "7e888860aaae8a6088a060aaae90e103f02582310f020101000e2e1f0005af23117fa14ea10100f00000031f84760000047f0c5d0b4e96006c102d00d00f12051100101200151a108bc1037e",
   "source": "DP0UWH-0",
   "expected_values": {

@@ -13,10 +13,10 @@
 # You should have received a copy of the GNU General Public License
 # along with this program. If not, see <https://www.gnu.org/licenses/>.
 
-"""GEOSCAN Type-I decoding via Kaitai specs, pinned to real rfbox5 captures.
+"""GEOSCAN Type-I decoding via Kaitai specs, pinned to recorded RF captures.
 
-Expected values come from the legacy table parser as recorded on the rfbox5
-data pool at capture time (see tests/fixtures/geoscan6.json), so the migrated
+Expected values come from the legacy table parser recorded alongside the
+capture data (see tests/fixtures/geoscan6.json), so the migrated
 dispatcher must reproduce them key-for-key. Documented deviations:
 - values key ``obc_activity_raw`` renamed to ``obc_activity``;
 - reserve fields dropped from ``values`` (kept under ``raw_fields``);

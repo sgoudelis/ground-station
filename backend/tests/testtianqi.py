@@ -13,7 +13,7 @@
 # You should have received a copy of the GNU General Public License
 # along with this program. If not, see <https://www.gnu.org/licenses/>.
 
-"""Tianqi (FHRSS) LoRa beacons via tianqi.ksy, pinned to rfbox5 captures.
+"""Tianqi (FHRSS) LoRa beacons via tianqi.ksy, pinned to recorded RF captures.
 
 Layout was recovered by correlating TinyGS raw+parsed pairs with the
 captures' own receive clocks; the strongest invariants are the beacon clock

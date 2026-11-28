@@ -301,7 +301,7 @@ it('adds a discovered device from its server and automatically probes the select
     ], 'load'));
     store.dispatch(querySoapySDRServer.fulfilled({ip: 'radio.local', port: 55133, name: 'Manual server', status: 'active',
         sdrs: [{driver: 'remote', 'remote:driver': 'rtlsdr', serial: 'ABC', label: 'Other server radio'}]}, 'manual'));
-    const servers = {found: {ip: 'radio.local', port: 55132, name: 'rfbox5', status: 'active', sdrs: [
+    const servers = {found: {ip: 'radio.local', port: 55132, name: 'Reference SDR server', status: 'active', sdrs: [
         {driver: 'remote', 'remote:driver': 'rtlsdr', serial: 'ABC', label: 'Configured receiver'},
         {driver: 'remote', 'remote:driver': 'rtlsdr', serial: 'DEF', label: 'New receiver'},
     ]}};
@@ -313,7 +313,7 @@ it('adds a discovered device from its server and automatically probes the select
     });
     render(<Provider store={store}><ThemeProvider theme={setupTheme('dark')}><SDRsPage/></ThemeProvider></Provider>);
     const panel = screen.getByRole('region', {name: 'Remote SoapySDR servers'});
-    fireEvent.click(await within(panel).findByRole('button', {name: /rfbox5/}));
+    fireEvent.click(await within(panel).findByRole('button', {name: /Reference SDR server/}));
     expect(within(panel).getByText('Configured')).toBeVisible();
     expect(within(panel).queryByRole('button', {name: 'Add Configured receiver'})).not.toBeInTheDocument();
     expect(within(panel).getByText('Manual')).toBeVisible();

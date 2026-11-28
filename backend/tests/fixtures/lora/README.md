@@ -1,4 +1,4 @@
-KOSAR 1.5 (NORAD 67264), user-supplied recording on rfbox5:
+KOSAR 1.5 (NORAD 67264), user-supplied reference recording:
 `KOSAR_1_5_433-436_600MHz-20261023_230232_20261023_200232`.
 
 Source: cf32_le, 2 MS/s, center 436.6 MHz, capture start 2026-10-23T20:02:32Z.
@@ -17,7 +17,7 @@ PHY: SF8, BW125 kHz, CR4/5, sync 0x34, explicit header, normal IQ, auto LDRO.
 No satellite application-field interpretations are assumed by these tests.
 
 Narrowband regression (`ufo.npz`, settings and expected bytes in `ufo.json`):
-user-supplied rfbox5 recording
+user-supplied reference recording
 `UFO_10_USA_146_-256_950MHz-20261125_132813_20261125_112813.sigmf-data`.
 The label identifies the recording, not an independently established transmitter.
 Source: cf32_le, 1 MS/s, center 256.95 MHz, capture start 2026-11-25T11:28:13Z.

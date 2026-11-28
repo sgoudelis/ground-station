@@ -6,7 +6,7 @@ meta:
 
 # Tianqi fleet LoRa beacon received on the lora demodulator path (100-byte
 # frame). Offsets recovered by correlating TinyGS raw+parsed pairs
-# (api.tinygs.com /v3/packets) with 62 rfbox5 captures whose packet receive
+# (api.tinygs.com /v3/packets) with 62 reference captures whose packet receive
 # clocks are independent ground truth:
 #  - netId 0xEB, msgTypeId byte, then a u32 BIG-endian beacon clock at @3;
 #    beacon_time + 2018-01-01 epoch matched every capture timestamp within 2s.

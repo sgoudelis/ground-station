@@ -52,8 +52,7 @@ def probes(monkeypatch, tmp_path):
                 @staticmethod
                 def enumerate(args):
                     assert args == {
-                        'driver': 'remote', 'remote:host': '127.0.0.1',
-                        'remote:port': '55132'
+                        'driver': 'remote', 'remote': 'tcp://127.0.0.1:55132'
                     }
                     mode = os.environ.get('SOAPY_TEST_MODE')
                     if mode == 'enumerate-timeout':

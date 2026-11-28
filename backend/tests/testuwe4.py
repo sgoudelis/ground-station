@@ -13,7 +13,7 @@
 # You should have received a copy of the GNU General Public License
 # along with this program. If not, see <https://www.gnu.org/licenses/>.
 
-"""UWE-4 (DP0UWH) beacons via the uwe4.ksy spec, pinned to rfbox5 captures.
+"""UWE-4 (DP0UWH) beacons via the uwe4.ksy spec, pinned to recorded RF captures.
 
 Structure follows the SatNOGS decoders' uwe4.ksy; expected values are the
 engineering readings from the real captured packets (physically checked:

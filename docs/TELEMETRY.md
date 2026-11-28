@@ -116,7 +116,7 @@ against `TelemetryParser.lora_parsers`, registered from
    ```
 
 4. Add labels and units to `presentation.py`, then a parity/routing test using real captured
-   packets where possible (observations on the rfbox5 data pool contain
+   packets where possible (reference observations contain
    decoded `.bin` payloads; USP captures live in `tests/fixtures/umka.json`).
 5. Run: `ALEMBIC_CONTEXT=1 ./venv/bin/pytest -q tests/testkaitai.py`
 
@@ -222,12 +222,12 @@ decoded packets are supported; metadata must identify a supported protocol.
 |---|---|---|
 | `RS52S` | STRATOSAT-TK 1 | `specs/rs52s.ksy` (parity-proven vs old hand-coded parser) |
 | `RS40S` | UMKA-1 (SPUTNIX USP) | `specs/usp_uhf/power/adcs.ksy` bodies + `usp.py` (framing, labels, flag semantics; envelope byte-identical to pre-migration) |
-| `RS18S` | SAKHACUBE-CHOLBON (SPUTNIX USP) | Same USP parser; radio/power beacons and acknowledgements verified against rfbox5 captures in `tests/fixtures/rs18s.json` |
+| `RS18S` | SAKHACUBE-CHOLBON (SPUTNIX USP) | Same USP parser; radio/power beacons and acknowledgements verified against recorded captures in `tests/fixtures/rs18s.json` |
 | `RS67S` / `COLIBRI-S` | Colibri-S GEOSCAN Type-I | `colibri_s.py` (ksy migration planned; same Type-I info layout as `geoscan_type1_info56.ksy`) |
 | `OK0LSR` | LasaSat | `lasarsat.py` (text, stays) |
-| `DP0UWH` | UWE-4 | `specs/uwe4.ksy` (hskp + RF-message payloads; ported from SatNOGS, pinned to rfbox5 captures) |
-| `TIANQI*` (LoRa) | Tianqi fleet (FHRSS) | `specs/tianqi.ksy`; offsets recovered from TinyGS raw+parsed pairs, beacon clock validated vs 62 rfbox5 capture clocks |
-| — | GEOSCAN 66/74 frames | `specs/geoscan_type1_*.ksy` (4 layouts) + `geoscan.py` dispatcher (parity-proven vs legacy tables on 39 rfbox5 GEOSCAN-6 packets) |
+| `DP0UWH` | UWE-4 | `specs/uwe4.ksy` (hskp + RF-message payloads; ported from SatNOGS, pinned to recorded captures) |
+| `TIANQI*` (LoRa) | Tianqi fleet (FHRSS) | `specs/tianqi.ksy`; offsets recovered from TinyGS raw+parsed pairs, beacon clock validated vs 62 reference capture clocks |
+| — | GEOSCAN 66/74 frames | `specs/geoscan_type1_*.ksy` (4 layouts) + `geoscan.py` dispatcher (parity-proven vs legacy tables on 39 recorded GEOSCAN-6 packets) |
 
 ## Contract validation
 

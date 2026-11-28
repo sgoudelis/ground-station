@@ -15,7 +15,7 @@ pytestmark = pytest.mark.unit
     ],
 )
 def test_vector_fetch_uses_csv_table_with_state_columns(monkeypatch, uncertainties):
-    # These state vectors were captured from Horizons on rfbox5. Major bodies
+    # These state vectors were captured from Horizons during a reference observation. Major bodies
     # return n.a. uncertainties; targets with covariance data can return numbers.
     lines = [
         "2461354.704166667, A.D. 2026-Nov-10 04:54:00.0000,"

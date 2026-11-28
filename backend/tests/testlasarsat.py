@@ -22,7 +22,7 @@ from telemetry.parsers.lasarsat import LasarsatAx25Parser
 
 pytestmark = pytest.mark.unit
 
-# AX.25 UI frames captured on rfbox5 on 2026-10-26. The recorder stores one
+# AX.25 UI frames captured during a reference observation on 2026-10-26. The recorder stores one
 # HDLC flag at either end; BaseDecoder removes them before telemetry parsing.
 CAPTURES = {
     "SOL": "7e86a240404040609e966098a6a46103f0534f4c2c313631322c313532352c333135302c323438312c323531322c313430302c3133362c3133342c3133352c3133342c3133362c313334007e",

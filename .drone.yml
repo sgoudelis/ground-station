@@ -4,6 +4,11 @@ name: default
 
 timeout: 360
 
+# Keep branch aliases and production deployment ordered across pushes. The
+# architecture steps within each pipeline can still run concurrently.
+concurrency:
+  limit: 1
+
 platform:
   os: linux
   arch: arm64
@@ -31,13 +36,17 @@ steps:
     depends_on:
       - clone
     environment:
-      DOCKER_HOST: tcp://192.168.60.98:2375
+      DOCKER_HOST:
+        from_secret: docker_host_amd64
+      GS_DATA_DIR:
+        from_secret: ground_station_data_amd64
     when:
       event:
         - push
       branch:
         - main
     commands:
+      - 'test -n "$DOCKER_HOST" && test -n "$GS_DATA_DIR" || { echo "Missing builder or deployment configuration"; exit 1; }'
       # Extract version with proper debugging
       - VERSION_BASE=$(cat backend/server/version.json | grep -o '"version"[[:space:]]*:[[:space:]]*"[^"]*"' | cut -d'"' -f4)
       - echo "Extracted VERSION_BASE=$VERSION_BASE"
@@ -59,7 +68,7 @@ steps:
       - echo "FULL_VERSION=$FULL_VERSION"
 
       # Build the new image for amd64 with build args
-      - docker build --platform linux/amd64 --build-arg GS_ENVIRONMENT=$ENV_TYPE --build-arg GIT_COMMIT=$GIT_SHA --build-arg BUILD_DATE=$BUILD_DATE --build-arg BUILD_VERSION=$FULL_VERSION -t ground-station:$FULL_VERSION .
+      - docker build --platform linux/amd64 --build-arg GS_ENVIRONMENT=$ENV_TYPE --build-arg GIT_COMMIT=$GIT_SHA --build-arg BUILD_DATE=$BUILD_DATE --build-arg BUILD_VERSION=$FULL_VERSION --label io.ground-station.ci=true --label org.opencontainers.image.revision=$DRONE_COMMIT_SHA -t ground-station:$FULL_VERSION .
 
       # Tag the image for Docker Hub
       - docker tag ground-station:$FULL_VERSION sgoudelis/ground-station:$FULL_VERSION
@@ -70,9 +79,9 @@ steps:
       - docker stop --timeout 15 ground-station-prod || true
       - docker rm ground-station-prod || true
 
-      # rfbox5's Docker daemon supplies LAN DNS for private service names. The host
-      # CA bundle must include any private CA used by HTTPS transcription services.
-      - docker run -d --network host --device=/dev/bus/usb --restart=unless-stopped --privileged --name ground-station-prod -v /media/pool1/volumes/ground-station-data:/app/backend/data -v /etc/ssl/certs/ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt:ro -e GS_ENVIRONMENT=$ENV_TYPE -e GR_BUFFER_TYPE=vmcirc_mmap_tmpfile sgoudelis/ground-station:$FULL_VERSION
+      # The Docker daemon supplies deployment-specific DNS. The host CA bundle
+      # includes any private CA used by configured HTTPS services.
+      - docker run -d --network host --device=/dev/bus/usb --restart=unless-stopped --privileged --name ground-station-prod -v "$GS_DATA_DIR:/app/backend/data" -v /etc/ssl/certs/ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt:ro -e GS_ENVIRONMENT=$ENV_TYPE -e GR_BUFFER_TYPE=vmcirc_mmap_tmpfile sgoudelis/ground-station:$FULL_VERSION
 
       # Check that it's running
       - sleep 5
@@ -93,13 +102,17 @@ steps:
     depends_on:
       - clone
     environment:
-      DOCKER_HOST: tcp://192.168.60.52:2375
+      DOCKER_HOST:
+        from_secret: docker_host_arm64
+      GS_DATA_DIR:
+        from_secret: ground_station_data_arm64
     when:
       event:
         - push
       branch:
         - main
     commands:
+      - 'test -n "$DOCKER_HOST" && test -n "$GS_DATA_DIR" || { echo "Missing builder or deployment configuration"; exit 1; }'
       # Extract version with proper debugging
       - VERSION_BASE=$(cat backend/server/version.json | grep -o '"version"[[:space:]]*:[[:space:]]*"[^"]*"' | cut -d'"' -f4)
       - echo "Extracted VERSION_BASE=$VERSION_BASE"
@@ -121,7 +134,7 @@ steps:
       - echo "FULL_VERSION=$FULL_VERSION"
 
       # Build the new image for arm64 (RPi5) with build args
-      - docker build --platform linux/arm64 --build-arg GS_ENVIRONMENT=$ENV_TYPE --build-arg GIT_COMMIT=$GIT_SHA --build-arg BUILD_DATE=$BUILD_DATE --build-arg BUILD_VERSION=$FULL_VERSION -t ground-station:$FULL_VERSION .
+      - docker build --platform linux/arm64 --build-arg GS_ENVIRONMENT=$ENV_TYPE --build-arg GIT_COMMIT=$GIT_SHA --build-arg BUILD_DATE=$BUILD_DATE --build-arg BUILD_VERSION=$FULL_VERSION --label io.ground-station.ci=true --label org.opencontainers.image.revision=$DRONE_COMMIT_SHA -t ground-station:$FULL_VERSION .
 
       # Tag the image
       - docker tag ground-station:$FULL_VERSION sgoudelis/ground-station:$FULL_VERSION-arm64
@@ -133,7 +146,7 @@ steps:
       - docker rm ground-station-prod || true
 
       # Run the new container with the versioned image (use local image, not registry, with host networking for mDNS discovery)
-      - docker run -d --network host --device=/dev/bus/usb --restart=unless-stopped --privileged --name ground-station-prod -v /home/sgoudelis/ground-station-data:/app/backend/data -e GS_ENVIRONMENT=$ENV_TYPE -e GR_BUFFER_TYPE=vmcirc_mmap_tmpfile ground-station:$FULL_VERSION
+      - docker run -d --network host --device=/dev/bus/usb --restart=unless-stopped --privileged --name ground-station-prod -v "$GS_DATA_DIR:/app/backend/data" -e GS_ENVIRONMENT=$ENV_TYPE -e GR_BUFFER_TYPE=vmcirc_mmap_tmpfile ground-station:$FULL_VERSION
 
       # Check that it's running
       - sleep 5
@@ -149,10 +162,97 @@ steps:
       - echo "✅ New container version $FULL_VERSION ($ENV_TYPE) is running on RPi5 host port 7000"
       - docker ps | grep ground-station-prod
 
+  - name: publish-dev-amd64
+    image: docker:cli
+    depends_on:
+      - build-and-deploy-amd64
+    environment:
+      DOCKER_HOST:
+        from_secret: docker_host_amd64
+      GS_DEV_IMAGE:
+        from_secret: dev_image
+      REGISTRY_USERNAME:
+        from_secret: dev_registry_username
+      REGISTRY_TOKEN:
+        from_secret: dev_registry_token
+      REGISTRY_CA:
+        from_secret: dev_registry_ca
+    commands:
+      - sh scripts/devimages.sh publish-main amd64
+    when:
+      event: [push]
+      branch: [main]
+
+  - name: publish-dev-arm64
+    image: docker:cli
+    depends_on:
+      - build-and-deploy-rpi5
+    environment:
+      DOCKER_HOST:
+        from_secret: docker_host_arm64
+      GS_DEV_IMAGE:
+        from_secret: dev_image
+      REGISTRY_USERNAME:
+        from_secret: dev_registry_username
+      REGISTRY_TOKEN:
+        from_secret: dev_registry_token
+      REGISTRY_CA:
+        from_secret: dev_registry_ca
+    commands:
+      - sh scripts/devimages.sh publish-main arm64
+    when:
+      event: [push]
+      branch: [main]
+
+  - name: publish-dev-manifest
+    image: docker:cli
+    depends_on:
+      - publish-dev-amd64
+      - publish-dev-arm64
+    environment:
+      DOCKER_HOST:
+        from_secret: docker_host_amd64
+      GS_DEV_IMAGE:
+        from_secret: dev_image
+      REGISTRY_USERNAME:
+        from_secret: dev_registry_username
+      REGISTRY_TOKEN:
+        from_secret: dev_registry_token
+      REGISTRY_CA:
+        from_secret: dev_registry_ca
+    commands:
+      - sh scripts/devimages.sh manifest
+    when:
+      event: [push]
+      branch: [main]
+
+  - name: publish-feature-amd64
+    image: docker:cli
+    depends_on:
+      - clone
+    environment:
+      DOCKER_HOST:
+        from_secret: docker_host_amd64
+      GS_DEV_IMAGE:
+        from_secret: dev_image
+      REGISTRY_USERNAME:
+        from_secret: dev_registry_username
+      REGISTRY_TOKEN:
+        from_secret: dev_registry_token
+      REGISTRY_CA:
+        from_secret: dev_registry_ca
+    commands:
+      - sh scripts/devimages.sh feature amd64
+    when:
+      event: [push]
+      branch:
+        exclude: [main]
+
   - name: verify-docker-connection
     image: docker:cli
     environment:
-      DOCKER_HOST: tcp://192.168.60.98:2375
+      DOCKER_HOST:
+        from_secret: docker_host_amd64
     commands:
       - docker info
       - echo "Docker connection verified"
@@ -165,7 +265,8 @@ steps:
   - name: docker-auth
     image: docker:cli
     environment:
-      DOCKER_HOST: tcp://192.168.60.98:2375
+      DOCKER_HOST:
+        from_secret: docker_host_amd64
       DOCKER_USERNAME:
         from_secret: docker_username
       DOCKER_PASSWORD:
@@ -183,7 +284,8 @@ steps:
   - name: ghcr-auth
     image: docker:cli
     environment:
-      DOCKER_HOST: tcp://192.168.60.98:2375
+      DOCKER_HOST:
+        from_secret: docker_host_amd64
       GHCR_TOKEN:
         from_secret: ghcr_token
     commands:
@@ -192,6 +294,8 @@ steps:
       - echo "✅ GHCR authentication successful"
     depends_on:
       - docker-auth
+    when:
+      event: [tag]
 
   # AMD64 Build
   - name: build-amd64
@@ -222,14 +326,15 @@ steps:
       daemon_off: true
       custom_dns: 8.8.8.8
     environment:
-      DOCKER_HOST: tcp://192.168.60.98:2375
+      DOCKER_HOST:
+        from_secret: docker_host_amd64
     depends_on:
       - ghcr-auth
     when:
       event:
         - tag
 
-  # ARM64 Build (on remote Jetson Orin)
+  # ARM64 release build
   - name: build-arm64
     image: plugins/docker:21
     timeout: 480
@@ -258,7 +363,8 @@ steps:
       daemon_off: true
       custom_dns: 8.8.8.8
     environment:
-      DOCKER_HOST: tcp://192.168.60.51:2375
+      DOCKER_HOST:
+        from_secret: docker_host_release_arm64
     depends_on:
       - ghcr-auth
     when:

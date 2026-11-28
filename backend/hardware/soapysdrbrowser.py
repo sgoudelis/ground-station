@@ -182,8 +182,10 @@ def _query_with_soapysdr_module(ip, port):
         raise RuntimeError("SoapySDR Python bindings are not installed")
 
     try:
-        # Construct remote device arguments
-        args = {"driver": "remote", "remote:host": ip, "remote:port": str(port)}
+        # SoapyRemote requires a remote URL; remote:host/port are forwarded to
+        # device drivers and otherwise leave enumeration relying on discovery.
+        host = f"[{ip}]" if ":" in ip and not ip.startswith("[") else ip
+        args = {"driver": "remote", "remote": f"tcp://{host}:{port}"}
 
         # Enumerate devices
         results = SoapySDR.Device.enumerate(args)

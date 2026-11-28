@@ -745,7 +745,7 @@ function SidebarFooterAccountPopover() {
         {
             id: 1,
             name: 'Efstratios Goudelis',
-            email: 'sgoudelis@nerv.home',
+            email: 'operator@example.com',
             image: null,
             projects: [
                 {

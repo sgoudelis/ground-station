@@ -1,6 +1,6 @@
 {
  "full_a": {
-  "description": "GEOSCAN-6 rfbox5 capture {'binary': 'gfsk_9600baud_20261017_140424_868333.bin', 'binary_path': '/app/backend/data/observations/GEOSCAN_6_RS92S6_20261017_140142.gsobs/decoded/gfsk_9600baud_20261017_140424_868333.bin'}",
+  "description": "GEOSCAN-6 capture {'binary': 'gfsk_9600baud_20261017_140424_868333.bin', 'binary_path': '/app/backend/data/observations/GEOSCAN_6_RS92S6_20261017_140142.gsobs/decoded/gfsk_9600baud_20261017_140424_868333.bin'}",
   "payload_hex": "10984605bd42486b2d4aa10100004906b4c9b4bab0ca098c4b4a97e83dc3aa43714565c3cd45849f12bfebb84ebd6d31313f515edf3e0000000000003b12203af0b16fbceeb037bc",
   "view": "full",
   "expected_values": {
@@ -91,7 +91,7 @@
   }
  },
  "info_a": {
-  "description": "GEOSCAN-6 rfbox5 capture {'binary': 'gfsk_9600baud_20261017_140424_876876.bin', 'binary_path': '/app/backend/data/observations/GEOSCAN_6_RS92S6_20261017_140142.gsobs/decoded/gfsk_9600baud_20261017_140424_876876.bin'}",
+  "description": "GEOSCAN-6 capture {'binary': 'gfsk_9600baud_20261017_140424_876876.bin', 'binary_path': '/app/backend/data/observations/GEOSCAN_6_RS92S6_20261017_140142.gsobs/decoded/gfsk_9600baud_20261017_140424_876876.bin'}",
   "payload_hex": "015680d36a03106b0077004b106d201600080866000000006d00f40780008000000000ff000000000db620a20693904de686010006000000",
   "view": "info",
   "expected_values": {
@@ -178,7 +178,7 @@
   }
  },
  "full_b": {
-  "description": "GEOSCAN-6 rfbox5 capture {'binary': 'gfsk_9600baud_20261017_140445_315899.bin', 'binary_path': '/app/backend/data/observations/GEOSCAN_6_RS92S6_20261017_140142.gsobs/decoded/gfsk_9600baud_20261017_140445_315899.bin'}",
+  "description": "GEOSCAN-6 capture {'binary': 'gfsk_9600baud_20261017_140445_315899.bin', 'binary_path': '/app/backend/data/observations/GEOSCAN_6_RS92S6_20261017_140142.gsobs/decoded/gfsk_9600baud_20261017_140445_315899.bin'}",
   "payload_hex": "10984605bd43000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
   "view": "full",
   "expected_values": {
@@ -269,7 +269,7 @@
   }
  },
  "info_b": {
-  "description": "GEOSCAN-6 rfbox5 capture {'binary': 'gfsk_9600baud_20261017_140526_207260.bin', 'binary_path': '/app/backend/data/observations/GEOSCAN_6_RS92S6_20261017_140142.gsobs/decoded/gfsk_9600baud_20261017_140526_207260.bin'}",
+  "description": "GEOSCAN-6 capture {'binary': 'gfsk_9600baud_20261017_140526_207260.bin', 'binary_path': '/app/backend/data/observations/GEOSCAN_6_RS92S6_20261017_140142.gsobs/decoded/gfsk_9600baud_20261017_140526_207260.bin'}",
   "payload_hex": "018380d36a031071007a0049106b201600080866000000006d00f40780008000000000ff000000000db620a20693904de68b010006000000",
   "view": "info",
   "expected_values": {

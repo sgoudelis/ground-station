@@ -8,7 +8,7 @@ registered under the base callsign `RS40S`.
 
 SAKHACUBE-CHOLBON (NORAD 67290, AX.25 source `RS18S-1`) uses the same
 radio/power message layouts and is registered under `RS18S`. The October 30,
-2026 rfbox5 observation contains nine combined radio/power packets and four
+2026 reference observation contains nine combined radio/power packets and four
 command acknowledgements; all are handled by the shared USP parser.
 `backend/tests/fixtures/rs18s.json` preserves one beacon and one acknowledgement.
 Its power-system clock reports 2018 while the radio clock matches reception

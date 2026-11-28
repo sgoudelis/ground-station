@@ -25,8 +25,8 @@ center-fit processing in ImageMagick.
   - Note: Pragyan rover artwork used as the Chandrayaan-3 mission icon.
 
 - `curiosity-spacecraft-icon.png`
-  - Source file: `/home/sgoudelis/Downloads/Curiosity Rover (MSL) (Dirty).png` (user-provided local file)
-  - Source URL: user local file (no public URL provided in this update)
+  - Source file: `Curiosity Rover (MSL) (Dirty).png` (user-provided local file)
+  - Source URL: contributor-supplied image; public source URL not recorded
 
 - `dart-spacecraft-icon.png`
   - Source URL: https://upload.wikimedia.org/wikipedia/commons/f/f5/DART_spacecraft_model_2.png
@@ -43,16 +43,16 @@ center-fit processing in ImageMagick.
   - Rights: NASA spacecraft icon asset (see NASA media usage guidelines)
 
 - `euclid-spacecraft-icon.png`
-  - Source file: `/home/sgoudelis/Downloads/euclid.png` (user-provided local file)
-  - Source URL: user local file (no public URL provided in this update)
+  - Source file: `euclid.png` (user-provided local file)
+  - Source URL: contributor-supplied image; public source URL not recorded
 
 - `exomars-spacecraft-icon.png`
-  - Source file: `/home/sgoudelis/Downloads/exomars.png` (user-provided local file)
-  - Source URL: user local file (no public URL provided in this update)
+  - Source file: `exomars.png` (user-provided local file)
+  - Source URL: contributor-supplied image; public source URL not recorded
 
 - `galileo-spacecraft-icon.png`
-  - Source file: `/home/sgoudelis/Downloads/galileo.png` (user-provided local file)
-  - Source URL: user local file (no public URL provided in this update)
+  - Source file: `galileo.png` (user-provided local file)
+  - Source URL: contributor-supplied image; public source URL not recorded
 
 - `hayabusa2-spacecraft-icon.png`
   - Source URL: https://science.nasa.gov/wp-content/uploads/2023/05/hayabusa_2.png
@@ -124,8 +124,8 @@ center-fit processing in ImageMagick.
   - Rights: NASA spacecraft icon asset (see NASA media usage guidelines)
 
 - `solarorbiter-spacecraft-icon.png`
-  - Source file: `/home/sgoudelis/Downloads/Solar_Orbiter.png` (user-provided local file)
-  - Source URL: user local file (no public URL provided in this update)
+  - Source file: `Solar_Orbiter.png` (user-provided local file)
+  - Source URL: contributor-supplied image; public source URL not recorded
 
 - `stereoa-spacecraft-icon.png`
   - Source URL: https://upload.wikimedia.org/wikipedia/commons/2/2b/STEREO_spacecraft_model_2.png
