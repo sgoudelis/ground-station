@@ -21,6 +21,8 @@ from typing import Any, Dict, List, Optional
 
 import SoapySDR
 
+from hardware.soapydrivers import SoapySDRDriverType
+
 # Configure logging
 logger = logging.getLogger("soapysdr-usbenum")
 
@@ -317,25 +319,13 @@ class SoapySDRFormat(Enum):
     CF64 = SoapySDR.SOAPY_SDR_CF64
 
 
-class SoapySDRDriverType(Enum):
-    """Known SoapySDR driver types for USB devices"""
-
-    RTLSDR = "rtlsdr"
-    HACKRF = "hackrf"
-    AIRSPY = "airspy"
-    AIRSPYHF = "airspyhf"
-    BLADERF = "bladerf"
-    SDRPLAY = "sdrplay"
-    LIME = "lime"
-    UHD = "uhd"
-    SOAPYMIRI = "soapyMiri"
-    UNKNOWN = "unknown"
-
-
-def probe_available_usb_sdrs() -> str:
+def probe_available_usb_sdrs(driver: str) -> str:
     """
-    List and return information about all USB-connected SoapySDR devices.
+    List USB-connected SoapySDR devices from one explicitly selected factory.
     Probes each device for supported frequency ranges.
+
+    The caller runs factories in separate bounded processes. An unfiltered
+    native enumeration can hang in an unrelated driver's network discovery.
 
     Returns:
         JSON string containing:
@@ -361,8 +351,7 @@ def probe_available_usb_sdrs() -> str:
     log_messages.append("Enumerating available USB-connected SoapySDR devices")
 
     try:
-        # Enumerate all available devices
-        all_devices = SoapySDR.Device.enumerate()
+        all_devices = SoapySDR.Device.enumerate({"driver": driver})
         log_messages.append(f"Found {len(all_devices)} SoapySDR devices in total")
         log_messages.append(str(all_devices))
 

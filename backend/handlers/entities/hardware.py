@@ -39,6 +39,7 @@ from hardware.parameters import (
     sdr_parameter_lock,
 )
 from hardware.service import hardware
+from hardware.soapydrivers import SoapySDRDriverType
 from hardware.soapysdrbrowser import discovered_servers, query_server_for_sdrs
 from server import runtimestate
 from session.background import background_sessions
@@ -53,6 +54,11 @@ from tracker.runner import (
 )
 
 logger = logging.getLogger("hardware-handler")
+
+# Eleven USB factories finish within the former 35s scan budget even if each
+# stalls. Separate processes also bound hangs while opening a discovered radio.
+LOCAL_SOAPY_DRIVER_TIMEOUT = 8.0
+LOCAL_SOAPY_DRIVER_CONCURRENCY = 4
 
 
 def _decode_subprocess_output(raw: Optional[bytes]) -> str:
@@ -150,76 +156,79 @@ def _compact_soapy_device_rows(sdrs: Any, max_items: int = 12) -> str:
     return ", ".join(rows) if rows else "-"
 
 
+async def _probe_local_soapy_driver(driver: str) -> list:
+    """Keep one native factory's discovery and capability reads isolated."""
+    probe_name = f"local-soapy-probe:{driver}"
+    process = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-c",
+        # Drivers can write native diagnostics during import and interpreter
+        # shutdown. Reserve a separate descriptor for the JSON response.
+        "import os, sys\n"
+        "with os.fdopen(os.dup(sys.stdout.fileno()), 'w') as output:\n"
+        "    os.dup2(sys.stderr.fileno(), sys.stdout.fileno())\n"
+        "    from hardware.soapyenum import probe_available_usb_sdrs\n"
+        "    output.write(probe_available_usb_sdrs(sys.argv[1]))\n",
+        driver,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    # This helper kills, drains and reaps on both timeout and cancellation.
+    stdout, stderr = await communicate_sdr_probe(process, timeout=LOCAL_SOAPY_DRIVER_TIMEOUT)
+    stderr_text = _decode_subprocess_output(stderr)
+    _log_probe_stderr(probe_name, stderr_text)
+    if process.returncode:
+        raise RuntimeError(stderr_text or f"{probe_name} exited with code {process.returncode}")
+    result = json.loads(stdout)
+    _emit_probe_logs(probe_name, result.get("log"))
+    if not result.get("success"):
+        raise RuntimeError(result.get("error") or "Error enumerating local SoapySDR devices")
+    devices = result.get("data")
+    if not isinstance(devices, list):
+        raise ValueError(f"{probe_name} returned invalid device data")
+    return devices
+
+
 async def get_local_soapy_sdr_devices():
-    """Retrieve a list of local SoapySDR devices with frequency range information"""
+    """Return working USB factories' results even if another driver hangs."""
+    logger.info("Probing local SoapySDR devices...")
+    semaphore = asyncio.Semaphore(LOCAL_SOAPY_DRIVER_CONCURRENCY)
 
-    reply: Dict[str, Union[bool, dict, list, str, None]] = {
-        "success": None,
-        "data": None,
-        "error": None,
-    }
-
-    try:
-        logger.info("Probing local SoapySDR devices...")
-        probe_name = "local-soapy-probe"
-        probe_process = await asyncio.create_subprocess_exec(
-            sys.executable,
-            "-c",
-            "from hardware.soapyenum import probe_available_usb_sdrs;"
-            "import json; print(probe_available_usb_sdrs())",
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-
-        try:
-            stdout, stderr = await communicate_sdr_probe(probe_process, timeout=35)
-            stdout_text = _decode_subprocess_output(stdout)
-            stderr_text = _decode_subprocess_output(stderr)
-
-            if probe_process.returncode not in (0, None):
-                logger.error(
-                    "%s exited with return code %s",
-                    probe_name,
-                    probe_process.returncode,
-                )
-            _log_probe_stderr(probe_name, stderr_text)
-
-            if not stdout_text:
-                raise Exception("SoapySDR probe returned empty output")
-
+    async def probe_driver(driver: str):
+        async with semaphore:
             try:
-                result = json.loads(stdout_text)
-            except json.JSONDecodeError as exc:
-                logger.error("%s produced invalid JSON: %s", probe_name, str(exc))
-                logger.error("%s stdout | %s", probe_name, _truncate_log_payload(stdout_text))
-                raise
+                return await _probe_local_soapy_driver(driver)
+            except asyncio.TimeoutError:
+                logger.warning(
+                    "Local SoapySDR driver %s timed out after %ss; keeping other results",
+                    driver,
+                    LOCAL_SOAPY_DRIVER_TIMEOUT,
+                )
+            except Exception as exc:
+                logger.warning("Local SoapySDR driver %s probe failed: %s", driver, exc)
+            return None
 
-            _emit_probe_logs(probe_name, result.get("log"))
-
-            if result.get("success"):
-                result = result.get("data", [])
-            else:
-                probe_error = result.get("error") or "Error enumerating local SoapySDR devices"
-                raise Exception(probe_error)
-
-            reply["success"] = True
-            reply["data"] = result
-            logger.info("Detected %d local SoapySDR device(s)", len(result))
-            _log_probe_antenna_summary(probe_name, result)
-
-        except asyncio.TimeoutError:
-            logger.error("Process timed out while probing USB SDRs")
-            reply["success"] = False
-            reply["error"] = "Operation timed out after 5 seconds"
-
-    except Exception as e:
-        logger.error("Error probing USB SDRs: %s", str(e))
-        logger.exception(e)
-        reply["success"] = False
-        reply["error"] = str(e)
-
+    # TaskGroup waits for every canceled probe to drain and reap its child,
+    # including when other probes are still queued on the semaphore.
+    async with asyncio.TaskGroup() as group:
+        tasks = [
+            group.create_task(probe_driver(driver.value))
+            for driver in SoapySDRDriverType
+            if driver != SoapySDRDriverType.UNKNOWN
+        ]
+    results = [task.result() for task in tasks]
+    successful_results = [result for result in results if result is not None]
+    if not successful_results:
+        return {
+            "success": False,
+            "data": None,
+            "error": "All local SoapySDR driver probes failed; check backend logs for details",
+        }
+    devices = [device for result in successful_results for device in result]
+    logger.info("Detected %d local SoapySDR device(s)", len(devices))
+    _log_probe_antenna_summary("local-soapy-probe", devices)
     logger.info("Done probing local SoapySDR devices")
-    return reply
+    return {"success": True, "data": devices, "error": None}
 
 
 async def get_local_rtl_sdr_devices():

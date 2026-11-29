@@ -70,6 +70,10 @@ Check the device description and VID:PID before binding. For example,
 Share only the receiver, leaving unrelated USB devices alone. Its state should
 change from **Not shared** to **Shared**. Binding requires administrator rights.
 
+Repeat sharing and attachment for each USB receiver you add. Sharing one SDR
+does not forward other SDRs, and an existing container's USB mount does not
+attach a newly connected receiver to Linux.
+
 Continue with one method below to attach the shared receiver. While attached,
 the receiver is used by Linux rather than Windows SDR applications. Use a recent
 Ground Station image with support for your receiver; a Blog V4 needs a
