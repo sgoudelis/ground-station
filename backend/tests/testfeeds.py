@@ -298,7 +298,8 @@ def test_database_migration_adds_feed_tables_without_changing_cached_events(tmp_
     config = Config("alembic.ini")
     command.stamp(config, "b8d2f4a6c9e1")
     command.upgrade(config, "c9e3a5b7d1f2")
-    command.upgrade(config, "head")
+    # This partial database supports only the calendar-feed migration.
+    command.upgrade(config, "d4a8f2c6e0b1")
     with sqlite3.connect(database) as db:
         assert {row[1] for row in db.execute("PRAGMA table_info(calendar_services)")} >= {
             "enabled",
