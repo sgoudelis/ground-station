@@ -9,6 +9,10 @@ operators, satellite enthusiasts, and researchers, it brings orbit visualization
 SDR waterfall analysis, packet and telemetry decoding, scheduled observations, and hardware management into a
 single web interface.
 
+## Getting Started
+
+[Linux / Docker](docs/INSTALLATION.md) · [Windows 11](docs/WINDOWS.md) · [Build from source](docs/BUILDING.md) · [Development & testing](DEVELOPMENT.md)
+
 ## Recent Releases
 
 * **v0.8.32 (2026-11-25):** Narrow LoRa modes now size the receiver filter by physical occupied bandwidth instead of the nominal rate, keeping the full signal inside the passband.
@@ -506,215 +510,11 @@ Ground Station includes an automated observation system for scheduled satellite 
 *   **Status Management:** Track observation status (scheduled, running, completed, failed, cancelled, missed) with automatic cleanup of old entries.
 *   **Session Management:** Automated observations run in isolated internal VFO sessions (namespace: "internal:<observation_id>").
 
-## Getting Started
-
-For development setup, build steps, and testing, see `DEVELOPMENT.md`.
-
 ## Security
 
 Ground Station is intended for hobby use on a trusted private network with trusted
 administrators. Before reporting a vulnerability, read the project's [security policy](SECURITY.md)
 for its supported versions, trust boundaries, and reporting process.
-
-## Application Configuration
-
-Optional **Activity sharing** sends only the existing random installation ID and its deployment
-environment every 12 hours. The first-time wizard offers a checked **Anonymous usage ping** checkbox on
-Station Identity; administrators can turn it off in the **Activity sharing** card at the bottom of **Settings → General**.
-The receiver estimates country from the connection IP without storing the IP and
-retains the ID, environment, country and latest contact indefinitely. Existing installations
-start off. See [activity sharing](docs/usage.md) for scheduling, privacy and local
-state. Ground Station no longer submits hardware census reports.
-
-Ground Station backend runtime options are stored in `backend/data/configs/app_config.json` and are editable in the UI at `Settings -> Settings`.
-
-Configuration precedence is:
-
-1. CLI flags (highest priority)
-2. `app_config.json`
-3. built-in defaults (lowest priority)
-
-The UI also exposes when a value is currently CLI-overridden and whether a change is hot-applied or restart-required.
-
-The Parakeet transcription endpoint is the `parakeet_url` backend setting. It is empty by
-default; set it to the base URL of your Parakeet service in
-`Settings -> Settings -> Transcription` or in `app_config.json`. UI changes apply to new
-transcription workers without a backend restart; direct file edits require a restart. Active
-workers keep their current endpoint until they are stopped and started again. Parakeet
-transcription cannot start until a URL is configured.
-
-For Deepgram and Parakeet transcripts, choose No translation, Google Translate, or
-LibreTranslate in the waterfall transcription options or in a scheduled transcription task.
-New VFOs and tasks default to No translation; existing saved Google selections remain in
-place. Selecting No translation clears the target language and skips translation requests.
-The `libretranslate_url` backend setting is empty by default; set it to your LibreTranslate
-base URL in the same Transcription settings group. The backend queries `/languages` to show
-supported target languages and sends transcript text to `/translate` when LibreTranslate is
-selected. Gemini continues to translate through Gemini. If local translation fails, the
-original transcript is shown; it is never sent to Google as a fallback.
-
-When the transcription source language is Auto, the backend identifies the language from
-recent original transcript text before any Deepgram or Parakeet translation. Gemini text
-is identified only when translation is off. The detected language appears in the
-waterfall subtitle title bar when there is enough text for a confident result; otherwise
-it remains Auto.
-
-`/settings/preferences` is kept as a compatibility route and is now rendered as a tab inside the unified Settings page.
-
-## Docker
-
-### Building from Source
-
-The repository includes a multi-stage `Dockerfile` that builds the React frontend and a Python environment with SDR libraries.
-
-```bash
-docker build -t ground-station .
-
-# Option 1: Standard bridge mode (works for local SDRs)
-docker run --rm -p 7000:7000 --device /dev/bus/usb ground-station
-
-# Option 2: Host networking (required for SoapySDR remote server discovery via mDNS)
-docker run --rm --network host --device /dev/bus/usb ground-station
-```
-
-#### SDRplay build dependency
-
-The image includes the legacy SDRplay RSP API v3.15 required by
-`SoapySDRPlay3`; it does not use SDRplay's current SDRconnect installer, which
-has a different API/installation layout. The Dockerfile downloads a pinned
-archive commit and verifies its SHA-256 before installation. The archive
-contains the v3.15 API's `amd64` and `arm64` libraries, so both Docker target
-architectures remain supported.
-
-The API is proprietary SDRplay software. Review and accept its included EULA
-before building or distributing an image that contains it. To update the
-archive deliberately, provide matching values for both arguments; never update
-only the commit or only the checksum:
-
-```bash
-docker build \
-  --build-arg SDRPLAY_API_ARCHIVE_COMMIT=<immutable-commit> \
-  --build-arg SDRPLAY_API_ARCHIVE_SHA256=<sha256-of-the-codeload-tarball> \
-  -t ground-station .
-```
-
-### Using Pre-built Docker Images
-
-Pre-built multi-architecture Docker images are available for each release. For detailed instructions on using a specific release, see the [Releases page](https://github.com/sgoudelis/ground-station/releases).
-
-Maintainers can publish test images to a configured container registry. See [Development images](docs/DEVELOPMENT_IMAGES.md) for CI configuration, build tags, and Windows setup.
-
-### Pull the image
-
-```bash
-# Latest release tag (recommended)
-docker pull ghcr.io/sgoudelis/ground-station:<version>
-
-# Or pull architecture-specific tags directly
-docker pull ghcr.io/sgoudelis/ground-station:<version>-amd64
-docker pull ghcr.io/sgoudelis/ground-station:<version>-arm64
-```
-
-### Run the container
-
-For Windows 11, see the [Windows setup guide](docs/WINDOWS.md) for Docker Desktop
-with TCP streaming or a WSL 2 Docker Engine setup with verified UDP streaming.
-The examples below use Linux Docker host networking.
-
-**Option 1: With SoapySDR Remote Server Discovery (Recommended)**
-
-Uses host networking to enable mDNS discovery of SoapySDR remote servers:
-
-```bash
-# AMD64
-docker run -d \
-  --platform linux/amd64 \
-  --network host \
-  -e GS_HTTP_PORT=7000 \
-  --name ground-station \
-  --restart unless-stopped \
-  --device=/dev/bus/usb \
-  --privileged \
-  -v /path/to/data:/app/backend/data \
-  ghcr.io/sgoudelis/ground-station:<version>
-
-# ARM64 (Raspberry Pi, etc)
-docker run -d \
-  --platform linux/arm64 \
-  --network host \
-  -e GS_HTTP_PORT=7000 \
-  --name ground-station \
-  --restart unless-stopped \
-  -v /dev:/dev \
-  --privileged \
-  -v /path/to/data:/app/backend/data \
-  ghcr.io/sgoudelis/ground-station:<version>
-```
-
-**Option 2: Standard Bridge Mode (No SoapySDR Remote Discovery)**
-
-Uses standard bridge networking with port mapping:
-
-```bash
-# AMD64
-docker run -d \
-  --platform linux/amd64 \
-  -p 7000:7000 \
-  --name ground-station \
-  --restart unless-stopped \
-  --device=/dev/bus/usb \
-  --privileged \
-  -v /path/to/data:/app/backend/data \
-  ghcr.io/sgoudelis/ground-station:<version>
-
-# ARM64 (Raspberry Pi, etc)
-docker run -d \
-  --platform linux/arm64 \
-  -p 7000:7000 \
-  --name ground-station \
-  --restart unless-stopped \
-  -v /dev:/dev \
-  --privileged \
-  -v /path/to/data:/app/backend/data \
-  ghcr.io/sgoudelis/ground-station:<version>
-```
-
-**Important Notes:**
-- Replace `/path/to/data` with your desired data directory path
-- With host networking, change `GS_HTTP_PORT=7000` to choose the HTTP port (for example, `GS_HTTP_PORT=8080`). Docker ignores `-p` in this mode.
-- With bridge networking, change the host side of `-p 7000:7000` (for example, `-p 8080:7000`). Leave the container port at 7000.
-- The backend stays on `127.0.0.1:7001` inside the container; its port is controlled by the image startup command.
-- Option 1 (host networking) is required for discovery of SoapySDR remote servers via mDNS
-- Option 2 works for local SDRs and all other features
-- For Raspberry Pi hardware, only the Raspberry Pi 5 is recommended
-- For ARM64, using `-v /dev:/dev` ensures all USB devices are accessible
-- Access the web interface at `http://<YOUR_HOST>:7000`, or at the host port selected above.
-- While the backend initializes, a lobby page appears and opens the app automatically when it is ready.
-- For readiness checks, use `GET http://<YOUR_HOST>:<HTTP_PORT>/api/ready`; it returns HTTP 200 only after the backend is serving requests.
-- For TLS reverse-proxy deployments, see [deploy/nginx/README.md](deploy/nginx/README.md)
-
-### Private DNS and HTTPS services in Docker
-
-Docker chooses DNS servers when a container starts; the image does not contain a fixed
-resolver. If your Docker daemon uses public DNS, containers cannot resolve names served
-only by your LAN or VPN DNS. Configure the Docker host's `/etc/docker/daemon.json` with
-`"dns": ["<LAN-DNS-IP>"]`, then restart Docker and verify the containers' resolver settings.
-For a single container using `--network host` on a Linux host with `systemd-resolved`,
-`--dns 127.0.0.53` can instead use the host's DNS stub and its split-DNS routing. With
-bridge networking, use a reachable LAN DNS address: `127.0.0.53` would point at the
-container itself. Recreate the container after changing per-container DNS options.
-
-If a local HTTPS service uses a private certificate authority, DNS alone is not enough.
-Trust that CA inside the container as well. On an Ubuntu host where the CA has been
-installed with `update-ca-certificates`, one option for this Ubuntu-based image is to add
-`-v /etc/ssl/certs/ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt:ro` to
-`docker run`, so the container uses the host's trusted CA bundle.
-
-### Preparing local SDR hardware
-
-For direct USB receivers, the host administrator must configure USB access
-before starting the container. See [Preparing SDR Hardware on the Host](docs/SDR_HOST_SETUP.md)
-for device-specific udev rules, USB passthrough, and verification steps.
 
 ## Contributing
 
@@ -729,7 +529,38 @@ considered through the project's normal process.
 
 ## Acknowledgments
 
-This project uses the SatNOGS API for transmitter information.
+Ground Station builds on the work of open-source maintainers and data providers. Thank you to:
+
+- **[CelesTrak](https://celestrak.org/)** for orbital element feeds,
+  **[SatNOGS](https://db.satnogs.org/api/)** for satellite and transmitter metadata, and
+  **[NASA/JPL Horizons](https://ssd-api.jpl.nasa.gov/doc/horizons.html)** for solar-system ephemerides.
+- **[Skyfield](https://rhodesmill.org/skyfield/)**,
+  **[SGP4](https://pypi.org/project/sgp4/)**, and
+  **[satellite.js](https://github.com/shashwatak/satellite-js)** for orbital propagation and celestial position calculations.
+- **[RTL-SDR](https://osmocom.org/projects/rtl-sdr/wiki)**,
+  **[pyrtlsdr](https://pypi.org/project/pyrtlsdr/)**,
+  **[SoapySDR](https://github.com/pothosware/SoapySDR)**,
+  **[SoapyRemote](https://github.com/pothosware/SoapyRemote)**, and
+  **[UHD](https://github.com/EttusResearch/uhd)** for local and remote receiver access.
+- **[SatDump](https://github.com/SatDump/SatDump)**,
+  **[RS by rs1729](https://github.com/rs1729/RS)**,
+  **[gr-satellites by Daniel Estévez](https://github.com/daniestevez/gr-satellites)**, and
+  **[GNSS-SDR](https://github.com/gnss-sdr/gnss-sdr)** for satellite, radiosonde, and navigation signal decoding.
+- **[SigMF](https://github.com/gnuradio/SigMF)** for the recording metadata standard used for IQ capture and playback.
+- **[Deepgram](https://developers.deepgram.com/)**,
+  **[Google Gemini Live](https://ai.google.dev/gemini-api/docs/live)**,
+  **[Parakeet.cpp](https://github.com/mudler/parakeet.cpp)**, and
+  **[Google Cloud Translation](https://cloud.google.com/translate/docs/reference/rest)** for transcription and translation integrations.
+- **[ARISS](https://www.ariss.org/)** (including its
+  **[international announcements](https://mastodon.hams.social/@ARISS_Intl)**),
+  **[AMSAT](https://www.amsat.org/)**, **[AMSAT-UK](https://amsat-uk.org/)**,
+  **[AMSAT-DL](https://amsat-dl.org/)**, **[AMSAT-F](https://site.amsat-f.org/)**,
+  **[JAMSAT](https://www.jamsat.or.jp/)**, and **[R4UAB](https://r4uab.ru/)** for calendar announcement feeds;
+  **[NOAA SWPC](https://www.swpc.noaa.gov/)** for space weather information; and
+  **[The Space Devs / Launch Library 2](https://thespacedevs.com/llapi)** for launch data.
+
+Thanks also to the maintainers of the frameworks and mapping tools listed under
+[Third-Party Libraries & Technologies](#third-party-libraries--technologies).
 
 Contains information from the [Mictronics Aircraft Database](https://github.com/Mictronics/aircraft-database),
 which is made available under the [ODC Attribution License](https://opendatacommons.org/licenses/by/1-0/).
