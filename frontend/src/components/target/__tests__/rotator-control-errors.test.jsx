@@ -14,7 +14,7 @@ vi.mock('react-i18next', async importOriginal => ({
     ...await importOriginal(), useTranslation: () => ({t: (key, options) => options?.defaultValue ?? key}),
 }));
 
-function setup({rotatorState = 'disconnected'} = {}) {
+function setup({rotatorState = 'disconnected', ownerState} = {}) {
     const initial = reducer(undefined, {type: '@@init'});
     const trackingState = {
         rotator_id: 'original',
@@ -37,7 +37,11 @@ function setup({rotatorState = 'disconnected'} = {}) {
         reducer: {
             targetSatTrack: reducer,
             trackerInstances: () => ({
-                instances: [{tracker_id: 'target-1', rotator_id: 'original', tracking_state: trackingState}],
+                instances: [
+                    {tracker_id: 'target-1', rotator_id: 'original', tracking_state: trackingState},
+                    ...(ownerState ? [{tracker_id: 'target-4', rotator_id: 'hamlib',
+                        tracking_state: {rotator_id: 'hamlib', rotator_state: ownerState}}] : []),
+                ],
             }),
             rotators: () => ({
                 rotators: [
@@ -63,6 +67,7 @@ function setup({rotatorState = 'disconnected'} = {}) {
             connected: true,
             on: vi.fn(),
             off: vi.fn(),
+            emit: (_event, request, ack) => requests.push({request, ack}),
             timeout: () => ({emit: (_event, request, ack) => requests.push({request, ack})}),
         },
     });
@@ -77,6 +82,34 @@ function setup({rotatorState = 'disconnected'} = {}) {
 }
 
 describe('rotator selection errors', () => {
+    it('lets the backend validate a swap when the owner snapshot still says tracking', async () => {
+        const {store, requests} = setup({ownerState: 'tracking'});
+        fireEvent.mouseDown(document.getElementById('rotator-select'));
+        fireEvent.click(screen.getByRole('option', {name: /S\.A\.T\. \(Hamlib\)/}));
+
+        expect(requests).toHaveLength(1);
+        expect(requests[0].request).toEqual({cmd: 'swap-target-rotators',
+            data: {tracker_a_id: 'target-1', tracker_b_id: 'target-4'}});
+        await act(async () => requests[0].ack({success: true, data: {}}));
+        expect(store.getState().targetSatTrack.trackerViews['target-1'].selectedRotator).toBe('hamlib');
+        expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+
+    it('shows an authoritative swap rejection and keeps the previous selection', async () => {
+        const {store, requests} = setup({ownerState: 'disconnected'});
+        fireEvent.mouseDown(document.getElementById('rotator-select'));
+        fireEvent.click(screen.getByRole('option', {name: /S\.A\.T\. \(Hamlib\)/}));
+
+        expect(requests).toHaveLength(1);
+        await act(async () => requests[0].ack({success: false,
+            error: 'swap_requires_disconnected_rotators',
+            message: "Tracker 'target-4' rotator must be disconnected before swapping"}));
+        expect(screen.getByRole('dialog')).toHaveTextContent(
+            "Tracker 'target-4' rotator must be disconnected before swapping"
+        );
+        expect(store.getState().targetSatTrack.trackerViews['target-1'].selectedRotator).toBe('original');
+    });
+
     it('routes manual dialog parking to its target rotator', async () => {
         const {requests} = setup({rotatorState: 'connected'});
         fireEvent.click(screen.getByRole('button', {name: 'rotator_control.manual_control'}));

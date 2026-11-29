@@ -11,6 +11,7 @@ import crud
 from db import AsyncSessionLocal
 from db.models import TrackingState
 from hardware.service import hardware
+from tracker.instances import emit_tracker_instances
 from tracker.operations import operations
 from tracker.runner import get_existing_tracker_manager, get_tracker_supervisor
 
@@ -30,7 +31,7 @@ async def persist_connection(kind, device_id, connected):
         await session.commit()
 
 
-async def detach_producer(owner, kind, device_id):
+async def detach_producer(owner, kind, device_id, *, sio=None):
     identity = hardware.owners.get(owner, {})
     if identity.get("type") not in {"tracker", "observation"}:
         return
@@ -67,11 +68,18 @@ async def detach_producer(owner, kind, device_id):
             observed.setdefault("tracking_state", {})[f"{kind}_state"] = "disconnected"
             observed.setdefault(f"{kind}_data", {}).update(connected=False, tracking=False)
 
+    # A failed handoff may never create an observation slot. Publish the release
+    # itself so existing browsers do not retain the old owner's tracking state.
+    if sio is not None:
+        await emit_tracker_instances(sio)
+
 
 async def start_hardware(sio):
     hardware.epoch = operations.epoch
     hardware.on_snapshot = lambda snapshot: sio.emit("hardware-state", snapshot)
-    hardware.on_release = detach_producer
+    hardware.on_release = lambda owner, kind, device_id: detach_producer(
+        owner, kind, device_id, sio=sio
+    )
     hardware.on_intent = persist_connection
     hardware.start()
     # Device connection intent is independent of targets. Restoring it does not

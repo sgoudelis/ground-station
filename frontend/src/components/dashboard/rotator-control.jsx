@@ -324,21 +324,8 @@ const RotatorControl = React.memo(function RotatorControl({ trackerId: trackerId
         const ownerUsage = rotatorUsageRows.find((row) => row.trackerId !== scopedTrackerId);
         if (ownerUsage) {
             const ownerTrackerId = String(ownerUsage.trackerId || '');
-            const ownerTrackerInstance = trackerInstances.find(
-                (instance) => String(instance?.tracker_id || '') === ownerTrackerId
-            );
-            const ownerRotatorState = ownerTrackerInstance?.tracking_state?.rotator_state;
-            const requesterRotatorState = effectiveTrackingState?.rotator_state;
-            const ownerDisconnected = ownerRotatorState === ROTATOR_STATES.DISCONNECTED;
-            const requesterDisconnected = requesterRotatorState === ROTATOR_STATES.DISCONNECTED;
-            if (!ownerDisconnected || !requesterDisconnected) {
-                showRotatorError(
-                    'Swap requires both targets to have rotators disconnected',
-                    'Failed selecting rotator'
-                );
-                return;
-            }
-
+            // Instance snapshots can lag a failed observation handoff. Let the
+            // backend validate both targets against their current state.
             dispatch(
                 swapTargetRotatorsInBackend({
                     socket,
