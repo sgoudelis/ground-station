@@ -1,82 +1,97 @@
 # Running Ground Station on Windows 11
 
-Ground Station uses its Linux container image on Windows. Choose the networking
-setup according to your remote SDR transport:
+Ground Station runs its Linux container image on Windows. Both setup paths
+below include USB receiver preparation and container access from the start.
 
-| Setup | SoapyRemote transport | Discovery |
+| Method | Local USB SDRs | Remote SoapySDR receivers |
 | --- | --- | --- |
-| Docker Desktop with its WSL 2 backend | Use TCP if UDP times out | Enter the server address manually, or try Desktop host networking |
-| Docker Engine installed directly in a WSL 2 Linux distribution, with mirrored networking and `--network host` | UDP and TCP verified | mDNS discovery verified |
+| [Docker Engine inside WSL 2 (recommended)](#method-1-docker-engine-inside-wsl-2-recommended) | Blog V4 reception and logical reattachment verified | UDP, TCP and mDNS discovery verified with mirrored networking |
+| [Docker Desktop with its WSL 2 backend](#method-2-docker-desktop) | Requires USB/IP setup in Desktop's own VM; SDR reception on this path is not yet verified here | Use TCP if UDP times out; enter the server manually or try Desktop host networking |
 
-Both setups use the same application image and persistent data layout. Docker
-Compose is optional and is not required by these instructions. Remote SDRs do not
-need USB mappings or a privileged container.
+Use the native WSL method for the USB and remote-radio setup verified by this
+project. Docker Desktop remains an alternative, with an additional USB/IP setup
+step described in its method below. Both use the same application image and
+persistent data layout. Docker Compose is not required.
 
-## Docker Desktop
+## USB SDRs
 
-Install Docker Desktop, select Linux containers with the WSL 2 backend, and pull a
-published Ground Station image. Replace `<version>` with a release tag:
+Complete this common Windows preparation before following either method.
+Windows sharing is common to both; each method then explains where to attach
+the receiver and how its container gains access.
 
-```powershell
-$image = "ghcr.io/sgoudelis/ground-station:<version>-amd64"
-docker pull $image
-docker volume create ground-station-data
-docker run -d --name ground-station --restart unless-stopped -p 7002:7000 --mount type=volume,source=ground-station-data,target=/app/backend/data $image
-```
+### Prepare Windows and WSL
 
-Open <http://localhost:7002>. In the SDR definition, choose **Soapy Remote**, enter
-the server address and port, and choose **TCP** in **Stream transport** if UDP
-receives no samples. Use a recent image that includes this transport selector;
-[development images](DEVELOPMENT_IMAGES.md) can be used when testing unreleased
-changes. The selection is saved per SDR; UDP remains the application's default.
-
-Docker Desktop 4.34 and later can enable host networking under **Settings →
-Resources → Network**. When using `--network host`, remove `-p` and set
-`-e GS_HTTP_PORT=7002` to keep that HTTP port. This can improve discovery, but is
-not a guarantee that SoapyRemote UDP will work.
-
-### Why discovery can work while UDP streaming fails
-
-SoapyRemote uses TCP for control and negotiates separate UDP ports for sample
-streaming. Its server expects the client to use the UDP port advertised through
-that control connection. Docker Desktop can send the packets from a different
-Windows-side source port, breaking the initial flow-control acknowledgement.
-
-Desktop host networking still runs through Desktop's Linux environment and
-forwarding layer. WSL mirrored networking by itself does not remove that inner
-layer. A successful discovery or probe checks the control path; verify actual
-reception in the waterfall as well. Increasing buffers or changing only the
-control-port firewall rule does not correct a translated UDP endpoint.
-
-TCP is the simpler option when keeping Docker Desktop. The following setup
-provides a tested UDP alternative while keeping Windows as the host OS.
-
-## UDP with Docker Engine directly inside WSL 2
-
-This setup was verified on Windows 11, WSL 2.7.12, Ubuntu 24.04 LTS, and Docker
-Engine 29.10.1. A remote Airspy delivered 262,144 samples over UDP at 2.5 MS/s;
-TCP and mDNS discovery also worked. This was a bounded reception check, not a
-sustained-throughput benchmark. Other hardware and network policies can require
-additional validation.
-
-The three relevant parts are:
-
-1. Mirrored networking for WSL 2.
-2. Docker Engine running directly inside the Linux distribution.
-3. The Ground Station container using `--network host` on that engine.
-
-### 1. Prepare a dedicated WSL distribution
-
-Use Windows 11 22H2 or newer and an up-to-date WSL installation. In PowerShell:
-
-If WSL is not installed yet, first run `wsl --install --no-distribution` in an
-administrator PowerShell window and restart Windows if prompted. Then update
-WSL and list the installed distributions:
+Use Windows 11 22H2 or newer and an up-to-date WSL installation. If WSL is not
+installed yet, run `wsl --install --no-distribution` in administrator PowerShell
+and restart Windows if prompted. Then run:
 
 ```powershell
 wsl --update
 wsl --list --verbose
 ```
+
+Each method below uses WSL 2. Keep any existing distributions intact.
+
+### Install or update usbipd-win
+
+Use usbipd-win **5.0 or newer**; these steps were verified with **5.3.0**. In
+administrator PowerShell, install it with Windows Package Manager:
+
+```powershell
+winget install --interactive --exact --id dorssel.usbipd-win
+```
+
+For an existing installation, use:
+
+```powershell
+winget upgrade --interactive --exact --id dorssel.usbipd-win
+```
+
+Alternatively, use the signed installer from the
+[official usbipd-win releases](https://github.com/dorssel/usbipd-win/releases).
+Complete any Windows restart requested by the installer. Reopen PowerShell and
+check `usbipd --version`. Older 3.x releases use different commands and should
+be upgraded before following this procedure.
+
+### Share the intended USB receiver
+
+Plug in the SDR and close Windows applications using it. In administrator
+PowerShell, find its BUSID and share it:
+
+```powershell
+usbipd list
+$busId = "4-4" # Replace with the BUSID of your SDR from the list.
+usbipd bind --busid $busId
+usbipd list
+```
+
+Check the device description and VID:PID before binding. For example,
+`0bda:2838` is a common RTL-SDR USB ID; the description can identify a Blog V4.
+Share only the receiver, leaving unrelated USB devices alone. Its state should
+change from **Not shared** to **Shared**. Binding requires administrator rights.
+
+Continue with one method below to attach the shared receiver. While attached,
+the receiver is used by Linux rather than Windows SDR applications. Use a recent
+Ground Station image with support for your receiver; a Blog V4 needs a
+V4-capable Linux driver in the image.
+
+## Method 1: Docker Engine inside WSL 2 (recommended)
+
+This setup was verified on Windows 11, WSL 2.7.12, Ubuntu 24.04 LTS, Docker
+Engine 29.10.1 and usbipd-win 5.3.0. It combines mirrored networking, a native
+Docker Engine, host networking, and USB forwarding into the same WSL environment.
+
+An RTL-SDR Blog V4 delivered 262,144 valid samples at 2.048 MS/s and 100 MHz, including
+another read after logical detach/reattach changed its Linux USB device number.
+A remote Airspy delivered 262,144 samples over UDP at 2.5 MS/s; TCP and mDNS
+also worked. These are bounded reception checks, not sustained-throughput
+benchmarks. Physical unplugging and a full Windows reboot were not part of the
+USB verification.
+
+### 1. Prepare a dedicated WSL distribution
+
+After completing the common Windows and USB preparation above, create the
+Linux distribution that will run both Docker and your USB receivers.
 
 A dedicated Ubuntu 24.04 distribution keeps this setup separate from existing
 Linux environments. With a current WSL version:
@@ -144,7 +159,7 @@ client needed to run prebuilt images:
 
 ```bash
 sudo apt update
-sudo apt install -y ca-certificates curl
+sudo apt install -y ca-certificates curl usbutils
 sudo install -m 0755 -d /etc/apt/keyrings
 sudo curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
 sudo chmod a+r /etc/apt/keyrings/docker.asc
@@ -179,11 +194,33 @@ Desktop, check WSL integration and the selected Docker context before continuing
 The commands here use the rootful engine with `sudo`; adding a separate rootless
 networking layer is outside this verified UDP setup.
 
-### 4. Pull the image and run Ground Station
+### 4. Attach your USB receiver to WSL
 
-Inside Ubuntu, choose a published image tag:
+Keep the Ubuntu terminal open. In a separate PowerShell window, find your
+receiver again and attach the device shared during the common preparation:
 
-If migrating an existing installation, restore its data as described under
+```powershell
+usbipd list
+$busId = "4-4" # Replace with your SDR's current BUSID.
+usbipd attach --wsl --busid $busId
+usbipd list
+```
+
+The receiver should show **Attached**. Back in the Ubuntu terminal, check:
+
+```bash
+lsusb
+```
+
+Look for your receiver's VID:PID. A Blog V4 can appear as
+`Realtek Semiconductor Corp. RTL2838 DVB-T`, with USB ID `0bda:2838`.
+Ground Station's driver identifies the model from its USB strings. If it is
+missing from this list, check the Windows attachment before continuing.
+
+### 5. Pull the image and run Ground Station
+
+Inside Ubuntu, choose a published image tag. If migrating an existing
+installation, restore its data as described under
 [Moving existing Docker Desktop data](#moving-existing-docker-desktop-data)
 before starting this container, and use that restored volume's name below.
 
@@ -191,16 +228,25 @@ before starting this container, and use that restored volume's name below.
 GS_IMAGE="ghcr.io/sgoudelis/ground-station:<version>-amd64"
 sudo docker pull "$GS_IMAGE"
 sudo docker volume create ground-station-data
+sudo install -d -m 0755 /dev/bus/usb
 sudo docker run -d \
   --name ground-station \
   --restart unless-stopped \
   --network host \
   -e GS_HTTP_PORT=7002 \
   --mount type=volume,source=ground-station-data,target=/app/backend/data \
+  --volume /dev/bus/usb:/dev/bus/usb \
+  --device-cgroup-rule='c 189:* rwm' \
   --log-opt max-size=10m \
   --log-opt max-file=3 \
   "$GS_IMAGE"
 ```
+
+The USB bus mount and device rule are included from the first launch. They
+allow newly attached USB devices to appear without recreating the container;
+a fixed mapping to a numbered device can become stale after reconnection.
+This grants access to USB devices attached to WSL. Share only the receivers you
+intend to expose. Ground Station itself does not need `--privileged`.
 
 Do not add `-p` in host mode. Open <http://localhost:7002> on Windows, or
 `http://<WINDOWS-LAN-IP>:7002` from another LAN machine after allowing that port
@@ -213,7 +259,7 @@ configure this separate Linux engine. Install a private registry's CA in Ubuntu
 and its Docker registry trust directory when needed; keep TLS verification enabled.
 See [Docker's CA certificate guidance](https://docs.docker.com/engine/network/ca-certs/).
 
-### 5. Verify reception and LAN access
+### 6. Add your receivers and verify reception
 
 Inside Ubuntu:
 
@@ -222,10 +268,27 @@ curl --fail http://127.0.0.1:7002/api/ready
 sudo docker logs --tail 100 ground-station
 ```
 
-Readiness should return `{"ready":true}`. In Ground Station, discover or enter the
-remote SoapySDR server, save the SDR with **UDP**, and start reception in the
-waterfall. Confirm live sample data, rather than just a successful probe. The
-worker log should report `Remote SoapySDR stream transport: udp`.
+Readiness should return `{"ready":true}`. Open <http://localhost:7002> on Windows.
+
+You can check reception entirely in Ground Station:
+
+1. Open **Hardware → SDRs → Add**.
+2. Choose **RTL-SDR USB**. For a Blog V4, select **V4**.
+3. Wait for the receiver list to load, select your dongle, and save it.
+4. Open the **Waterfall** page, select the receiver you just saved, and press
+   **Play**.
+5. Check that the waterfall scrolls, the spectrum updates, and **FFTs/s** shows
+   a value above zero. These indicate that Ground Station is receiving samples.
+
+If the dongle does not appear, revisit the USB attachment and container setup
+steps above. For a Blog V4, use a recent Ground Station image with V4 support.
+Other supported USB receivers can use their matching USB option or
+**SoapySDR USB**.
+
+To add a remote receiver as well, choose **Soapy Remote**, discover or enter the
+server, and select **UDP** or **TCP**. Start reception in the waterfall and check
+that it updates. For UDP, the worker log should report
+`Remote SoapySDR stream transport: udp`.
 
 Keep Windows and Hyper-V firewalls enabled. If another LAN machine cannot reach
 the UI, allow TCP 7002 from your LAN subnet. For example, in **administrator
@@ -248,7 +311,7 @@ The UI port is separate from the remote server's control and dynamically chosen
 sample ports. Test readiness from another LAN machine and test an actual receiver
 stream before considering the setup complete.
 
-### 6. Start WSL and Docker after Windows login
+### 7. Start WSL and Docker after Windows login
 
 A container restart policy applies after its Docker daemon starts. It does not
 start a stopped WSL distribution. Systemd services alone do not keep WSL alive.
@@ -259,6 +322,8 @@ For automatic startup after login, create this small script inside Ubuntu:
 sudo tee /usr/local/sbin/groundstation-start > /dev/null <<'EOF_START'
 #!/bin/sh
 set -eu
+# Keep the USB mount available before Windows attaches a receiver.
+install -d -m 0755 /dev/bus/usb
 systemctl start docker
 exec /usr/bin/sleep infinity
 EOF_START
@@ -284,6 +349,105 @@ stays **Running** intentionally to keep the distribution alive. This starts the
 application after that Windows user logs in; it is not a service running before
 login. This task was verified running during setup; a full Windows reboot/login
 cycle was not exercised in the validation above.
+
+After a reboot or WSL shutdown, repeat step 4 to attach the USB receiver before
+using it. The login task starts Ground Station; it does not attach USB devices.
+
+## Method 2: Docker Desktop
+
+Complete the common [Windows and USB preparation](#usb-sdrs) first. This method
+runs Ground Station on Docker Desktop's engine, which has its own Linux VM and
+USB/IP setup. It is not the native Ubuntu engine used in Method 1.
+
+### 1. Install Docker Desktop
+
+Install Docker Desktop, select **Linux containers**, and use its **WSL 2 backend**.
+Do not start a second Ground Station instance on the same ports. If moving an
+existing installation, follow [Moving existing Docker Desktop data](#moving-existing-docker-desktop-data)
+and keep the current data safe before switching engines.
+
+### 2. Attach the receiver to Docker Desktop's VM
+
+Docker Desktop does not provide direct USB passthrough. Follow Docker's
+[USB/IP setup instructions](https://docs.docker.com/desktop/features/usbip/)
+to make the shared Windows receiver available inside **Desktop's own VM** before
+starting Ground Station. This setup uses a privileged helper container to reach
+the VM's USB/IP tools; that helper is separate from the Ground Station container.
+
+The `usbipd attach --wsl` command used in Method 1 is not a substitute for checking
+USB access in Desktop's VM. Likewise, adding a device flag alone cannot forward
+a receiver that Desktop's VM cannot see. Confirm that the receiver's Linux USB
+node is available there before continuing with the container command below.
+
+This project's USB reception and reattachment checks cover Method 1. Docker's
+USB/IP instructions describe the Desktop mechanism, but this guide does not yet
+establish SDR compatibility or reception performance through that separate path.
+For the verified USB setup, use Method 1.
+
+### 3. Pull the image and run Ground Station with USB access
+
+In PowerShell, replace `<version>` with a release tag:
+
+```powershell
+$image = "ghcr.io/sgoudelis/ground-station:<version>-amd64"
+docker pull $image
+docker volume create ground-station-data
+docker run -d --name ground-station --restart unless-stopped -p 7002:7000 --mount type=volume,source=ground-station-data,target=/app/backend/data --volume /dev/bus/usb:/dev/bus/usb --device-cgroup-rule "c 189:* rwm" $image
+```
+
+The USB bus mount and device rule are part of this initial launch too. They grant
+access to the USB devices already forwarded into Desktop's VM and allow new
+Linux USB nodes to become visible after reattachment. The Ground Station
+container does not need `--privileged`; Desktop's USB/IP setup helper does.
+
+Open <http://localhost:7002>. In Docker Desktop settings, enable startup at login
+if you want its engine to start automatically; the container restart policy
+applies once that engine starts. USB/IP attachment may need repeating afterward.
+
+### 4. Add your receivers and verify reception
+
+You can check reception entirely in Ground Station:
+
+1. Open **Hardware → SDRs → Add**.
+2. Choose **RTL-SDR USB**. For a Blog V4, select **V4**.
+3. Wait for the receiver list to load, select your dongle, and save it.
+4. Open the **Waterfall** page, select the receiver you just saved, and press
+   **Play**.
+5. Check that the waterfall scrolls, the spectrum updates, and **FFTs/s** shows
+   a value above zero. These indicate that Ground Station is receiving samples.
+
+If the dongle does not appear, revisit the USB attachment and container setup
+steps above. For a Blog V4, use a recent Ground Station image with V4 support.
+Other supported USB receivers can use their matching USB option or
+**SoapySDR USB**.
+
+For remote receivers, choose **Soapy Remote**, enter the server address and port,
+and choose **TCP** in **Stream transport** if UDP receives no samples. Use a
+recent image that includes this selector; [development images](DEVELOPMENT_IMAGES.md)
+can be used when testing unreleased changes. The selection is saved per SDR;
+UDP remains the application's default.
+
+Docker Desktop 4.34 and later can enable host networking under **Settings →
+Resources → Network**. When using `--network host`, remove `-p` and set
+`-e GS_HTTP_PORT=7002` to keep that HTTP port. Retain the USB mount and device
+rule. Host networking can improve discovery but does not establish USB access
+or guarantee that SoapyRemote UDP will work.
+
+### Why discovery can work while UDP streaming fails
+
+SoapyRemote uses TCP for control and negotiates separate UDP ports for sample
+streaming. Its server expects the client to use the UDP port advertised through
+that control connection. Docker Desktop can send the packets from a different
+Windows-side source port, breaking the initial flow-control acknowledgement.
+
+Desktop host networking still runs through Desktop's Linux environment and
+forwarding layer. WSL mirrored networking by itself does not remove that inner
+layer. A successful discovery or probe checks the control path; verify actual
+reception in the waterfall too. Increasing buffers or changing only the
+control-port firewall rule does not correct a translated UDP endpoint.
+
+TCP is the simpler remote-receiver transport when keeping Docker Desktop.
+Method 1 provides the verified USB and remote-UDP combination.
 
 ## Moving existing Docker Desktop data
 
@@ -373,22 +537,47 @@ image, recreate the container with the same named volume, and verify readiness
 and reception. Pin a tag or digest when reproducing a problem. Do not remove the
 volume as part of replacing the container.
 
-To return to Docker Desktop, stop the direct WSL instance first. Preserve any
-newer application data before restarting an older Desktop copy. Restore the
-previous `.wslconfig`, or remove only the configuration file created for this
-setup if none existed before, and restart WSL. Keep unrelated WSL settings intact.
+To switch methods, stop the current app instance and release its USB attachment
+before attaching the receiver through the other method. Preserve any newer
+application data before restarting an older Desktop copy. If undoing the
+mirrored-networking setup, restore the previous `.wslconfig`, or remove only the
+file created for this setup if none existed before, and restart WSL. Keep
+unrelated WSL settings intact.
 Use TCP for remote SDR streaming on the Desktop path when UDP ports are translated.
 Do not unregister distributions or delete volumes merely to switch backends.
 
-## USB SDRs
+## Reconnecting USB receivers and returning them to Windows
 
-Host networking does not forward USB hardware from Windows into Linux. USB
-receivers require [usbipd-win forwarding into WSL](https://learn.microsoft.com/windows/wsl/connect-usb)
-and suitable Linux device mappings for the container. This UDP networking setup
-was validated with remote SDRs; it does not establish USB passthrough support.
+The shared/bound configuration persists, but attachment is not a permanent boot
+configuration. After a Windows restart, WSL shutdown, or unplugging the dongle:
+
+1. Check `usbipd list` and wait for Windows to enumerate the receiver again.
+   Recheck its BUSID if it was moved or reconnected.
+2. For **Method 1**, repeat `usbipd attach --wsl --busid $busId` with the current
+   BUSID. For **Method 2**, repeat the USB/IP attachment into Desktop's VM.
+3. Restart an interrupted receiver stream in Ground Station and confirm that
+   the waterfall updates again.
+
+The directory mount and device rule in both launch commands permit newly
+created Linux USB nodes without container recreation, once forwarding into the
+correct engine's Linux environment is working. These instructions do not
+install automatic USB attachment.
+
+To release a receiver attached to WSL, stop its stream and run in PowerShell:
+
+```powershell
+usbipd detach --busid $busId
+```
+
+To remove its persistent shared configuration as well, run
+`usbipd unbind --busid $busId` in administrator PowerShell. Desktop users should
+also release the USB/IP attachment using Docker's procedure before returning
+the device to Windows.
 
 ## References
 
 - [Microsoft WSL networking and mirrored mode](https://learn.microsoft.com/windows/wsl/networking#mirrored-mode-networking)
 - [Docker Engine installation on Ubuntu](https://docs.docker.com/engine/install/ubuntu/)
 - [Docker Desktop host-networking limitations](https://docs.docker.com/engine/network/drivers/host/#docker-desktop)
+- [Microsoft USB devices in WSL](https://learn.microsoft.com/windows/wsl/connect-usb)
+- [Docker Desktop USB/IP setup](https://docs.docker.com/desktop/features/usbip/)

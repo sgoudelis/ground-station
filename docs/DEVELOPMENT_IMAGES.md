@@ -50,9 +50,12 @@ ordered; architecture steps within a pipeline remain parallel.
 
 ## Windows Docker Desktop
 
-See the [Windows setup guide](WINDOWS.md) for both Docker Desktop and the optional
-WSL 2 Docker Engine setup for UDP streaming. These use the same application image;
-Compose is not required.
+See the [Windows setup guide](WINDOWS.md) for complete installations including
+USB access. It recommends Docker Engine directly inside WSL 2 for the verified
+USB and remote-UDP setup; Docker Desktop needs its own VM's USB/IP setup.
+Both use the same application image, and Compose is not required. The commands
+below show the registry pull and a basic web/API container; use the full Windows
+guide when setting up receivers.
 
 Use Linux containers with the WSL 2 backend. Obtain the image repository and
 registry access from your maintainer. For a private CA, import its certificate
@@ -94,9 +97,9 @@ The Windows guide documents the tested combination of mirrored WSL networking,
 Docker Engine installed directly in a Linux distribution, and `--network host`.
 
 USB receivers attached to Windows are not automatically available to Linux
-containers. Forward the device into WSL 2 using
-[usbipd-win](https://learn.microsoft.com/windows/wsl/connect-usb), verify that
-the Docker Desktop Linux environment can see it, then expose its USB device
-nodes to the container. `--device` or `/dev/bus/usb` mappings only work after
-those Linux nodes exist; adding them alone cannot forward a Windows USB device.
-Keep the USB mapping and permissions specific to the receiver where possible.
+containers. The [Windows guide](WINDOWS.md#usb-sdrs) includes shared USB
+prerequisites and USB setup within both installation methods. The native WSL
+path covers sharing only the intended SDR, container permissions and reattachment.
+A Blog V4 passed sample reads
+before and after logical reattachment without recreating the container.
+Docker Desktop's separate engine was not validated for this USB path.
