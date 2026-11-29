@@ -1291,5 +1291,8 @@
   },
   "branding": {
     "ground_station": "Ground Station"
+  },
+  "dialog_navigation": {
+    "discard_changes": "You have unsaved changes. Discard them and close this dialog?"
   }
 }

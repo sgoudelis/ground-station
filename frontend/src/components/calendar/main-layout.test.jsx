@@ -9,6 +9,11 @@ import {setupTheme} from '../../theme.js';
 import {dayKey} from './dates.js';
 import CalendarPage from './main-layout.jsx';
 import schedulerReducer from '../scheduler/scheduler-slice.jsx';
+import {createMemoryRouter, Outlet, RouterProvider} from 'react-router';
+import {DialogNavigationProvider} from '../common/dialog-navigation.jsx';
+import {withDialogRoutes} from '../common/dialog-routes.js';
+import SchedulerDialogHost from '../scheduler/scheduler-dialog-host.jsx';
+import RouteDialogHost from '../common/route-dialog-host.jsx';
 
 const {socket, handlers} = vi.hoisted(() => {
     const handlers = new Map();
@@ -54,16 +59,98 @@ beforeEach(() => {
 });
 afterEach(() => vi.restoreAllMocks());
 
-async function renderCalendar(userId = 'admin-1') {
+async function renderCalendar(userId = 'admin-1', route = null) {
     const store = configureStore({reducer: {
         auth: () => ({user: {id: userId, role: 'admin'}}),
         scheduler: schedulerReducer,
         preferences: () => ({preferences: [{name: 'timezone', value: 'Asia/Tokyo'}, {name: 'locale', value: 'en-GB'}]}),
     }});
-    const result = render(<Provider store={store}><ThemeProvider theme={setupTheme('dark')}><CalendarPage /></ThemeProvider></Provider>);
-    await waitFor(() => expect(screen.getByRole('region')).toHaveAttribute('aria-busy', 'false'));
-    return {...result, store};
+    const router = route ? createMemoryRouter(withDialogRoutes([{
+        Component: () => <DialogNavigationProvider><Outlet /><SchedulerDialogHost /><RouteDialogHost /></DialogNavigationProvider>,
+        children: [{path: 'calendar', lazy: async () => ({Component: CalendarPage})}],
+    }]), {initialEntries: [route]}) : null;
+    const result = render(<Provider store={store}><ThemeProvider theme={setupTheme('dark')}>
+        {router ? <RouterProvider router={router} /> : <CalendarPage />}
+    </ThemeProvider></Provider>);
+    if (router) await screen.findByLabelText('Satellite events calendar');
+    await waitFor(() => expect(screen.getByLabelText('Satellite events calendar')).toHaveAttribute('aria-busy', 'false'));
+    return {...result, store, router};
 }
+
+it('keeps the calendar filters and selected period through event Back and Forward', async () => {
+    const {router} = await renderCalendar('admin-1', '/calendar');
+    fireEvent.change(screen.getByRole('textbox', {name: 'Search events'}), {target: {value: 'ISS'}});
+    fireEvent.click(screen.getByRole('button', {name: /ISS pass earlier/}));
+    await screen.findByRole('dialog');
+    expect(router.state.location.pathname).toBe('/calendar/events/observations%3Aearlier');
+    expect(new URLSearchParams(router.state.location.search).get('date')).toBe('2026-11-17');
+    await act(() => router.navigate(-1));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(screen.getByRole('textbox', {name: 'Search events'})).toHaveValue('ISS');
+    await act(() => router.navigate(1));
+    await screen.findByRole('dialog');
+    expect(screen.getByRole('heading', {name: 'ISS'})).toBeInTheDocument();
+});
+
+it('uses a pasted event date to load events outside the current month', async () => {
+    const event = observation('summer', 'SummerSat', '2026-07-14T09:00:00Z', '2026-07-14T09:10:00Z');
+    socket.emitWithAck.mockResolvedValue(reply([event]));
+    const {router} = await renderCalendar('admin-1', '/calendar/events/observations%3Asummer?date=2026-07-14');
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByRole('heading', {name: 'SummerSat'})).toBeInTheDocument();
+    expect(screen.getByText('July 2026')).toBeInTheDocument();
+    expect(socket.emitWithAck).toHaveBeenCalledWith('api.call', {
+        cmd: 'get-calendar-events', data: {start: '2026-06-29', end: '2026-08-10', timezone: 'Asia/Tokyo'},
+    });
+    fireEvent.click(within(dialog).getAllByRole('button', {name: 'Close', exact: true}).at(-1));
+    await waitFor(() => expect(router.state.location.pathname).toBe('/calendar'));
+});
+
+it('unwinds a calendar event, results and product preview one level at a time with Back', async () => {
+    const fullObservation = {id: 'earlier', name: 'ISS pass earlier', satellite: {name: 'ISS'},
+        status: 'completed', execution_log: [{timestamp: '2026-11-17T09:10:00Z', level: 'info', event: 'Recording complete'}]};
+    socket.emitWithAck.mockImplementation((_event, {cmd}) => Promise.resolve(cmd === 'get-scheduled-observations'
+        ? {success: true, data: fullObservation} : reply(fixtures)));
+    socket.emit.mockImplementation((_event, {cmd}, callback) => callback?.({success: true,
+        data: cmd === 'filebrowser.query' ? {items: [{id: 'snapshot:pass.png', type: 'snapshot',
+            name: 'Pass waterfall.png', url: '/snapshots/pass.png', size: 2048}]} : fullObservation}));
+    const {router} = await renderCalendar('admin-1', '/calendar');
+    fireEvent.click(screen.getByRole('button', {name: /ISS pass earlier/}));
+    fireEvent.click(await screen.findByRole('button', {name: 'View results'}));
+    await waitFor(() => expect(router.state.location.pathname).toBe('/calendar/events/observations%3Aearlier/observations/earlier/results'));
+    await screen.findByText('Recording complete', {}, {timeout: 5000});
+    fireEvent.click(screen.getByRole('tab', {name: 'Downloaded Data'}));
+    fireEvent.click(await screen.findByRole('button', {name: /Pass waterfall.png/}));
+    await screen.findByRole('img', {name: 'Pass waterfall.png'});
+    expect(new URLSearchParams(router.state.location.search).get('file')).toBe('snapshot:pass.png');
+    await act(() => router.navigate(-1));
+    await waitFor(() => expect(screen.queryByRole('img', {name: 'Pass waterfall.png'})).not.toBeInTheDocument());
+    expect(screen.getByRole('tab', {name: 'Downloaded Data'})).toHaveAttribute('aria-selected', 'true');
+    await act(() => router.navigate(-1));
+    await screen.findByRole('dialog', {name: 'ISS'});
+    expect(router.state.location.pathname).toBe('/calendar/events/observations%3Aearlier');
+    await act(() => router.navigate(1));
+    await screen.findByText('Recording complete');
+    await act(() => router.navigate(1));
+    await screen.findByRole('img', {name: 'Pass waterfall.png'});
+});
+
+it('gives feed settings their own history entry and restores them with Forward', async () => {
+    const {router} = await renderCalendar('admin-1', '/calendar');
+    fireEvent.click(screen.getByRole('button', {name: 'Calendar feeds'}));
+    await screen.findByRole('dialog', {name: 'Calendar feeds'});
+    expect(new URLSearchParams(router.state.location.search).get('panel')).toBe('feeds');
+    fireEvent.click(screen.getByRole('button', {name: 'About this service'}));
+    await screen.findByRole('dialog', {name: 'External calendar feeds'});
+    await act(() => router.navigate(-1));
+    await screen.findByRole('dialog', {name: 'Calendar feeds'});
+    await act(() => router.navigate(-1));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(router.state.location.pathname).toBe('/calendar');
+    await act(() => router.navigate(1));
+    await screen.findByRole('dialog', {name: 'Calendar feeds'});
+    expect(socket.emitWithAck.mock.calls.every(([, request]) => request.cmd === 'get-calendar-events')).toBe(true);
+});
 
 it('uses the timezone preference to request the visible range, navigate periods and views, and return to today', async () => {
     const user = userEvent.setup();

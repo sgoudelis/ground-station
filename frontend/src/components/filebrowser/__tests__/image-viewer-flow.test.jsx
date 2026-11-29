@@ -18,7 +18,10 @@
  */
 
 import React from 'react';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import {createMemoryRouter, Outlet, RouterProvider} from 'react-router';
+import {DialogNavigationProvider} from '../../common/dialog-navigation.jsx';
+import {withDialogRoutes} from '../../common/dialog-routes.js';
 import { configureStore } from '@reduxjs/toolkit';
 import { Provider } from 'react-redux';
 import { createTheme, ThemeProvider } from '@mui/material/styles';
@@ -80,7 +83,7 @@ const metadata = {
     transmitter: { description: 'Mode U - SSTV', center_frequency: 437625000 },
 };
 
-function renderLibrary(item = folder, preferences = []) {
+function renderLibrary(item = folder, preferences = [], route = null) {
     const store = configureStore({
         reducer: {
             filebrowser: filebrowserReducer,
@@ -95,7 +98,14 @@ function renderLibrary(item = folder, preferences = []) {
             },
         },
     });
-    render(<Provider store={store}><ThemeProvider theme={createTheme()}><FileBrowserMain /></ThemeProvider></Provider>);
+    const router = route ? createMemoryRouter(withDialogRoutes([{
+        Component: () => <DialogNavigationProvider><Outlet /></DialogNavigationProvider>,
+        children: [{path: 'files', lazy: async () => ({Component: FileBrowserMain})}],
+    }]), {initialEntries: [route]}) : null;
+    render(<Provider store={store}><ThemeProvider theme={createTheme()}>
+        {router ? <RouterProvider router={router} /> : <FileBrowserMain />}
+    </ThemeProvider></Provider>);
+    return router;
 }
 
 async function openObservationImage() {
@@ -111,6 +121,45 @@ afterEach(() => {
 });
 
 describe('shared image viewer entry points', () => {
+    it('navigates folder → image → Back → folder → Back → files and reopens with Forward', async () => {
+        vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ok: true, json: async () => metadata}));
+        const router = renderLibrary(folder, [], '/files');
+        fireEvent.click(await screen.findByText(folder.name));
+        fireEvent.click(await screen.findByRole('img', {name: artifact.name}));
+        await screen.findByRole('dialog', {name: new RegExp(artifact.name)});
+        expect(router.state.location.pathname).toBe('/files/observation%3AUMKA.gsobs/artifacts/decoded%2Fsstv_Robot_36.png');
+        await act(() => router.navigate(-1));
+        await screen.findByText('Observation artifacts');
+        await act(() => router.navigate(-1));
+        await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+        await act(() => router.navigate(1));
+        await screen.findByText('Observation artifacts');
+        await act(() => router.navigate(1));
+        await screen.findByRole('dialog', {name: new RegExp(artifact.name)});
+    });
+
+    it('resolves a pasted nested image URL and closes to its observation folder', async () => {
+        vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ok: true, json: async () => metadata}));
+        const router = renderLibrary(folder, [], '/files/observation%3AUMKA.gsobs/artifacts/decoded%2Fsstv_Robot_36.png');
+        const viewer = await screen.findByRole('dialog', {name: new RegExp(artifact.name)});
+        fireEvent.click(within(viewer).getAllByRole('button', {name: 'Close'}).at(-1));
+        await screen.findByText('Observation artifacts');
+        expect(router.state.location.pathname).toBe('/files/observation%3AUMKA.gsobs');
+    });
+
+    it('does not reopen an image when its metadata arrives after Back', async () => {
+        let reply;
+        vi.stubGlobal('fetch', vi.fn(() => new Promise(resolve => {reply = resolve;})));
+        const router = renderLibrary(folder, [], '/files');
+        fireEvent.click(await screen.findByText(folder.name));
+        fireEvent.click(await screen.findByRole('img', {name: artifact.name}));
+        await waitFor(() => expect(reply).toBeTypeOf('function'));
+        await act(() => router.navigate(-1));
+        await act(async () => reply({ok: true, json: async () => metadata}));
+        await screen.findByText('Observation artifacts');
+        expect(screen.queryByRole('dialog', {name: new RegExp(artifact.name)})).not.toBeInTheDocument();
+    });
+
     it.each([['meteor_hrpt', 'Meteor HRPT'], ['meteor_m2-x_lrpt', 'Meteor LRPT']])(
         'opens nested %s products and returns to their observation', async (pipeline, title) => {
             renderLibrary({ ...folder, images: [], artifacts: [], decoded_products: [{

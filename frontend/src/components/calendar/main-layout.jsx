@@ -23,6 +23,8 @@ import {ExternalEventsStatus} from './external-events.jsx';
 import EventDetails from './event-details.jsx';
 import {SourceLabel} from './event-badges.jsx';
 import {eventAccent, isLocalObservation} from './presentation.js';
+import {useDialogNavigation, useDialogSelection} from '../common/dialog-navigation.jsx';
+import DialogLoadState from '../common/dialog-load-state.jsx';
 
 function EmptyCalendar({onOpenFeeds}) {
     const {t} = useTranslation(['calendar', 'common']);
@@ -44,6 +46,7 @@ function EmptyCalendar({onOpenFeeds}) {
 }
 
 export default function CalendarPage() {
+    const navigation = useDialogNavigation();
     const {t, i18n} = useTranslation(['calendar', 'common']);
     const theme = useTheme();
     const smallScreen = useMediaQuery(theme.breakpoints.down('md'));
@@ -52,14 +55,19 @@ export default function CalendarPage() {
     const timezone = settings.timezone;
     const [now, setNow] = useState(() => Date.now());
     const today = dayKey(now, timezone);
-    const [anchor, setAnchor] = useState(today);
+    const [anchor, setAnchor] = useState(() => {
+        const date = new URLSearchParams(navigation?.search).get('date');
+        return isCalendarDay(date) ? date : today;
+    });
     const [view, setView] = useState('month');
     const [search, setSearch] = useState('');
     const [satellite, setSatellite] = useState('all');
     const [hiddenKinds, setHiddenKinds] = useState([]);
     const [selectedId, setSelectedId] = useState(null);
     const [resultsObservation, setResultsObservation] = useState(null);
-    const [feedsOpen, setFeedsOpen] = useState(false);
+    const [panel, selectPanel] = useDialogSelection('panel', ['feeds']);
+    const feedsOpen = panel === 'feeds';
+    const setFeedsOpen = open => selectPanel(open ? 'feeds' : null);
     const labels = useMemo(() => activityLabels(t), [t]);
     const views = {month: t('views.month'), week: t('views.week'), agenda: t('views.agenda')};
     // Compact screens use the same period and filters in an agenda layout.
@@ -89,7 +97,9 @@ export default function CalendarPage() {
         }
     };
     // Keep an open details dialog in sync when a job changes or its feed is hidden.
-    const selected = subscribedEvents.find(event => event.id === selectedId) || null;
+    const eventDialog = navigation?.dialogs?.find(dialog => dialog.type === 'events');
+    const selected = subscribedEvents.find(event => event.id === (navigation ? eventDialog?.id : selectedId)) || null;
+    const closeEvent = () => navigation ? navigation.close() : setSelectedId(null);
     const satellites = [...new Set(events.flatMap(satelliteNames))].sort();
     const filteredEvents = useMemo(() => {
         const query = search.trim().toLocaleLowerCase(locale);
@@ -115,7 +125,14 @@ export default function CalendarPage() {
 
     const openDay = day => {setAnchor(day); setView('week');};
     const card = (event, day, compact) => <EventCard key={event.id} event={event} day={day}
-        timezone={timezone} locale={locale} now={now} onOpen={item => setSelectedId(item.id)} compact={compact} />;
+        timezone={timezone} locale={locale} now={now} onOpen={item => {
+            if (!navigation) return setSelectedId(item.id);
+            const search = new URLSearchParams(navigation.search);
+            // Event IDs alone cannot locate a feed event outside the visible
+            // period; carry its civil date so pasted links request that range.
+            search.set('date', day);
+            navigation.open('events', item.id, {}, {search: `?${search}`});
+        }} compact={compact} />;
 
     return (
         <Box sx={{width: '100%', minWidth: 0, p: {xs: 1.5, md: 2.5}}}>
@@ -229,8 +246,10 @@ export default function CalendarPage() {
                     <Typography variant="caption" color="text.secondary" aria-live="polite" sx={{ml: 'auto'}}>{t('event_count', {count: eventCount})}</Typography>
                 </Stack>
             </Paper>
-            <EventDetails key={selected?.id || 'closed'} event={selected} onClose={() => setSelectedId(null)}
+            <EventDetails key={selected?.id || 'closed'} event={selected} onClose={closeEvent}
                 onViewResults={setResultsObservation} timezone={timezone} locale={locale} />
+            {eventDialog && !selected && navigation.dialogs.at(-1) === eventDialog && <DialogLoadState
+                error={!loading ? t('load_error') : null} onClose={closeEvent} />}
             {resultsObservation && <ObservationDataDialog open observation={resultsObservation}
                 onClose={() => setResultsObservation(null)} />}
         </Box>

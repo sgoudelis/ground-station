@@ -1,4 +1,4 @@
-import {useState} from 'react';
+import {useDialogSelection} from '../common/dialog-navigation.jsx';
 import {Box, Dialog, DialogActions, DialogContent, DialogTitle, Divider,
     IconButton, Link, Stack, Typography} from '@mui/material';
 import CloseIcon from '@mui/icons-material/Close';
@@ -29,7 +29,9 @@ export function ExternalEventsStatus({status, locale, timezone}) {
 
 export default function ExternalEvents({status, isAdmin, pending, error, onSave, onClearError}) {
     const {t} = useTranslation('calendar');
-    const [open, setOpen] = useState(false);
+    const [information, selectInformation] = useDialogSelection('feed_info', ['gscontrol']);
+    const open = information === 'gscontrol';
+    const setOpen = value => selectInformation(value ? 'gscontrol' : null);
     const busy = pending !== null;
     const definitions = [
         {id: 'announcements', label: t('external.label'), description: t('feeds.announcements_description')},

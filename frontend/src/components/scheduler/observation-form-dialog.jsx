@@ -76,6 +76,7 @@ import ResponsiveActionButton from '../common/responsive-action-button.jsx';
 import CapsButton from '../common/capsbutton.jsx';
 import IqRetentionFields from './iq-retention-fields.jsx';
 import { mobileFullScreenPaperSx } from '../common/dialog-layout.js';
+import {useDialogGuard} from '../common/dialog-navigation.jsx';
 import { useSocket } from '../common/socket.jsx';
 import { getLibreTargetOptions, isLibrePairSupported, resolveTranslationBackend, TranslationBackendField, useLibreTranslateCapabilities } from '../common/translation-options.jsx';
 import {
@@ -219,15 +220,24 @@ const groupTransmittersByBand = (transmitters) => {
         .map(band => ({ band, transmitters: grouped[band] }));
 };
 
-const ObservationFormDialog = ({ onExited }) => {
+const ObservationFormDialog = ({ onExited, routeOpen, routeActive = true, routeObservation, onRouteClose }) => {
     const dispatch = useDispatch();
     // 同上：本组件用 common，同时需要解析 decoder-parameters.js 的 waterfall 键
     const { t } = useTranslation(['common', 'waterfall']);
     const { socket } = useSocket();
 
-    const open = useSelector((state) => state.scheduler?.dialogOpen || false);
+    const storedOpen = useSelector((state) => state.scheduler?.dialogOpen || false);
+    const open = routeOpen ?? storedOpen;
     const libreCapabilities = useLibreTranslateCapabilities(socket, open);
-    const selectedObservation = useSelector((state) => state.scheduler?.selectedObservation);
+    const storedObservation = useSelector((state) => state.scheduler?.selectedObservation);
+    const selectedObservation = routeObservation === undefined ? storedObservation : routeObservation;
+    const mounted = React.useRef(false);
+    const activeRoute = React.useRef(routeActive);
+    activeRoute.current = routeActive;
+    useEffect(() => {
+        mounted.current = true;
+        return () => { mounted.current = false; };
+    }, []);
     const sdrs = useSelector((state) => state.sdrs?.sdrs || []);
     const selectedSatelliteId = useSelector((state) => state.scheduler?.satelliteSelection?.satelliteId);
     const selectedGroupId = useSelector((state) => state.scheduler?.satelliteSelection?.groupId);
@@ -478,7 +488,8 @@ const ObservationFormDialog = ({ onExited }) => {
     }, [open, dispatch]);
 
     const handleClose = () => {
-        dispatch(setDialogOpen(false));
+        if (onRouteClose) onRouteClose();
+        else dispatch(setDialogOpen(false));
     };
 
     const handleDeleteClick = () => {
@@ -489,7 +500,8 @@ const ObservationFormDialog = ({ onExited }) => {
         if (selectedObservation?.id && socket) {
             dispatch(deleteScheduledObservations({ socket, ids: [selectedObservation.id] }));
             setOpenDeleteConfirm(false);
-            dispatch(setDialogOpen(false));
+            if (onRouteClose) onRouteClose({force: true});
+            else dispatch(setDialogOpen(false));
         }
     };
 
@@ -535,10 +547,17 @@ const ObservationFormDialog = ({ onExited }) => {
         if (validationErrors.length || isSaving || isFormDisabled) return;
         // Save the same active session draft that was validated.
         const payload = observationDraft;
+        const save = action => dispatch(action).then(result => {
+            // A late save must not close a different dialog after navigation.
+            if (result.meta.requestStatus === 'fulfilled' && mounted.current) {
+                setUserEdited(false);
+                if (activeRoute.current) onRouteClose?.({force: true});
+            }
+        });
 
         if (selectedObservation?.id) {
             // Update existing observation (has id)
-            dispatch(updateScheduledObservation({
+            save(updateScheduledObservation({
                 socket,
                 id: selectedObservation.id,
                 observation: {
@@ -555,7 +574,7 @@ const ObservationFormDialog = ({ onExited }) => {
                 updated_at: new Date().toISOString(),
                 status: 'scheduled',
             };
-            dispatch(createScheduledObservation({
+            save(createScheduledObservation({
                 socket,
                 observation: newObservation
             }));
@@ -1023,10 +1042,24 @@ const ObservationFormDialog = ({ onExited }) => {
         return errors;
     };
     const validationErrors = getValidationErrors();
+    const initialEditedDraft = React.useRef(null);
+    const [userEdited, setUserEdited] = useState(false);
+    // The top-level SDR/task fields mirror the selected session. Exclude those
+    // mirrors so switching sessions alone does not count as changing the draft.
+    const {sdr: activeSdr, tasks: activeTasks, ...persistedDraft} = observationDraft;
+    const draftSnapshot = JSON.stringify(persistedDraft);
+    const markEdited = () => {
+        if (!userEdited) initialEditedDraft.current = draftSnapshot;
+        setUserEdited(true);
+    };
+    useDialogGuard(Boolean(onRouteClose && userEdited && draftSnapshot !== initialEditedDraft.current));
 
     return (
         <Dialog
-            open={open}
+            open={open && routeActive}
+            keepMounted={Boolean(onRouteClose)}
+            onChangeCapture={markEdited}
+            onClickCapture={markEdited}
             TransitionProps={{ onExited }}
             onClose={handleClose}
             maxWidth="md"

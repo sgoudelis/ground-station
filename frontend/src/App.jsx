@@ -40,6 +40,7 @@ import { clearSourceSession } from './components/satellites/sources-slice.jsx';
 import ConnectionOverlay from './components/dashboard/reconnecting-overlay.jsx';
 import { LoginScreen, SetupScreen } from './components/auth/screens.jsx';
 import TranscriptionSubtitles from './components/waterfall/transcription-subtitles.jsx';
+import {DialogNavigationProvider} from './components/common/dialog-navigation.jsx';
 
 export default function App() {
     const dispatch = useDispatch();
@@ -215,7 +216,7 @@ export default function App() {
                     theme={dashboardTheme}
                     branding={branding}
                 >
-                    <Outlet/>
+                    <DialogNavigationProvider><Outlet/></DialogNavigationProvider>
                     {/* Fixed-position subtitles belong to the application shell so a
                         live transcription remains visible while navigating pages. */}
                     <TranscriptionSubtitles

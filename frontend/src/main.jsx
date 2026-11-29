@@ -33,6 +33,7 @@ import NotFoundPage from './components/common/not-found-page.jsx';
 import {WakeLockProvider} from "./components/dashboard/wake-lock-provider.jsx";
 import MaintenanceRedirect from './components/settings/maintenance-redirect.jsx';
 import { MAINTENANCE_ALIASES, MAINTENANCE_PAGES } from './config/system-navigation.jsx';
+import {withDialogRoutes} from './components/common/dialog-routes.js';
 
 const enableStrictMode = import.meta.env.VITE_REACT_STRICT_MODE !== 'false';
 
@@ -68,7 +69,7 @@ function LegacySatellitePathRedirect() {
     return <Navigate to={`/satellites/${noradId}`} replace />;
 }
 
-const router = createBrowserRouter([
+const router = createBrowserRouter(withDialogRoutes([
     {
         Component: App, // root layout route
         errorElement: <ErrorPage />,
@@ -425,7 +426,7 @@ const router = createBrowserRouter([
             },
         ],
     },
-]);
+]));
 
 const app = (
     <ReduxProvider store={store}>

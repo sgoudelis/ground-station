@@ -1,5 +1,7 @@
 import React from 'react';
-import { useSelector } from 'react-redux';
+import { useDispatch, useSelector } from 'react-redux';
+import {useDialogLauncher} from '../common/dialog-navigation.jsx';
+import {setDialogOpen} from './scheduler-slice.jsx';
 import ObservationFormDialog from './observation-form-dialog.jsx';
 import MonitoredSatelliteDialog from './monitored-satellite-dialog.jsx';
 
@@ -23,11 +25,15 @@ function DialogSlot({ open, Component }) {
 // need to exist while the corresponding dialog is open.
 const SchedulerDialogHost = React.memo(function SchedulerDialogHost() {
     const observationOpen = useSelector((state) => Boolean(state.scheduler?.dialogOpen));
+    const observation = useSelector(state => state.scheduler?.selectedObservation);
+    const dispatch = useDispatch();
+    const launched = useDialogLauncher({open: observationOpen, type: 'observations', id: observation?.id || 'new',
+        props: {observation}, onClose: () => dispatch(setDialogOpen(false))});
     const monitoredOpen = useSelector((state) => Boolean(state.scheduler?.monitoredSatelliteDialogOpen));
 
     return (
         <>
-            <DialogSlot open={observationOpen} Component={MemoizedObservationFormDialog} />
+            <DialogSlot open={observationOpen && !launched} Component={MemoizedObservationFormDialog} />
             <DialogSlot open={monitoredOpen} Component={MemoizedMonitoredSatelliteDialog} />
         </>
     );

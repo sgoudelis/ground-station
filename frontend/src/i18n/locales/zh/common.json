@@ -1324,5 +1324,8 @@
   },
   "dashboard": {
     "location_wizard_title": "需要完成地面站设置"
+  },
+  "dialog_navigation": {
+    "discard_changes": "您有未保存的更改。要放弃更改并关闭此对话框吗？"
   }
 }

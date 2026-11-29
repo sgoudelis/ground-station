@@ -92,6 +92,7 @@ import ApplicationFooter from "./application-footer.jsx";
 // maplibre/moment-timezone (location wizard) or xyflow (performance graph).
 const PerformanceMetricsDialog = React.lazy(() => import("../performance/performance-metrics-dialog.jsx"));
 import SchedulerDialogHost from "../scheduler/scheduler-dialog-host.jsx";
+import RouteDialogHost from '../common/route-dialog-host.jsx';
 import BackgroundTasksPopover from "../tasks/tasks-popover.jsx";
 import VfoStatusPopover from "./vfostatus.jsx";
 import ObservationsPopover from "./observations-popover.jsx";
@@ -1654,6 +1655,7 @@ export default function Layout() {
                 )}
                 {/* The host stays available on every page; it mounts forms when opened. */}
                 <SchedulerDialogHost />
+                {connected && !initialDataLoading && !hasVersionChanged && <RouteDialogHost />}
             </Box>
 
             {/* Location Setup Dialog */}

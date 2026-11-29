@@ -71,15 +71,16 @@ import AudioDialog from '../filebrowser/audio-dialog.jsx';
 import TranscriptionDialog from '../filebrowser/transcription-dialog.jsx';
 import TelemetryViewerDialog from '../filebrowser/telemetry-viewer-dialog.jsx';
 import { useTranslation } from 'react-i18next';
+import {useDialogLauncher, useDialogSelection} from '../common/dialog-navigation.jsx';
 
-const ObservationDataDialog = ({ open, onClose, observation }) => {
+const ObservationDataDialogContent = ({ open, onClose, observation }) => {
     const { t } = useTranslation('common');
     const { socket } = useSocket();
     const dispatch = useDispatch();
     const [files, setFiles] = useState([]);
     const [loading, setLoading] = useState(false);
     const [observationLoading, setObservationLoading] = useState(false);
-    const [selectedFile, setSelectedFile] = useState(null);
+    const [selectedFile, setSelectedFile] = useDialogSelection('file', files);
     const [fileDetailsOpen, setFileDetailsOpen] = useState(false);
     const [telemetryMetadata, setTelemetryMetadata] = useState(null);
     const [telemetryViewerOpen, setTelemetryViewerOpen] = useState(false);
@@ -143,6 +144,33 @@ const ObservationDataDialog = ({ open, onClose, observation }) => {
             cancelled = true;
         };
     }, [open, observation?.id, socket]);
+
+    useEffect(() => {
+        setFileDetailsOpen(false);
+        setTelemetryViewerOpen(false);
+        setTelemetryMetadata(null);
+        if (!selectedFile) return;
+        setActiveTab(1);
+        if (selectedFile.type !== 'decoded' || !selectedFile.url?.endsWith('.bin')) {
+            setFileDetailsOpen(true);
+            return;
+        }
+        const controller = new AbortController();
+        const load = async () => {
+            try {
+                const response = await fetch(selectedFile.url.replace(/\.bin$/, '.json'), {signal: controller.signal});
+                if (!response.ok) throw new Error('Metadata unavailable');
+                const metadata = await response.json();
+                if (controller.signal.aborted) return;
+                setTelemetryMetadata(metadata);
+                setTelemetryViewerOpen(true);
+            } catch {
+                if (!controller.signal.aborted) setFileDetailsOpen(true);
+            }
+        };
+        void load();
+        return () => controller.abort();
+    }, [selectedFile?.id, selectedFile?.url, selectedFile?.type]);
 
     const getFileIcon = (type) => {
         switch (type) {
@@ -429,28 +457,7 @@ const ObservationDataDialog = ({ open, onClose, observation }) => {
                                         console.error('Error parsing date:', e, file.created);
                                     }
 
-                                    const handleFileClick = async () => {
-                                        // For decoded telemetry files (.bin), fetch metadata and open telemetry viewer
-                                        if (file.type === 'decoded' && file.url && file.url.endsWith('.bin')) {
-                                            try {
-                                                const metadataUrl = file.url.replace('.bin', '.json');
-                                                const response = await fetch(metadataUrl);
-                                                const metadata = await response.json();
-                                                setSelectedFile(file);
-                                                setTelemetryMetadata(metadata);
-                                                setTelemetryViewerOpen(true);
-                                            } catch (error) {
-                                                console.error('Failed to fetch telemetry metadata:', error);
-                                                // Fallback to simple dialog
-                                                setSelectedFile(file);
-                                                setFileDetailsOpen(true);
-                                            }
-                                        } else {
-                                            // For other file types, use standard dialogs
-                                            setSelectedFile(file);
-                                            setFileDetailsOpen(true);
-                                        }
-                                    };
+                                    const handleFileClick = () => setSelectedFile(file);
 
                                     return (
                                         <ListItemButton
@@ -548,7 +555,7 @@ const ObservationDataDialog = ({ open, onClose, observation }) => {
             {selectedFile?.type === 'recording' && (
                 <RecordingDialog
                     open={fileDetailsOpen}
-                    onClose={() => setFileDetailsOpen(false)}
+                    onClose={() => setSelectedFile(null)}
                     recording={selectedFile}
                     socket={socket}
                 />
@@ -557,7 +564,7 @@ const ObservationDataDialog = ({ open, onClose, observation }) => {
             {selectedFile?.type === 'audio' && (
                 <AudioDialog
                     open={fileDetailsOpen}
-                    onClose={() => setFileDetailsOpen(false)}
+                    onClose={() => setSelectedFile(null)}
                     audio={selectedFile}
                 />
             )}
@@ -565,7 +572,7 @@ const ObservationDataDialog = ({ open, onClose, observation }) => {
             {selectedFile?.type === 'transcription' && (
                 <TranscriptionDialog
                     open={fileDetailsOpen}
-                    onClose={() => setFileDetailsOpen(false)}
+                    onClose={() => setSelectedFile(null)}
                     transcription={selectedFile}
                 />
             )}
@@ -589,7 +596,7 @@ const ObservationDataDialog = ({ open, onClose, observation }) => {
             {(selectedFile?.type === 'decoded' || selectedFile?.type === 'snapshot') && !telemetryViewerOpen && (
                 <Dialog
                     open={fileDetailsOpen}
-                    onClose={() => setFileDetailsOpen(false)}
+                    onClose={() => setSelectedFile(null)}
                     maxWidth="lg"
                     fullWidth
                     PaperProps={{
@@ -651,7 +658,7 @@ const ObservationDataDialog = ({ open, onClose, observation }) => {
                             {t('observation_data_dialog.download', { defaultValue: 'Download' })}
                         </CapsButton>
                         <CapsButton
-                            onClick={() => setFileDetailsOpen(false)}
+                            onClick={() => setSelectedFile(null)}
                             variant="outlined"
                             sx={{
                                 borderColor: (theme) => theme.palette.mode === 'dark' ? 'grey.700' : 'grey.400',
@@ -670,4 +677,8 @@ const ObservationDataDialog = ({ open, onClose, observation }) => {
     );
 };
 
-export default ObservationDataDialog;
+export default function ObservationDataDialog(props) {
+    const launched = useDialogLauncher({...props, type: 'observations', id: props.observation?.id,
+        props: {...props, view: 'results'}});
+    return launched ? null : <ObservationDataDialogContent {...props} />;
+}

@@ -1295,5 +1295,8 @@
     "elektro_l_hrit": "ELEKTRO-L HRIT",
     "target_rate_fed_to_gnss_sdr_if_sdr_rate_is_highe": "Velocità target fornita a GNSS-SDR. Se la frequenza dell'SDR è più alta, l'IQ viene sottocampionato con fattore intero dopo il filtraggio (es. 4.0 -> 2.0 MS/s = /2). Se la frequenza dell'SDR è più bassa, non viene applicato sovracampionamento.",
     "radiosonde_save_interval_help": "Salva un pacchetto per sonda a questo intervallo. Usa 0 per salvare ogni pacchetto. La decodifica continua alla velocità completa; il primo e l'ultimo fix e i cambi di salita/discesa vengono mantenuti."
+  },
+  "dialog_navigation": {
+    "discard_changes": "Ci sono modifiche non salvate. Scartarle e chiudere questa finestra?"
   }
 }

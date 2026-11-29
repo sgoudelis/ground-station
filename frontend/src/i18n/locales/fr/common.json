@@ -1297,5 +1297,8 @@
     "real_time_visualization_of_system_components_and_data_fl": "Visualisation en temps réel des composants du système et du flux de données",
     "auto_arrange": "Disposition automatique",
     "waiting_for_metrics_data": "En attente des données de métriques..."
+  },
+  "dialog_navigation": {
+    "discard_changes": "Vous avez des modifications non enregistrées. Les abandonner et fermer cette fenêtre ?"
   }
 }

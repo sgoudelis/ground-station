@@ -46,6 +46,7 @@ import SatelliteEditDialog from "./satellite-edit-dialog.jsx";
 import TransmittersDialog from "./transmitters-dialog.jsx";
 import { useSatelliteTargetAction } from '../target/use-satellite-target-action.jsx';
 import { useParams, useNavigate } from 'react-router';
+import {useDialogLauncher, useDialogNavigation, useDialogSelection} from '../common/dialog-navigation.jsx';
 import ArrowBackIcon from '@mui/icons-material/ArrowBack';
 import CloseIcon from '@mui/icons-material/Close';
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
@@ -986,7 +987,8 @@ const SatelliteInfoDialogContent = ({ open, onClose, satelliteData, livePosition
     const { t } = useTranslation('satellites');
     const dispatch = useDispatch();
     const { socket } = useSocket();
-    const [activeEditor, setActiveEditor] = useState(null);
+    const navigation = useDialogNavigation();
+    const [activeEditor, setActiveEditor] = useDialogSelection('editor', ['satellite', 'transmitters']);
     const [refreshedSatellite, setRefreshedSatellite] = useState(null);
     const refreshSequence = React.useRef(0);
     const noradId = satelliteData?.norad_id;
@@ -1003,7 +1005,7 @@ const SatelliteInfoDialogContent = ({ open, onClose, satelliteData, livePosition
         // Ignore in-flight refreshes when the information dialog closes or switches satellites.
         refreshSequence.current += 1;
         setRefreshedSatellite(null);
-        setActiveEditor(null);
+        if (!navigation) setActiveEditor(null);
     }, [open, noradId]);
 
     const refreshSatellite = async () => {
@@ -1038,8 +1040,17 @@ const SatelliteInfoDialogContent = ({ open, onClose, satelliteData, livePosition
 
     const handleTransmittersClose = () => {
         setActiveEditor(null);
-        void refreshSatellite();
+        if (!navigation) void refreshSatellite();
     };
+
+    const previousEditor = React.useRef(activeEditor);
+    useEffect(() => {
+        const closedTransmitters = previousEditor.current === 'transmitters' && activeEditor !== 'transmitters';
+        previousEditor.current = activeEditor;
+        // Back dismisses the editor through the URL, bypassing its close
+        // callback. Refresh saved transmitter changes on that path as well.
+        if (navigation && closedTransmitters) void refreshSatellite();
+    }, [activeEditor]);
 
     return (
         <>
@@ -1138,7 +1149,9 @@ const SatelliteInfoDialogContent = ({ open, onClose, satelliteData, livePosition
 // Skip the dialog's hooks and subtree entirely while it is closed (after the exit transition);
 // closed dialogs otherwise re-render on every parent update.
 export const SatelliteInfoDialog = (props) => {
+    const launched = useDialogLauncher({...props, type: 'satellites', id: props.satelliteData?.norad_id, props});
     const shouldRender = useDelayedUnmount(props.open);
+    if (launched) return null;
     return shouldRender ? <SatelliteInfoDialogContent {...props} /> : null;
 };
 

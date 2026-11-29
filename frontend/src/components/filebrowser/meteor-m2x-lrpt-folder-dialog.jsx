@@ -17,6 +17,7 @@
  *
  */
 
+import {useDialogNavigation, useDialogSelection} from '../common/dialog-navigation.jsx';
 import React, { useState, useEffect } from 'react';
 import {Dialog,DialogTitle,DialogContent,DialogActions,Box,Typography,Tabs,Tab,Grid,Card,CardMedia,CardContent,Chip,IconButton,Paper,Table,TableBody,TableCell,TableContainer,TableRow,} from '@mui/material';
 import {compactDialogTitleSx, mobileFullScreenPaperSx} from '../common/dialog-layout.js';
@@ -80,13 +81,14 @@ export default function MeteorM2xLrptFolderDialog({ open, onClose, folder }) {
     const { t } = useTranslation('filebrowser');
     const { timezone, locale } = useUserTimeSettings();
     const [activeTab, setActiveTab] = useState(0);
-    const [selectedImage, setSelectedImage] = useState(null);
+    const navigation = useDialogNavigation();
+    const [selectedImage, setSelectedImage] = useDialogSelection('image', folder?.images);
 
     // Reset activeTab when folder changes or dialog opens
     useEffect(() => {
         if (open) {
             setActiveTab(0);
-            setSelectedImage(null);
+            if (!navigation) setSelectedImage(null);
         }
     }, [open, folder?.foldername]);
 
@@ -411,7 +413,7 @@ export default function MeteorM2xLrptFolderDialog({ open, onClose, folder }) {
             </Dialog>
 
             {/* Full-size image preview dialog */}
-            {selectedImage && (
+            {open && selectedImage && (
                 <Dialog
                     open={!!selectedImage}
                     onClose={() => setSelectedImage(null)}

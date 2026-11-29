@@ -17,7 +17,7 @@
  *
  */
 
-import React, { useCallback, useEffect, useState, useMemo } from 'react';
+import React, { useCallback, useEffect, useState, useMemo, useRef } from 'react';
 import { useDispatch, useSelector } from 'react-redux';
 import {Box,CircularProgress,Alert,Grid,Card,CardMedia,CardContent,CardActions,Typography,Chip,IconButton,Tooltip,FormControl,FormControlLabel,InputLabel,Select,MenuItem,Menu,Dialog,DialogTitle,DialogContent,DialogActions,ListItemText,ListItemIcon,Pagination,LinearProgress,TextField,Stack,Switch,ToggleButton,ToggleButtonGroup,useMediaQuery,} from '@mui/material';
 import { useTheme } from '@mui/material/styles';
@@ -74,6 +74,8 @@ import { toast } from 'react-toastify';
 import { useTranslation } from 'react-i18next';
 import CapsButton from '../common/capsbutton.jsx';
 import RecordingDialog from './recording-dialog.jsx';
+import {useDialogNavigation} from '../common/dialog-navigation.jsx';
+import DialogLoadState from '../common/dialog-load-state.jsx';
 import TelemetryViewerDialog from './telemetry-viewer-dialog.jsx';
 import AudioDialog from './audio-dialog.jsx';
 import TranscriptionDialog from './transcription-dialog.jsx';
@@ -217,6 +219,13 @@ const buildWaterfallTaskOptionsPayload = (options) => {
 };
 
 export default function FileBrowserMain() {
+    const navigation = useDialogNavigation();
+    const routeRequest = useRef(0);
+    const fileDialogs = navigation?.dialogs?.filter(dialog => ['items', 'artifacts'].includes(dialog.type)) || [];
+    const fileRouteKey = JSON.stringify(fileDialogs);
+    const fileRouteActive = ['items', 'artifacts'].includes(navigation?.dialogs?.at(-1)?.type);
+    const [routeLoad, setRouteLoad] = useState(null);
+    const closeViewer = fallback => navigation && fileDialogs.length ? navigation.close() : fallback();
     const dispatch = useDispatch();
     const { socket } = useSocket();
     const { t } = useTranslation('filebrowser');
@@ -528,7 +537,11 @@ export default function FileBrowserMain() {
         dispatch(setPage(value));
     };
 
-    const handleShowDetails = async (item) => {
+    const handleShowDetails = async (item, fromRoute = false, request = null) => {
+        if (navigation && !fromRoute && item.id) {
+            navigation.open('items', item.id, {item});
+            return;
+        }
         if (item.folder_kind === 'aprs') {
             setAprsFolder(item);
             return;
@@ -546,7 +559,7 @@ export default function FileBrowserMain() {
             return;
         }
         let detail = item;
-        if (socket && item.id) {
+        if (socket && item.id && !fromRoute) {
             try {
                 detail = await dispatch(fetchFileDetails({ socket, id: item.id })).unwrap();
             } catch (error) {
@@ -554,6 +567,7 @@ export default function FileBrowserMain() {
                 return;
             }
         }
+        if (request != null && request !== routeRequest.current) return;
         // Route to appropriate dialog based on item type
         if (detail.type === 'decoded_folder') {
             if (detail.folder_kind === 'observation') {
@@ -565,7 +579,7 @@ export default function FileBrowserMain() {
                 handleViewMeteorM2xLrptFolder(detail);
             }
         } else if (detail.type === 'decoded') {
-            await handleViewTelemetry(detail);
+            await handleViewTelemetry(detail, true, request);
         } else if (detail.type === 'audio') {
             await handleViewAudio(detail);
         } else if (detail.type === 'transcription') {
@@ -595,12 +609,14 @@ export default function FileBrowserMain() {
 
     const confirmDelete = async () => {
         if (itemToDelete && socket && !isDeleting) {
+            const request = routeRequest.current;
             setIsDeleting(true);
             try {
                 await dispatch(deleteLibraryItems({ socket, ids: [itemToDelete.id] })).unwrap();
 
                 setDeleteDialogOpen(false);
                 setItemToDelete(null);
+                if (navigation && fileDialogs.length && request === routeRequest.current) navigation.close();
                 if (itemToDelete.folder_kind === 'observation') {
                     setObservationFolderDialogOpen(false);
                     setObservationFolder(null);
@@ -638,7 +654,11 @@ export default function FileBrowserMain() {
         setItemToDownload(null);
     };
 
-    const handleViewTelemetry = async (item) => {
+    const handleViewTelemetry = async (item, fromRoute = false, request = null) => {
+        if (navigation && !fromRoute && item.id) {
+            navigation.open('items', item.id, {item});
+            return;
+        }
         if (item.type !== 'decoded') return;
 
         try {
@@ -656,6 +676,7 @@ export default function FileBrowserMain() {
             const response = await fetch(metadataUrl);
             const metadata = await response.json();
 
+            if (request != null && request !== routeRequest.current) return;
             // For SSTV images (.png), show simple preview with metadata
             if (item.url.endsWith('.png')) {
                 setSelectedItem({ ...item, metadata });
@@ -667,6 +688,8 @@ export default function FileBrowserMain() {
                 setTelemetryViewerOpen(true);
             }
         } catch (error) {
+            if (request != null && request !== routeRequest.current) return;
+            if (fromRoute) throw error;
             toast.error(`Failed to load telemetry metadata: ${error.message}`);
         }
     };
@@ -704,10 +727,18 @@ export default function FileBrowserMain() {
         setMeteorHrptFolderDialogOpen(true);
     };
 
-    const handleObservationArtifact = async (artifact) => {
+    const handleObservationArtifact = async (artifact, fromRoute = false, request = null, parentFolder = observationFolder) => {
+        const viewable = ['decoded_folder', 'recording'].includes(artifact.type)
+            || ['.sigmf-data', '.wav', '.txt', '.bin', '.png', '.jpg', '.jpeg', '.gif', '.bmp', '.webp'].includes(String(artifact.file_type).toLowerCase());
+        if (navigation && !fromRoute && viewable) {
+            const id = artifact.path || (artifact.type === 'recording' ? `recordings/${artifact.name}` : artifact.name);
+            navigation.open('artifacts', id);
+            return;
+        }
+        const isCurrent = () => request == null || request === routeRequest.current;
         if (artifact.type === 'decoded_folder') {
             setObservationFolderDialogOpen(false);
-            setReturnToObservationFolder(true);
+            setReturnToObservationFolder(!navigation);
             if (artifact.pipeline === 'meteor_hrpt') {
                 handleViewMeteorHrptFolder(artifact);
             } else {
@@ -721,7 +752,7 @@ export default function FileBrowserMain() {
             // The observation dialog is rendered after RecordingDialog. Close it
             // first so its modal backdrop cannot cover the waterfall viewer.
             setObservationFolderDialogOpen(false);
-            setReturnToObservationFolder(true);
+            setReturnToObservationFolder(!navigation);
             setSelectedItem({ ...artifact, displayName: artifact.name });
             setDetailsOpen(true);
             return;
@@ -733,8 +764,8 @@ export default function FileBrowserMain() {
             ...artifact,
             filename: artifact.name,
             displayName: artifact.name,
-            created: observationFolder?.created,
-            modified: observationFolder?.modified,
+            created: parentFolder?.created,
+            modified: parentFolder?.modified,
         };
 
         // The bundle is only a container: once an artifact is selected it must
@@ -750,6 +781,7 @@ export default function FileBrowserMain() {
             } catch (_) {
                 // Recording details remain useful even when metadata was interrupted.
             }
+            if (!isCurrent()) return;
             setSelectedItem({
                 ...baseItem,
                 type: 'recording',
@@ -778,6 +810,7 @@ export default function FileBrowserMain() {
             } catch (_) {
                 // The audio player can still play a WAV file without metadata.
             }
+            if (!isCurrent()) return;
             setAudioFile({ ...baseItem, type: 'audio' });
             setAudioMetadata(metadata);
             setAudioDialogOpen(true);
@@ -795,10 +828,13 @@ export default function FileBrowserMain() {
                 const response = await fetch(artifact.url.replace(/\.bin$/, '.json'));
                 if (!response.ok) throw new Error(`HTTP ${response.status}`);
                 const metadata = await response.json();
+                if (!isCurrent()) return;
                 setTelemetryFile({ ...baseItem, type: 'decoded' });
                 setTelemetryMetadata(metadata);
                 setTelemetryViewerOpen(true);
             } catch (error) {
+                if (!isCurrent()) return;
+                if (fromRoute) throw error;
                 toast.error(`Failed to load telemetry metadata: ${error.message}`);
             }
             return;
@@ -817,19 +853,24 @@ export default function FileBrowserMain() {
                     // The image is still usable without decoder details.
                 }
             }
+            if (!isCurrent()) return;
             // Hide the folder's modal while its image viewer is open, then
             // restore it on close, just as we do for grouped recordings.
             setObservationFolderDialogOpen(false);
-            setReturnToObservationFolder(true);
+            setReturnToObservationFolder(!navigation);
             setSelectedItem({ ...baseItem, type: 'snapshot', metadata });
             setDetailsOpen(true);
             return;
         }
 
+        // A pasted route is a read operation; it must never launch a download
+        // or a new window without another user action.
+        if (fromRoute) throw new Error(t('toast.details_failed', {error: artifact.name}));
         window.open(artifact.url, '_blank', 'noopener,noreferrer');
     };
 
     const handleCloseDetails = () => {
+        if (navigation && fileDialogs.length) return navigation.close();
         setDetailsOpen(false);
         if (returnToObservationFolder) {
             setReturnToObservationFolder(false);
@@ -838,6 +879,7 @@ export default function FileBrowserMain() {
     };
 
     const handleCloseMeteorProduct = (setOpen) => {
+        if (navigation && fileDialogs.length) return navigation.close();
         setOpen(false);
         if (returnToObservationFolder) {
             setReturnToObservationFolder(false);
@@ -885,6 +927,57 @@ export default function FileBrowserMain() {
             setObservationFolderDialogOpen(true);
         }
     };
+
+    useEffect(() => {
+        if (!navigation) return;
+        const request = ++routeRequest.current;
+        // Clear every viewer before resolving the next destination. Late
+        // metadata replies cannot reopen the dialog the user just left.
+        setDetailsOpen(false);
+        setTelemetryViewerOpen(false);
+        setAudioDialogOpen(false);
+        setTranscriptionDialogOpen(false);
+        setMeteorM2xLrptFolderDialogOpen(false);
+        setMeteorHrptFolderDialogOpen(false);
+        setObservationFolderDialogOpen(false);
+        setRadiosondeFolder(null);
+        setAircraftFolder(null);
+        setMeshtasticFolder(null);
+        setAprsFolder(null);
+        setReturnToObservationFolder(false);
+        setReturnToObservationAfterWaterfall(false);
+        setRouteLoad(null);
+        const itemDialog = fileDialogs.findLast(dialog => dialog.type === 'items');
+        if (!itemDialog || !fileRouteActive) return;
+        const artifactDialog = fileDialogs.at(-1)?.type === 'artifacts' ? fileDialogs.at(-1) : null;
+        const load = async () => {
+            setRouteLoad({key: fileRouteKey, error: null});
+            try {
+                const index = navigation.dialogs.indexOf(itemDialog);
+                let item = navigation.seed(index).item || files.find(item => item.id === itemDialog.id);
+                if (socket) item = await dispatch(fetchFileDetails({socket, id: itemDialog.id})).unwrap();
+                if (request !== routeRequest.current) return;
+                if (!item) throw new Error(t('toast.details_failed', {error: itemDialog.id}));
+                if (artifactDialog) {
+                    const artifacts = [...(item.artifacts || []), ...(item.recordings || []), ...(item.decoded_products || [])];
+                    const artifact = artifacts.find(artifact => (artifact.path || (artifact.type === 'recording'
+                        ? `recordings/${artifact.name}` : artifact.name)) === artifactDialog.id);
+                    if (!artifact) throw new Error(t('toast.details_failed', {error: artifactDialog.id}));
+                    setObservationFolder(item);
+                    await handleObservationArtifact(artifact, true, request, item);
+                } else {
+                    await handleShowDetails(item, true, request);
+                }
+                if (request === routeRequest.current) setRouteLoad(null);
+            } catch (error) {
+                if (request === routeRequest.current) setRouteLoad({key: fileRouteKey, error: String(error.message || error)});
+            }
+        };
+        void load();
+        return () => { routeRequest.current += 1; };
+        // Selection changes drive hydration. Live list updates must not reset an
+        // open viewer or reinitialize a recording's playback controls.
+    }, [fileRouteKey, fileRouteActive, socket, navigation?.base]);
 
     const handleWaterfallOptionChange = (key, value) => {
         setWaterfallTaskOptions((prev) => ({
@@ -2653,7 +2746,7 @@ export default function FileBrowserMain() {
             {/* Telemetry Viewer Dialog */}
             <TelemetryViewerDialog
                 open={telemetryViewerOpen}
-                onClose={() => setTelemetryViewerOpen(false)}
+                onClose={() => closeViewer(() => setTelemetryViewerOpen(false))}
                 file={telemetryFile}
                 metadata={telemetryMetadata}
                 socket={socket}
@@ -2668,7 +2761,7 @@ export default function FileBrowserMain() {
             {/* Audio Dialog */}
             <AudioDialog
                 open={audioDialogOpen}
-                onClose={() => setAudioDialogOpen(false)}
+                onClose={() => closeViewer(() => setAudioDialogOpen(false))}
                 audio={audioFile}
                 metadata={audioMetadata}
             />
@@ -2676,7 +2769,7 @@ export default function FileBrowserMain() {
             {/* Transcription Dialog */}
             <TranscriptionDialog
                 open={transcriptionDialogOpen}
-                onClose={() => setTranscriptionDialogOpen(false)}
+                onClose={() => closeViewer(() => setTranscriptionDialogOpen(false))}
                 transcription={transcriptionFile}
             />
 
@@ -2696,7 +2789,7 @@ export default function FileBrowserMain() {
 
             <ObservationFolderDialog
                 open={observationFolderDialogOpen}
-                onClose={() => setObservationFolderDialogOpen(false)}
+                onClose={() => closeViewer(() => setObservationFolderDialogOpen(false))}
                 folder={observationFolder}
                 socket={socket}
                 telemetryRevision={telemetryRevision}
@@ -2708,16 +2801,16 @@ export default function FileBrowserMain() {
             />
 
             {aircraftFolder && <AircraftFolderDialog folder={aircraftFolder} socket={socket}
-                onClose={() => setAircraftFolder(null)} onDelete={handleDelete} />}
+                onClose={() => closeViewer(() => setAircraftFolder(null))} onDelete={handleDelete} />}
             {meshtasticFolder && <MeshtasticFolderDialog key={meshtasticFolder.id} folder={meshtasticFolder} socket={socket}
-                onClose={() => setMeshtasticFolder(null)} onOpenPacket={handleViewTelemetry} onDelete={handleDelete} />}
+                onClose={() => closeViewer(() => setMeshtasticFolder(null))} onOpenPacket={handleViewTelemetry} onDelete={handleDelete} />}
             {aprsFolder && <AprsFolderDialog key={aprsFolder.id} folder={aprsFolder} socket={socket}
-                onClose={() => setAprsFolder(null)} onOpenPacket={handleViewTelemetry} onDelete={handleDelete} />}
+                onClose={() => closeViewer(() => setAprsFolder(null))} onOpenPacket={handleViewTelemetry} onDelete={handleDelete} />}
             {radiosondeFolder && <RadiosondeFolderDialog
                 key={radiosondeFolder.id}
                 folder={radiosondeFolder}
                 socket={socket}
-                onClose={() => setRadiosondeFolder(null)}
+                onClose={() => closeViewer(() => setRadiosondeFolder(null))}
                 onOpenPacket={handleViewTelemetry}
                 onDelete={handleDelete}
             />}
@@ -2728,6 +2821,8 @@ export default function FileBrowserMain() {
                 onClose={() => setProcessingDialogOpen(false)}
                 recording={processingRecording}
             />
+
+            {routeLoad?.key === fileRouteKey && <DialogLoadState error={routeLoad.error} onClose={navigation.close} />}
 
             {/* Date-based storage purge */}
             <PurgeDialog
