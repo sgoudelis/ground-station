@@ -352,8 +352,9 @@ def probe_remote_soapy_sdr(sdr_details: Dict[str, Any]) -> ProbeReply:
         serial_number = sdr_details.get("serial", "")
         device_name = sdr_details.get("name", "Unknown")
 
-        # Format the device args for remote connection
-        device_args = f"remote=tcp://{hostname}:{port},remote:driver={driver}"
+        # Select the transport driver before the remote hardware driver. Without
+        # it, Soapy may enter local driver discovery and hang on network scans.
+        device_args = f"driver=remote,remote=tcp://{hostname}:{port},remote:driver={driver}"
 
         # Add the serial number if provided
         if serial_number:

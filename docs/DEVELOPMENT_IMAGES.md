@@ -50,6 +50,10 @@ ordered; architecture steps within a pipeline remain parallel.
 
 ## Windows Docker Desktop
 
+See the [Windows setup guide](WINDOWS.md) for both Docker Desktop and the optional
+WSL 2 Docker Engine setup for UDP streaming. These use the same application image;
+Compose is not required.
+
 Use Linux containers with the WSL 2 backend. Obtain the image repository and
 registry access from your maintainer. For a private CA, import its certificate
 into **Local Computer → Trusted Root Certification Authorities**, then restart
@@ -82,6 +86,12 @@ outbound connection to the server's data port and avoids that port mismatch.
 The `tcp://` server address selects the control connection and does not by
 itself enable TCP IQ streaming. Servers behind a firewall must also allow
 the dynamically allocated TCP data connection.
+
+Docker Desktop's host-networking option can enable discovery while UDP streaming
+still fails: its forwarding layer may translate the negotiated source ports.
+Enabling WSL mirrored networking alone does not remove that inner Desktop layer.
+The Windows guide documents the tested combination of mirrored WSL networking,
+Docker Engine installed directly in a Linux distribution, and `--network host`.
 
 USB receivers attached to Windows are not automatically available to Linux
 containers. Forward the device into WSL 2 using

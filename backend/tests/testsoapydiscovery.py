@@ -1,6 +1,7 @@
 """Native discovery timeouts must leave no live probes or executor threads."""
 
 import asyncio
+import json
 import os
 import subprocess
 import sys
@@ -23,6 +24,7 @@ def probes(monkeypatch, tmp_path):
         textwrap.dedent(
             r"""
             import atexit
+            import json
             import os
             import time
             from pathlib import Path
@@ -46,6 +48,11 @@ def probes(monkeypatch, tmp_path):
 
             class Device:
                 def __init__(self, args):
+                    if os.environ.get('SOAPY_TEST_MODE') == 'remote-only':
+                        options = dict(item.split('=', 1) for item in args.split(','))
+                        if options.get('driver') != 'remote':
+                            raise RuntimeError('Local device discovery entered for a remote probe')
+                        Path(os.environ['SOAPY_TEST_DEVICE_ARGS']).write_text(json.dumps(options))
                     if os.environ.get('SOAPY_TEST_MODE') == 'antenna-timeout':
                         block()
 
@@ -149,6 +156,33 @@ async def test_explicit_probe_reads_capabilities_despite_noisy_driver_output(
     assert result["antennas"] == {"rx": ["RX"], "tx": ["TX"]}
     assert result["sample_rate_values"] == [1000000.0]
     assert "sample_rate_ranges" not in result["capabilities"]
+    assert len(probes) == 1
+    assert probes[0].returncode == 0
+
+
+@pytest.mark.asyncio
+async def test_remote_parameter_probe_avoids_local_device_discovery(monkeypatch, probes, tmp_path):
+    arguments = tmp_path / "device-args.json"
+    monkeypatch.setenv("SOAPY_TEST_MODE", "remote-only")
+    monkeypatch.setenv("SOAPY_TEST_DEVICE_ARGS", str(arguments))
+
+    result = await probe_soapy_parameters(
+        {
+            "type": "soapysdrremote",
+            "host": "radio.example",
+            "port": 55132,
+            "driver": "uhd",
+            "serial": "ABC",
+        }
+    )
+
+    assert result["sample_rate_values"] == [1000000.0]
+    assert json.loads(arguments.read_text()) == {
+        "driver": "remote",
+        "remote": "tcp://radio.example:55132",
+        "remote:driver": "uhd",
+        "serial": "ABC",
+    }
     assert len(probes) == 1
     assert probes[0].returncode == 0
 

@@ -617,6 +617,10 @@ docker pull ghcr.io/sgoudelis/ground-station:<version>-arm64
 
 ### Run the container
 
+For Windows 11, see the [Windows setup guide](docs/WINDOWS.md) for Docker Desktop
+with TCP streaming or a WSL 2 Docker Engine setup with verified UDP streaming.
+The examples below use Linux Docker host networking.
+
 **Option 1: With SoapySDR Remote Server Discovery (Recommended)**
 
 Uses host networking to enable mDNS discovery of SoapySDR remote servers:

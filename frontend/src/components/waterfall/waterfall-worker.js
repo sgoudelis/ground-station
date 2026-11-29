@@ -898,8 +898,11 @@ function scheduleNextPresent() {
 
 function presentTick() {
     if (!presentLoopRunning) return;
-    presentWaterfall();
+    // Let drawing use the current interval instead of adding its duration to
+    // the next delay. Keep just one pending timer, including when a draw runs
+    // over budget, so stop/FPS changes can still cancel the next presentation.
     scheduleNextPresent();
+    presentWaterfall();
 }
 
 function ingestWaterfallRow(frame) {
