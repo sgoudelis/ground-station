@@ -11,7 +11,7 @@ single web interface.
 
 ## Getting Started
 
-[Linux / Docker](docs/INSTALLATION.md) · [Windows 11](docs/WINDOWS.md) · [Build from source](docs/BUILDING.md) · [Development & testing](DEVELOPMENT.md)
+[Latest release](https://github.com/sgoudelis/ground-station/releases/latest) · [Linux / Docker](docs/INSTALLATION.md) · [Windows 11](docs/WINDOWS.md) · [Build from source](docs/BUILDING.md) · [Development & testing](DEVELOPMENT.md)
 
 ## Recent Releases
 
