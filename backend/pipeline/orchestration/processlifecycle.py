@@ -18,6 +18,7 @@ import asyncio
 import logging
 import multiprocessing
 import os
+import time
 from typing import Any, Awaitable, Callable, Dict, Optional, Tuple
 from uuid import uuid4
 
@@ -153,6 +154,10 @@ class ProcessLifecycleManager:
         # can move the owning observation out of RUNNING immediately.
         self._sdr_failure_handler: Optional[Callable[[str, set[str], str], Awaitable[None]]] = None
         self.sdr_ready_timeout_seconds = 10.0
+        # A started stream that delivers nothing for this long is treated as a
+        # receiver failure. Generous enough for retunes and rate changes, which
+        # pause delivery for a few seconds at most.
+        self.sdr_stall_timeout_seconds = 30.0
         # One catalogue refresh worker serves every SDR/VFO. Keep filesystem
         # scans out of the queue readers that also forward live FFT frames.
         self._decoded_library_dirty = False
@@ -280,6 +285,34 @@ class ProcessLifecycleManager:
                     sdr_id,
                     exit_code,
                 )
+
+    def _stream_stall_message(self, sdr_id: str, process_info: Dict[str, Any]) -> Optional[str]:
+        """Describe a started stream whose sample counter stopped advancing."""
+        if (
+            not process_info.get("startup_ready")
+            or process_info.get("stopping")
+            or process_info["stop_event"].is_set()
+            or process_info.get("failure_reported")
+        ):
+            return None
+
+        # Measured in the parent, so a worker blocked inside a native driver call
+        # (and therefore unable to report anything) is detected as well.
+        now = time.monotonic()
+        sample_count = self._sample_count(process_info)
+        if sample_count != process_info.get("stall_sample_count"):
+            process_info["stall_sample_count"] = sample_count
+            process_info["stall_progress_at"] = now
+            return None
+        if now - process_info["stall_progress_at"] < self.sdr_stall_timeout_seconds:
+            return None
+
+        last_read_error = (process_info.get("worker_stats") or {}).get("last_read_error")
+        detail = f"; last receiver error: {last_read_error}" if last_read_error else ""
+        return (
+            f"SDR {sdr_id} stopped delivering samples for "
+            f"{self.sdr_stall_timeout_seconds:g} seconds{detail}"
+        )
 
     @staticmethod
     def _fail_ready_waiters(process_info: Dict[str, Any], message: str) -> None:
@@ -1359,6 +1392,23 @@ class ProcessLifecycleManager:
                     return
 
                 process_info = current_info
+
+                # A dead or disconnected receiver often keeps its worker alive
+                # without ever raising. Without this check the observation runs
+                # to its scheduled end and is recorded as completed with no data.
+                stall_message = self._stream_stall_message(sdr_id, process_info)
+                if stall_message:
+                    self.logger.error(stall_message)
+                    process_info["last_worker_error"] = stall_message
+                    process_info["failure_reported"] = True
+                    runtime_failure = (set(process_info["clients"]), stall_message)
+                    await self.sio.emit(
+                        SocketEvents.SDR_ERROR,
+                        {DictKeys.MESSAGE: f"SDR error: {stall_message}"},
+                        room=sdr_id,
+                    )
+                    # The finally block stops the worker and notifies observations.
+                    break
 
                 # Check if data is available
                 if not data_queue.empty():
