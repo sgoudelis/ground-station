@@ -84,8 +84,8 @@ from server.continuous import ContinuousObservations
 from server.docs import get_themed_swagger_ui_html
 from server.firsttime import first_time_initialization, run_initial_sync
 from server.scheduler import (
-    run_initial_observation_generation,
     schedule_celestial_sync_warmup_job,
+    schedule_observations_at_startup,
     start_scheduler,
     stop_scheduler,
 )
@@ -317,27 +317,12 @@ async def lifespan(fastapiapp: FastAPI):
             interruption_stats["errors"],
         )
 
-    # Run initial observation generation
-    asyncio.create_task(run_initial_observation_generation())
-
-    # Sync all observations to APScheduler after a brief delay
-    # (allows initial generation to complete first)
-    async def sync_observations_after_delay():
-        await asyncio.sleep(2)
-        logger.info("Syncing scheduled observations to APScheduler...")
-        result = await observation_sync.sync_all_observations()
-        if result["success"]:
-            stats = result.get("stats", {})
-            logger.info(
-                f"Observation sync complete: {stats.get('scheduled', 0)} scheduled, "
-                f"{stats.get('skipped_disabled', 0)} disabled, "
-                f"{stats.get('skipped_status', 0)} wrong status, "
-                f"{stats.get('skipped_past', 0)} past events"
-            )
-        else:
-            logger.error(f"Observation sync failed: {result.get('error')}")
-
-    asyncio.create_task(sync_observations_after_delay())
+    # Schedule stored observations, run initial generation, then schedule what it
+    # created. Sequenced in one task: a fixed delay loses observations whenever
+    # generation takes longer than the delay.
+    startup_sync = asyncio.create_task(schedule_observations_at_startup(observation_sync))
+    # Hold a reference: the event loop keeps only weak references to tasks.
+    background_tasks.add(startup_sync)
 
     # Start performance monitoring
     process_manager.start_monitoring()

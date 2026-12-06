@@ -7,6 +7,7 @@
 
 """Unit tests for background scheduler job orchestration."""
 
+import asyncio
 from datetime import timedelta
 from types import SimpleNamespace
 
@@ -423,3 +424,27 @@ def test_celestial_sync_is_scheduled_before_minimum_projection_expires(monkeypat
         )
     finally:
         scheduler_module.stop_scheduler()
+
+
+@pytest.mark.asyncio
+async def test_startup_syncs_stored_observations_before_and_generated_ones_after(monkeypatch):
+    order = []
+
+    class ObservationSync:
+        async def sync_all_observations(self):
+            order.append("sync")
+            if len(order) == 1:
+                # A failed first sync must not prevent generation or the second sync.
+                raise RuntimeError("scheduler is not ready")
+            return {"success": True, "stats": {"scheduled": 1}}
+
+    async def generate():
+        # Slower than any fixed delay; the final sync must still come afterwards.
+        await asyncio.sleep(0.05)
+        order.append("generate")
+
+    monkeypatch.setattr(scheduler_module, "run_initial_observation_generation", generate)
+
+    await scheduler_module.schedule_observations_at_startup(ObservationSync())
+
+    assert order == ["sync", "generate", "sync"]
