@@ -55,7 +55,37 @@ class DecoderManager:
         # Fixed debounce window (ms) for coalescing near-simultaneous non-restart starts
         self._debounce_ms = 250
 
+    # Longest wait for a decoder to finish the queue message it is writing.
+    OUTPUT_QUEUE_LOCK_TIMEOUT_SECONDS = 2.0
+
     def _force_kill_process(self, proc: multiprocessing.Process, name: str) -> None:
+        """Kill a decoder without interrupting a write to the shared output queue."""
+        # Every worker of an SDR writes to the same data_queue. A process killed
+        # while it holds the queue's writer lock leaves the lock held and a partial
+        # message in the pipe: all other writers stall and the parent's reader
+        # blocks on bytes that never arrive. Holding the lock here guarantees the
+        # decoder is between messages when the signal lands.
+        write_lock = getattr(getattr(proc, "data_queue", None), "_wlock", None)
+        lock_acquired = False
+        if write_lock is not None:
+            try:
+                lock_acquired = write_lock.acquire(timeout=self.OUTPUT_QUEUE_LOCK_TIMEOUT_SECONDS)
+            except Exception as e:
+                self.logger.warning(f"Could not lock the output queue before killing {name}: {e}")
+            if not lock_acquired:
+                # The decoder is stuck mid-write. Killing it is still the lesser
+                # problem compared with leaving a hung decoder attached to the VFO.
+                self.logger.error(
+                    f"{name} still owns the output queue writer; killing it anyway, "
+                    "queue output for this SDR may stall"
+                )
+        try:
+            self._kill_process_tree(proc, name)
+        finally:
+            if write_lock is not None and lock_acquired:
+                write_lock.release()
+
+    def _kill_process_tree(self, proc: multiprocessing.Process, name: str) -> None:
         """Immediately terminate and SIGKILL a multiprocessing.Process, best-effort join."""
         try:
             pid = getattr(proc, "pid", None)
