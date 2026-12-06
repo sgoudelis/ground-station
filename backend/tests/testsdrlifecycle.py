@@ -633,3 +633,48 @@ async def test_continuous_start_does_not_preempt_existing_receiver():
             "internal:continuous-definition",
         )
     manager._start_sdr_process.assert_not_awaited()
+
+
+class _LiveProcess:
+    """A worker that only exits when it is killed."""
+
+    pid = 42
+
+    def __init__(self):
+        self.killed = False
+
+    def is_alive(self):
+        return not self.killed
+
+    def join(self, timeout=None):
+        return None
+
+    def kill(self):
+        self.killed = True
+
+
+@pytest.mark.asyncio
+async def test_failed_teardown_still_releases_the_receiver(monkeypatch):
+    broker = EventBroker()
+    subscription = broker.subscribe("station-token", ["station:read"])
+    monkeypatch.setattr(processlifecycle, "public_events", broker)
+    broadcaster = _Broadcaster()
+    broadcaster.stop = Mock(side_effect=RuntimeError("broadcaster is broken"))
+    worker = _LiveProcess()
+    process_info = {
+        "clients": set(),
+        "process": worker,
+        "stop_event": asyncio.Event(),
+        "iq_broadcaster": broadcaster,
+        "event_streaming_started": True,
+    }
+    manager = _new_manager({"sdr-1": process_info})
+
+    with pytest.raises(RuntimeError, match="broadcaster is broken"):
+        await manager.stop_sdr_process("sdr-1")
+
+    # A leftover entry marked as stopping blocks every later start of this SDR.
+    assert "sdr-1" not in manager.processes
+    assert process_info["stop_event"].is_set()
+    assert worker.killed
+    assert subscription.queue.get_nowait() == ("sdr.streaming.stopped", {"sdr_id": "sdr-1"})
