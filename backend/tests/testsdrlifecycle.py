@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from common.events import EventBroker
+from fft import processor
 from pipeline.orchestration import processlifecycle
 from pipeline.orchestration.processlifecycle import ProcessLifecycleManager
 
@@ -745,3 +746,43 @@ async def test_stalled_stream_fails_the_owning_observation_and_stops_the_worker(
     assert stop_event.is_set()
     errors = [args for args, _ in manager.sio.emitted if args[0] == "sdr-error"]
     assert errors and "stopped delivering samples" in errors[0][1]["message"]
+
+
+@pytest.mark.asyncio
+async def test_exited_fft_processor_is_reported_once_without_failing_the_receiver():
+    stop_event = asyncio.Event()
+    process_info = {
+        "process": Mock(pid=42, is_alive=lambda: True),
+        "fft_process": Mock(is_alive=lambda: False, exitcode=-11),
+        "data_queue": queue.Queue(),
+        "stop_event": stop_event,
+        "clients": {"viewer"},
+        "iq_broadcaster": _Broadcaster(),
+        "streaming_started": True,
+        "ready_waiters": [],
+    }
+    processes = {"sdr-1": process_info}
+    manager = _new_manager(processes)
+
+    monitor = asyncio.create_task(manager._monitor_data_queue("sdr-1", expected_process_pid=42))
+    await asyncio.sleep(0.2)
+
+    errors = [args[1]["message"] for args, _ in manager.sio.emitted if args[0] == "sdr-error"]
+    assert len(errors) == 1
+    assert "exit code -11" in errors[0]
+    # Decoders keep their IQ feed, so the receiver itself stays up.
+    assert "sdr-1" in processes and not monitor.done()
+
+    processes.pop("sdr-1")
+    await asyncio.wait_for(monitor, 2)
+
+
+def test_fft_output_is_dropped_only_while_the_parent_is_behind():
+    backlog = Mock()
+    backlog.qsize.return_value = processor.FFT_OUTPUT_BACKLOG_LIMIT
+    assert processor._output_backlogged(backlog)
+    backlog.qsize.return_value = processor.FFT_OUTPUT_BACKLOG_LIMIT - 1
+    assert not processor._output_backlogged(backlog)
+    # Platforms that cannot measure the queue keep sending every frame.
+    backlog.qsize.side_effect = NotImplementedError
+    assert not processor._output_backlogged(backlog)

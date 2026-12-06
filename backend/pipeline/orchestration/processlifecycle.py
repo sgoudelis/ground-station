@@ -314,6 +314,32 @@ class ProcessLifecycleManager:
             f"{self.sdr_stall_timeout_seconds:g} seconds{detail}"
         )
 
+    def _fft_exit_message(self, sdr_id: str, process_info: Dict[str, Any]) -> Optional[str]:
+        """Describe, once, an FFT processor that exited while its SDR keeps running."""
+        fft_process = process_info.get("fft_process")
+        if (
+            fft_process is None
+            or process_info.get("fft_exit_reported")
+            or process_info.get("stopping")
+            or process_info["stop_event"].is_set()
+        ):
+            return None
+
+        # is_alive() polls the child; once a second is enough for a status report.
+        now = time.monotonic()
+        if now - process_info.get("fft_checked_at", 0.0) < 1.0:
+            return None
+        process_info["fft_checked_at"] = now
+        if fft_process.is_alive():
+            return None
+
+        process_info["fft_exit_reported"] = True
+        return (
+            f"Waterfall processor for SDR {sdr_id} exited unexpectedly "
+            f"(exit code {getattr(fft_process, 'exitcode', None)}); "
+            "reception continues without a spectrum display"
+        )
+
     @staticmethod
     def _fail_ready_waiters(process_info: Dict[str, Any], message: str) -> None:
         for waiter in process_info.get("ready_waiters", []):
@@ -1409,6 +1435,15 @@ class ProcessLifecycleManager:
                     )
                     # The finally block stops the worker and notifies observations.
                     break
+
+                # Decoders and recorders do not need the FFT processor, so its
+                # loss is reported to viewers rather than failing the receiver.
+                fft_message = self._fft_exit_message(sdr_id, process_info)
+                if fft_message:
+                    self.logger.error(fft_message)
+                    await self.sio.emit(
+                        SocketEvents.SDR_ERROR, {DictKeys.MESSAGE: fft_message}, room=sdr_id
+                    )
 
                 # Check if data is available
                 if not data_queue.empty():
