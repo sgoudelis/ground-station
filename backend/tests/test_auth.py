@@ -143,6 +143,54 @@ async def test_login_rejects_invalid_password(patch_auth_session):
 
 
 @pytest.mark.asyncio
+async def test_login_checks_a_password_for_an_unknown_user(patch_auth_session, monkeypatch):
+    await auth.bootstrap_admin("admin", "password123")
+    checked = []
+    verify = auth.verify_password
+
+    def _record(password, password_hash):
+        checked.append(password_hash)
+        return verify(password, password_hash)
+
+    monkeypatch.setattr(auth, "verify_password", _record)
+
+    unknown = await auth.login("nobody", "password123")
+    wrong = await auth.login("admin", "wrong-password")
+
+    # Same reply and the same password check: neither tells the two cases apart.
+    assert unknown == wrong == {"success": False, "error": auth.INVALID_LOGIN_MESSAGE}
+    assert len(checked) == 2
+    assert checked[0] == auth._get_decoy_password_hash()
+
+
+@pytest.mark.asyncio
+async def test_login_does_not_reveal_a_locked_account(patch_auth_session):
+    await auth.bootstrap_admin("admin", "password123")
+    for _ in range(auth._max_failed_logins):
+        await auth.login("admin", "wrong-password")
+
+    locked_wrong = await auth.login("admin", "wrong-password")
+    locked_right = await auth.login("admin", "password123")
+
+    # Locked: the right password is refused too, with the reply a wrong one gets.
+    assert locked_wrong == {"success": False, "error": auth.INVALID_LOGIN_MESSAGE}
+    assert locked_right == {"success": False, "error": auth.INVALID_LOGIN_MESSAGE}
+
+
+@pytest.mark.asyncio
+async def test_login_reports_a_disabled_account_only_with_the_right_password(patch_auth_session):
+    await auth.bootstrap_admin("admin", "password123")
+    created = await auth.create_user("operator1", "password456", "operator")
+    await auth.update_user(created["data"]["id"], is_active=False)
+
+    wrong = await auth.login("operator1", "wrong-password")
+    right = await auth.login("operator1", "password456")
+
+    assert wrong == {"success": False, "error": auth.INVALID_LOGIN_MESSAGE}
+    assert right == {"success": False, "error": "User is disabled."}
+
+
+@pytest.mark.asyncio
 async def test_last_admin_cannot_be_deactivated(patch_auth_session):
     first_admin = await auth.bootstrap_admin("admin", "password123")
     admin_user_id = first_admin["user"]["id"]

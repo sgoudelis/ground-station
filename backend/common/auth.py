@@ -49,6 +49,7 @@ _username_regex = re.compile(r"^[a-zA-Z0-9._-]{3,64}$")
 
 _session_ttl_default_days = 15
 _session_ttl_keep_active_days = 365
+INVALID_LOGIN_MESSAGE = "Invalid username or password."
 _max_failed_logins = 5
 _lock_minutes = 10
 _setup_cache_ttl_seconds = 3.0
@@ -186,6 +187,18 @@ def hash_password(password: str) -> str:
 
 def verify_password(password: str, password_hash: str) -> bool:
     return bool(_pwd_context.verify(password, password_hash))
+
+
+_decoy_password_hash: Optional[str] = None
+
+
+def _get_decoy_password_hash() -> str:
+    """Hash checked when a sign-in names no user, so that it takes as long as a real one."""
+    global _decoy_password_hash
+    if _decoy_password_hash is None:
+        # Hashed once on first use; nobody knows the password, so it never matches.
+        _decoy_password_hash = hash_password(secrets.token_urlsafe(32))
+    return _decoy_password_hash
 
 
 def extract_socket_token(auth_payload: Any) -> Optional[str]:
@@ -484,7 +497,7 @@ async def login(
 
     normalized_username = _normalize_username(username)
     if not normalized_username or not password:
-        return {"success": False, "error": "Invalid username or password."}
+        return {"success": False, "error": INVALID_LOGIN_MESSAGE}
     max_attempts = len(_sqlite_lock_retry_delays_seconds) + 1
 
     for attempt_index in range(max_attempts):
@@ -494,23 +507,37 @@ async def login(
                 user_row = (await session.execute(stmt)).scalar_one_or_none()
                 now = _utcnow()
 
-                if user_row is None:
-                    return {"success": False, "error": "Invalid username or password."}
+                # Check the password before anything is reported, and check one even when
+                # the user does not exist. Otherwise the reply, or how long it takes, tells
+                # an anonymous client which usernames are real.
+                password_hash = (
+                    user_row.password_hash if user_row is not None else _get_decoy_password_hash()
+                )
+                password_matches = verify_password(password, password_hash)
 
-                if not user_row.is_active:
-                    return {"success": False, "error": "User is disabled."}
+                if user_row is None:
+                    return {"success": False, "error": INVALID_LOGIN_MESSAGE}
 
                 if user_row.locked_until and user_row.locked_until > now:
-                    return {"success": False, "error": "User account is temporarily locked."}
+                    # Same reply as a wrong password, even for the right one: saying
+                    # "locked" only then would confirm the guess during the lock.
+                    return {"success": False, "error": INVALID_LOGIN_MESSAGE}
 
-                if not verify_password(password, user_row.password_hash):
+                if user_row.is_active and not password_matches:
                     user_row.failed_login_count = int(user_row.failed_login_count or 0) + 1
                     if user_row.failed_login_count >= _max_failed_logins:
                         user_row.failed_login_count = 0
                         user_row.locked_until = now + timedelta(minutes=_lock_minutes)
                     user_row.updated_at = now
                     await session.commit()
-                    return {"success": False, "error": "Invalid username or password."}
+                    return {"success": False, "error": INVALID_LOGIN_MESSAGE}
+
+                if not password_matches:
+                    return {"success": False, "error": INVALID_LOGIN_MESSAGE}
+
+                if not user_row.is_active:
+                    # Only someone who knows the password learns the account is disabled.
+                    return {"success": False, "error": "User is disabled."}
 
                 user_row.failed_login_count = 0
                 user_row.locked_until = None
