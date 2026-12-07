@@ -330,3 +330,32 @@ test('continuous observation notifications refetch shared definitions and clean 
     unmount();
     expect(listeners.has('continuous-observations-changed')).toBe(false);
 });
+
+test('cleanup removes only the listeners the hook registered', () => {
+    // A socket that keeps every listener, like the real one does.
+    const listeners = new Map();
+    const socket = {
+        connected: false,
+        on: vi.fn((event, handler) => {
+            listeners.set(event, [...(listeners.get(event) || []), handler]);
+        }),
+        off: vi.fn((event, handler) => {
+            const kept = handler ? (listeners.get(event) || []).filter((item) => item !== handler) : [];
+            listeners.set(event, kept);
+        }),
+        emit: vi.fn(),
+    };
+    // Other components listen to these events too, and to one the hook never uses.
+    const shared = ['disconnect', 'connect_error', 'sat-sync-events', 'celestial-ephemeris-status-update'];
+    const foreign = vi.fn();
+    [...shared, 'vfo-states'].forEach((event) => socket.on(event, foreign));
+    const wrapper = ({ children }) => <Provider store={store}>{children}</Provider>;
+    const { unmount } = renderHook(() => useSocketEventHandlers(socket), { wrapper });
+    shared.forEach((event) => expect(listeners.get(event)).toHaveLength(2));
+
+    unmount();
+
+    [...shared, 'vfo-states'].forEach((event) => expect(listeners.get(event)).toEqual([foreign]));
+    const left = [...listeners.entries()].filter(([, handlers]) => handlers.some((item) => item !== foreign));
+    expect(left).toEqual([]);
+});
