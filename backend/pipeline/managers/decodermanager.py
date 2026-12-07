@@ -58,32 +58,70 @@ class DecoderManager:
     # Longest wait for a decoder to finish the queue message it is writing.
     OUTPUT_QUEUE_LOCK_TIMEOUT_SECONDS = 2.0
 
-    def _force_kill_process(self, proc: multiprocessing.Process, name: str) -> None:
-        """Kill a decoder without interrupting a write to the shared output queue."""
+    def _force_kill_process(
+        self,
+        proc: multiprocessing.Process,
+        name: str,
+        *,
+        defer_if_writer_busy: bool = True,
+    ) -> bool:
+        """Kill a decoder between two messages on the shared output queue.
+
+        Returns False when the kill was deferred because the decoder is still
+        writing; the caller retries.
+        """
         # Every worker of an SDR writes to the same data_queue. A process killed
         # while it holds the queue's writer lock leaves the lock held and a partial
         # message in the pipe: all other writers stall and the parent's reader
         # blocks on bytes that never arrive. Holding the lock here guarantees the
         # decoder is between messages when the signal lands.
         write_lock = getattr(getattr(proc, "data_queue", None), "_wlock", None)
-        lock_acquired = False
-        if write_lock is not None:
-            try:
-                lock_acquired = write_lock.acquire(timeout=self.OUTPUT_QUEUE_LOCK_TIMEOUT_SECONDS)
-            except Exception as e:
-                self.logger.warning(f"Could not lock the output queue before killing {name}: {e}")
-            if not lock_acquired:
-                # The decoder is stuck mid-write. Killing it is still the lesser
-                # problem compared with leaving a hung decoder attached to the VFO.
-                self.logger.error(
-                    f"{name} still owns the output queue writer; killing it anyway, "
-                    "queue output for this SDR may stall"
-                )
+        if write_lock is None or not defer_if_writer_busy:
+            # No queue to protect, or nothing reads it any more (SDR teardown).
+            self._kill_process_tree(proc, name)
+            return True
+
+        try:
+            lock_acquired = write_lock.acquire(timeout=self.OUTPUT_QUEUE_LOCK_TIMEOUT_SECONDS)
+        except Exception as e:
+            self.logger.warning(f"Could not lock the output queue before killing {name}: {e}")
+            return False
+        if not lock_acquired:
+            # The decoder is mid-write, usually blocked on a full pipe. Killing it
+            # now would strand a partial message; it stays alive until the reader
+            # has drained the pipe and the lock can be taken.
+            return False
         try:
             self._kill_process_tree(proc, name)
         finally:
-            if write_lock is not None and lock_acquired:
-                write_lock.release()
+            write_lock.release()
+        return True
+
+    def _queue_reader_active(self, sdr_id, process_info) -> bool:
+        """True while the SDR's data queue still has a reader to protect."""
+        # The queue monitor reads for as long as this entry is the registered one.
+        return self.processes.get(sdr_id) is process_info
+
+    def _kill_decoder_when_idle(self, proc, name: str, sdr_id, process_info) -> None:
+        """Block until the decoder is gone, killing it only between queue messages."""
+        deferred = False
+        while proc.is_alive():
+            if not self._queue_reader_active(sdr_id, process_info):
+                # The SDR was torn down and its queue is discarded, so a partial
+                # message can no longer stall anyone. The process must still exit.
+                self._force_kill_process(proc, name, defer_if_writer_busy=False)
+                return
+            if self._force_kill_process(proc, name):
+                return
+            if not deferred:
+                deferred = True
+                self.logger.warning(
+                    f"{name} still owns the output queue writer; deferring the kill "
+                    "until its write completes"
+                )
+            # The lock attempt normally waits out the timeout; pause anyway so a
+            # lock that fails at once cannot turn this into a busy loop.
+            time.sleep(0.1)
 
     def _kill_process_tree(self, proc: multiprocessing.Process, name: str) -> None:
         """Immediately terminate and SIGKILL a multiprocessing.Process, best-effort join."""
@@ -250,7 +288,10 @@ class DecoderManager:
                             self.logger.warning(
                                 f"Force-replacing alive {existing_type} for {session_id} VFO{vfo_number} due to restart (pid={getattr(existing, 'pid', None)})"
                             )
-                            self._force_kill_process(existing, existing_type or "Decoder")
+                            if not self._force_kill_process(existing, existing_type or "Decoder"):
+                                # Still writing: leave it registered so the restart
+                                # stays pending and a later attempt retries the kill.
+                                return False
                             try:
                                 del decoders_dict[session_id][vfo_number]
                                 if not decoders_dict[session_id]:
@@ -270,7 +311,10 @@ class DecoderManager:
                                 f"Force-killing existing decoder before restart for {session_id} VFO{vfo_number}: "
                                 f"{existing_type} (pid={getattr(existing, 'pid', None)})"
                             )
-                            self._force_kill_process(existing, existing_type or "Decoder")
+                            if not self._force_kill_process(existing, existing_type or "Decoder"):
+                                # Still writing: leave it registered so the restart
+                                # stays pending and a later attempt retries the kill.
+                                return False
                             try:
                                 del decoders_dict[session_id][vfo_number]
                                 if not decoders_dict[session_id]:
@@ -677,7 +721,7 @@ class DecoderManager:
                     self.logger.warning(
                         f"{decoder_name} did not stop gracefully within 5s, terminating forcefully"
                     )
-                    self._force_kill_process(decoder, decoder_name)
+                    self._kill_decoder_when_idle(decoder, decoder_name, sdr_id, process_info)
                     if decoder.is_alive():
                         self.logger.error(f"{decoder_name} could not be terminated")
                 else:
@@ -882,7 +926,13 @@ class DecoderManager:
                     self.logger.warning(
                         f"Force-killing existing decoder for {session_id} VFO{vfo_number} before restart"
                     )
-                    self._force_kill_process(dec_instance, dec_name)
+                    # The replacement starts only after the original has exited.
+                    self._kill_decoder_when_idle(dec_instance, dec_name, sdr_id, process_info)
+                    if not self._queue_reader_active(sdr_id, process_info) or process_info.get(
+                        "stopping"
+                    ):
+                        # The SDR went away while the kill was pending.
+                        return False
 
                     # Perform resource cleanup similar to graceful stop to avoid stale subscriptions
                     try:
