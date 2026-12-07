@@ -41,7 +41,7 @@
     "dagre": "^0.8.5",
     "hls.js": "^1.6.15",
     "hugeicons-react": "^0.4.0",
-    "i18next": "^26.0.3",
+    "i18next": "^26.3.4",
     "immer": "^11.1.4",
     "leaflet": "^1.9.4",
     "leaflet-fullscreen": "^1.0.2",
@@ -61,8 +61,8 @@
     "react-map-gl": "^8.1.3",
     "react-redux": "^9.2.0",
     "react-resize-detector": "^12.3.0",
-    "react-router": "^7.18.2",
-    "react-router-dom": "^7.18.2",
+    "react-router": "^7.18.7",
+    "react-router-dom": "^7.18.7",
     "react-toastify": "^11.0.5",
     "react-virtuoso": "^4.18.4",
     "react-window": "^2.2.7",
@@ -106,7 +106,7 @@
     "socket.io-parser": "4.2.7",
     "source-map-js": "1.2.2",
     "undici": "7.30.1",
-    "ws": "^8.20.1",
+    "ws": "^8.23.0",
     "yaml": "^2.8.3"
   }
 }
