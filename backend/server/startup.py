@@ -127,6 +127,8 @@ SOCKET_IO_PING_TIMEOUT_SECONDS = 120
 # Default is 100KB (100000 bytes), increase for large realtime payloads.
 Payload.max_decode_packet_size = SOCKET_IO_MAX_PAYLOAD_BYTES
 FULL_RESTORE_MAX_FILE_SIZE_BYTES = 1024 * 1024 * 1024  # 1GB
+# The sign-in and setup routes take a username and a password and are open to anyone.
+AUTH_REQUEST_MAX_BODY_BYTES = 64 * 1024
 AUTH_COOKIE_MAX_AGE_DEFAULT_SECONDS = 15 * 24 * 60 * 60
 AUTH_COOKIE_MAX_AGE_KEEP_ACTIVE_SECONDS = 365 * 24 * 60 * 60
 EVENT_STREAM_CHECK_INTERVAL_SECONDS = 15
@@ -637,12 +639,36 @@ async def auth_status(request: Request):
     }
 
 
+async def _read_auth_payload(request: Request) -> dict:
+    """Read the small JSON object of an unauthenticated auth request."""
+    too_large = HTTPException(status_code=413, detail="Request body is too large.")
+    declared_length = request.headers.get("content-length", "")
+    if declared_length.isdigit() and int(declared_length) > AUTH_REQUEST_MAX_BODY_BYTES:
+        raise too_large
+
+    # Stream the body: request.json() would buffer whatever an anonymous client sends,
+    # and a chunked upload declares no length to check first.
+    body = bytearray()
+    async for chunk in request.stream():
+        body.extend(chunk)
+        if len(body) > AUTH_REQUEST_MAX_BODY_BYTES:
+            raise too_large
+
+    try:
+        payload = json.loads(body)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Request body must be valid JSON.") from None
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="Request body must be a JSON object.")
+    return payload
+
+
 @app.post(
     "/api/auth/setup-admin", summary="Create the first administrator", include_in_schema=False
 )
 async def setup_admin(request: Request, response: Response):
     """Complete one-time setup with a JSON body containing `username` and `password`. Sets a browser session cookie on success."""
-    payload = await request.json()
+    payload = await _read_auth_payload(request)
     username = str(payload.get("username") or "")
     password = str(payload.get("password") or "")
 
@@ -674,7 +700,7 @@ async def setup_admin(request: Request, response: Response):
 @app.post("/api/auth/login", summary="Sign in to the browser app", include_in_schema=False)
 async def auth_login(request: Request, response: Response):
     """Send `username` and `password` as JSON to create a browser session. Set `keep_session_active` to extend its lifetime."""
-    payload = await request.json()
+    payload = await _read_auth_payload(request)
     username = str(payload.get("username") or "")
     password = str(payload.get("password") or "")
     keep_session_active = authsvc.coerce_keep_session_active(
