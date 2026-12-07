@@ -31,6 +31,9 @@ from observations.constants import STATUS_MISSED, STATUS_RUNNING, STATUS_SCHEDUL
 from observations.executor import ObservationExecutor
 from observations.helpers import log_execution_event, update_observation_status
 
+# Shortest remaining pass time for which a late start is still worth opening the receiver.
+LATE_START_MIN_REMAINING_SECONDS = 30
+
 
 class ObservationSchedulerSync:
     """
@@ -183,12 +186,22 @@ class ObservationSchedulerSync:
                 task_start_time if (task_start_time and task_start_time > aos_time) else aos_time
             )
 
-            if start_time > now:
+            # A pass already in progress is started late instead of being skipped.
+            # This happens when the backend was down at the start time, or when the
+            # observation is created or enabled while the satellite is overhead.
+            stop_time = self._get_stop_time(observation)
+            late_start = (
+                start_time <= now
+                and (stop_time - now).total_seconds() >= LATE_START_MIN_REMAINING_SECONDS
+            )
+            run_date = now if late_start else start_time
+
+            if start_time > now or late_start:
                 start_job_id = self._make_job_id(observation_id, "start")
                 try:
                     self.scheduler.add_job(
                         self.executor.start_observation,
-                        trigger=DateTrigger(run_date=start_time),
+                        trigger=DateTrigger(run_date=run_date),
                         args=[observation_id],
                         id=start_job_id,
                         name=f"Start observation: {observation.get('name', observation_id)}",
@@ -204,12 +217,16 @@ class ObservationSchedulerSync:
                         )
 
                     logger.info(
-                        f"Scheduled start job for {observation.get('name')} at {start_time.isoformat()}"
+                        f"Scheduled start job for {observation.get('name')} at {run_date.isoformat()}"
                     )
                     await log_execution_event(
                         observation_id,
-                        f"Start job scheduled for {start_time.isoformat()}",
-                        "info",
+                        (
+                            f"Start time {start_time.isoformat()} has passed; starting late"
+                            if late_start
+                            else f"Start job scheduled for {start_time.isoformat()}"
+                        ),
+                        "warning" if late_start else "info",
                     )
                 except Exception as e:
                     error_msg = f"Failed to add start job to APScheduler: {e}"
@@ -218,12 +235,12 @@ class ObservationSchedulerSync:
                     raise  # Re-raise to be caught by outer exception handler
             else:
                 logger.debug(
-                    f"Start time for observation {observation_id} has passed, not scheduling start job"
+                    f"Observation {observation_id} ends too soon to start late, "
+                    "not scheduling start job"
                 )
 
             # 6. Schedule observation stop job
             # TODO: Split this into separate task_end (decoders/recorders) and LOS (SDR/tracking) jobs
-            stop_time = self._get_stop_time(observation)
             if stop_time > now:
                 await self._schedule_stop_job(observation_id, observation, stop_time)
 

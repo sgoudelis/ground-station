@@ -317,3 +317,41 @@ async def test_full_sync_marks_expired_scheduled_observation_missed(state):
     assert result["stats"]["missed"] == 1
     assert observation["status"] == "missed"
     assert state.scheduler.get_jobs() == []
+
+
+def _in_progress(remaining_seconds):
+    """A scheduled observation whose start time passed two minutes ago."""
+    now = datetime.now(timezone.utc)
+    observation = _observation(status="scheduled")
+    observation["pass"]["event_start"] = (now - timedelta(minutes=3)).isoformat()
+    observation["pass"]["event_end"] = (now + timedelta(seconds=remaining_seconds)).isoformat()
+    observation["task_start"] = (now - timedelta(minutes=2)).isoformat()
+    observation["task_end"] = (now + timedelta(seconds=remaining_seconds)).isoformat()
+    return observation
+
+
+@pytest.mark.parametrize("full_sync", [False, True])
+async def test_pass_already_in_progress_is_started_late(state, full_sync):
+    state.observations["obs-1"] = _in_progress(remaining_seconds=300)
+    before = datetime.now(timezone.utc)
+
+    result = await (
+        state.sync.sync_all_observations() if full_sync else state.sync.sync_observation("obs-1")
+    )
+
+    assert result["success"]
+    start_job = state.scheduler.get_job("obs_obs-1_start")
+    # Due immediately; the misfire grace period still lets it run.
+    assert before <= start_job.trigger.run_date <= datetime.now(timezone.utc)
+    assert state.scheduler.get_job("obs_obs-1_stop") is not None
+    assert state.observations["obs-1"]["status"] == "scheduled"
+
+
+async def test_pass_about_to_end_is_not_started_late(state):
+    state.observations["obs-1"] = _in_progress(remaining_seconds=10)
+
+    result = await state.sync.sync_observation("obs-1")
+
+    assert result["success"]
+    assert state.scheduler.get_job("obs_obs-1_start") is None
+    assert state.scheduler.get_job("obs_obs-1_stop") is not None

@@ -412,13 +412,45 @@ async def run_initial_observation_generation():
                 if stats.get("generated", 0) > 0 or stats.get("updated", 0) > 0:
                     await obs_events.emit_scheduled_observations_changed()
 
-                # Note: Sync to APScheduler is handled by startup.py after this completes
+                # Sync to APScheduler follows in schedule_observations_at_startup().
             else:
                 logger.error(f"Initial observation generation failed: {result.get('error')}")
 
     except Exception as e:
         logger.error(f"Error during initial observation generation: {e}")
         logger.exception(e)
+
+
+async def schedule_observations_at_startup(observation_sync) -> None:
+    """Sync stored observations, generate new ones, then sync the generated ones."""
+
+    async def sync(stage: str) -> None:
+        try:
+            logger.info(f"Syncing scheduled observations to APScheduler ({stage})...")
+            result = await observation_sync.sync_all_observations()
+            if result["success"]:
+                stats = result.get("stats", {})
+                logger.info(
+                    f"Observation sync complete: {stats.get('scheduled', 0)} scheduled, "
+                    f"{stats.get('skipped_disabled', 0)} disabled, "
+                    f"{stats.get('skipped_status', 0)} wrong status, "
+                    f"{stats.get('skipped_past', 0)} past events"
+                )
+            else:
+                logger.error(f"Observation sync failed: {result.get('error')}")
+        except Exception as e:
+            # A failed sync must not prevent generation or the later sync.
+            logger.error(f"Error syncing observations at startup ({stage}): {e}")
+            logger.exception(e)
+
+    # Stored observations may be due within seconds; pass prediction can take
+    # much longer, so they are scheduled before generation starts.
+    await sync("stored")
+    await run_initial_observation_generation()
+    # Generation only writes rows. Wait for it to finish instead of guessing how
+    # long it takes, otherwise new observations stay unscheduled until the next
+    # periodic generation.
+    await sync("generated")
 
 
 async def sync_celestial_vector_snapshots_job(
