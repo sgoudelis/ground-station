@@ -199,7 +199,7 @@ class GnssUdpMonitorReceiver:
     STREAM_TRACKING = "tracking"
     STREAM_PVT = "pvt"
 
-    def __init__(self, bind_host: str = "0.0.0.0", port_map: Optional[Dict[str, int]] = None):
+    def __init__(self, bind_host: str = "127.0.0.1", port_map: Optional[Dict[str, int]] = None):
         self.bind_host = bind_host
         requested = port_map or {}
 
