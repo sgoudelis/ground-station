@@ -97,7 +97,9 @@ class GNSSSdrDecoder(BaseDecoderProcess):
         self.monitor_client_addresses = os.environ.get(
             "GNSS_SDR_MONITOR_CLIENT_ADDRESSES", "127.0.0.1"
         )
-        self.monitor_bind_host = os.environ.get("GNSS_SDR_MONITOR_BIND_HOST", "0.0.0.0")
+        # GNSS-SDR runs beside this process and sends to loopback by default, so
+        # listen there too; other hosts could otherwise inject monitor packets.
+        self.monitor_bind_host = os.environ.get("GNSS_SDR_MONITOR_BIND_HOST", "127.0.0.1")
         self.monitor_ports: Dict[str, int] = {}
         self._last_udp_event_emit_ts: Dict[Tuple[str, str, int, int], float] = {}
         self._udp_tracking_min_emit_interval_s = float(

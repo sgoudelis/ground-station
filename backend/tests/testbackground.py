@@ -221,6 +221,26 @@ def test_finished_task_cleanup_retains_a_live_worker():
 
 
 @pytest.mark.asyncio
+async def test_starting_a_task_prunes_old_finished_tasks(monkeypatch):
+    manager = BackgroundTaskManager(Socket())
+    now = time.time()
+    for task_id, age in (("old", 7200), ("recent", 60)):
+        manager.tasks[task_id] = TaskInfo(
+            task_id, "test", "test", (), {}, TaskStatus.COMPLETED, end_time=now - age
+        )
+
+    def refuse_to_spawn(*_args, **_kwargs):
+        raise RuntimeError("no worker in this test")
+
+    # Pruning happens before the worker is created; the spawn itself is not under test.
+    monkeypatch.setattr(taskmodule.mp, "Process", refuse_to_spawn)
+    with pytest.raises(RuntimeError):
+        await manager.start_task(_successful_worker)
+
+    assert set(manager.tasks) == {"recent"}
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("operation", ["stop", "shutdown"])
 async def test_termination_failure_does_not_report_success(monkeypatch, operation):
     class UnkillableProcess:

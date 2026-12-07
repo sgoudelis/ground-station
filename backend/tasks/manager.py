@@ -323,6 +323,10 @@ class BackgroundTaskManager:
                     raise ValueError("Unsupported observation processing task")
                 add_bundle_processing_task(bundle_dir, task_id, str(source), str(output), pipeline)
 
+            # Nothing else prunes the registry, so a long-running server would
+            # keep every finished task and its captured output indefinitely.
+            self.cleanup_finished_tasks()
+
             # Create inter-process queue for communication
             queue: mp.Queue = mp.Queue()
 
