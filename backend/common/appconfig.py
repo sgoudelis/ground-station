@@ -37,13 +37,13 @@ DEFAULT_APP_CONFIG: Dict[str, Any] = {
     "libretranslate_url": "",
     # Optional override list for satellite metadata API endpoints used during orbital sync.
     # If this list is empty, sync falls back to the original SatNOGS URL.
-    "orbital_sync_satellite_metadata_urls": ["http://db.satnogs.org/api/satellites/?format=json"],
+    "orbital_sync_satellite_metadata_urls": ["https://db.satnogs.org/api/satellites/?format=json"],
     # Optional override list for transmitter API endpoints used during orbital sync.
     # If this list is empty, sync falls back to the original SatNOGS URL.
-    "orbital_sync_transmitter_urls": ["http://db.satnogs.org/api/transmitters/?format=json"],
+    "orbital_sync_transmitter_urls": ["https://db.satnogs.org/api/transmitters/?format=json"],
     # Legacy key aliases retained for backward compatibility.
-    "tle_sync_satellite_metadata_urls": ["http://db.satnogs.org/api/satellites/?format=json"],
-    "tle_sync_transmitter_urls": ["http://db.satnogs.org/api/transmitters/?format=json"],
+    "tle_sync_satellite_metadata_urls": ["https://db.satnogs.org/api/satellites/?format=json"],
+    "tle_sync_transmitter_urls": ["https://db.satnogs.org/api/transmitters/?format=json"],
     # Celestial vectors cache and synchronization timings.
     "celestial_periodic_sync_enabled": True,
     "celestial_periodic_sync_interval_minutes": 60,
