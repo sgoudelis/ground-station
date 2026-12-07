@@ -47,6 +47,7 @@ from handlers.entities import (
     vfo,
 )
 from handlers.routing import dispatch_request, handler_registry
+from handlers.socketauth import SOCKET_AUTH, SOCKET_TOKENS
 from server import runtimestate
 from session.service import session_service
 from session.socketregistry import SESSIONS
@@ -85,11 +86,6 @@ def _register_all_handlers():
 
 # Register all handlers at module load time.
 _register_all_handlers()
-
-# Auth context keyed by socket session id.
-SOCKET_AUTH: Dict[str, Dict[str, Any]] = {}
-# Raw session token keyed by socket session id (used for per-request revalidation).
-SOCKET_TOKENS: Dict[str, str] = {}
 
 
 def register_socketio_handlers(sio):

@@ -131,9 +131,13 @@ async def update_system_preferences(
         }
 
 
-async def get_map_settings(
-    sio: Any, data: str, logger: Any, sid: str
-) -> Dict[str, Union[bool, list, None]]:
+# The only tracking_state rows the map-settings commands may read or write.
+MAP_SETTINGS_NAMES = frozenset(
+    {"target-map-settings", "earth-view-map-settings", "celestial-map-settings"}
+)
+
+
+async def get_map_settings(sio: Any, data: str, logger: Any, sid: str) -> Dict[str, Any]:
     """
     Fetch map settings.
 
@@ -146,15 +150,15 @@ async def get_map_settings(
     Returns:
         Dictionary with success status and map settings
     """
+    if not isinstance(data, str) or data not in MAP_SETTINGS_NAMES:
+        return {"success": False, "data": [], "error": "Unknown map settings name"}
     async with AsyncSessionLocal() as dbsession:
         logger.debug(f"Fetching map settings, data: {data}")
         map_settings = await crud.preferences.get_map_settings(dbsession, name=data)
         return {"success": map_settings["success"], "data": map_settings.get("data", [])}
 
 
-async def set_map_settings(
-    sio: Any, data: Optional[Dict], logger: Any, sid: str
-) -> Dict[str, Union[bool, dict, None]]:
+async def set_map_settings(sio: Any, data: Optional[Dict], logger: Any, sid: str) -> Dict[str, Any]:
     """
     Update map settings and emit tracker data.
 
@@ -167,9 +171,19 @@ async def set_map_settings(
     Returns:
         Dictionary with success status and updated map settings
     """
+    payload = data if isinstance(data, dict) else {}
+    name = payload.get("name")
+    value = payload.get("value")
+    # Map settings share a table with tracker, hardware and sync state. Accept
+    # only the map rows, and only their value, so no other row can be written.
+    if not isinstance(name, str) or name not in MAP_SETTINGS_NAMES:
+        return {"success": False, "data": None, "error": "Unknown map settings name"}
+    if not isinstance(value, dict):
+        return {"success": False, "data": None, "error": "Map settings value must be an object"}
+    data = {"name": name, "value": value}
     async with AsyncSessionLocal() as dbsession:
         logger.debug(f"Updating map settings, data: {data}")
-        map_settings_reply = await crud.preferences.set_map_settings(dbsession, data or {})
+        map_settings_reply = await crud.preferences.set_map_settings(dbsession, data)
         if not map_settings_reply.get("success"):
             return {
                 "success": False,
@@ -180,10 +194,10 @@ async def set_map_settings(
         # Target-map settings apply to existing tracker workers only.
         # The tracker worker owns live telemetry. Emitting a second snapshot here
         # can race its in-memory ephemeris after a view-only setting change.
-        if data and data.get("name") == "target-map-settings":
+        if name == "target-map-settings":
             managers = get_all_tracker_managers()
             for manager in managers.values():
-                manager.notify_map_settings_changed(data.get("value", {}))
+                manager.notify_map_settings_changed(value)
 
         return {
             "success": True,
