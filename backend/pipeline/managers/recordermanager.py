@@ -19,6 +19,7 @@ import logging
 from functools import partial
 from pathlib import Path
 
+from common.asynctasks import spawn
 from handlers.entities.filebrowser import emit_file_browser_state
 from pipeline.managers.consumerbase import ConsumerManager
 from server import runtimestate
@@ -121,11 +122,11 @@ class RecorderManager(ConsumerManager):
                 )
 
                 if self.sio and recording_path:
-                    asyncio.create_task(self._emit_recording_stopped_notification(recording_path))
+                    spawn(self._emit_recording_stopped_notification(recording_path))
                     # Generate waterfall spectrograms (unless UI already provided one)
                     if not skip_auto_waterfall:
                         self.logger.info(f"Scheduling waterfall generation for {recording_path}")
-                        asyncio.create_task(
+                        spawn(
                             self._generate_waterfall_async(recording_path, delete_after_waterfall)
                         )
                     else:

@@ -24,6 +24,7 @@ import requests
 from sqlalchemy import select
 
 from common.arguments import arguments
+from common.asynctasks import spawn
 from common.common import *  # noqa: F401,F403
 from common.exceptions import SynchronizationErrorMainTLESource
 from crud.orbitalsources import fetch_orbital_source
@@ -1043,7 +1044,7 @@ async def synchronize_satellite_data_internal(dbsession, logger, emit_callback):
 
             # Fire-and-forget notifications so cleanup doesn't block on tracker IPC.
             if satellite_norad_ids or transmitter_norad_ids:
-                asyncio.create_task(
+                spawn(
                     _notify_tracker_manager(
                         satellite_norad_ids, transmitter_norad_ids, transmitters_by_norad
                     )

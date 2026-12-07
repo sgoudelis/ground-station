@@ -18,6 +18,7 @@ from dataclasses import asdict
 from typing import Any, Dict, List, Optional, Union
 
 import crud
+from common.asynctasks import spawn
 from common.pathguard import resolve_sigmf_meta_path
 from common.sdrconfig import SDRConfig
 from crud.preferences import fetch_integration_preferences_map
@@ -1431,7 +1432,7 @@ def _auto_start_transcription(sdr_id, session_id, vfo_number, vfo_state, logger)
         # Run the async function
         loop = asyncio.get_event_loop()
         if loop.is_running():
-            asyncio.ensure_future(fetch_and_start())
+            spawn(fetch_and_start())
         else:
             loop.run_until_complete(fetch_and_start())
 
