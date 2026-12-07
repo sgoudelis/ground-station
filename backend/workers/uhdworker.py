@@ -254,10 +254,6 @@ def uhd_worker_process(
         # Calculate the number of samples based on sample rate
         num_samples = calculate_samples_per_scan(actual_rate, fft_size)
 
-        # Create receive buffer for smaller reads to build fixed-size chunks
-        read_size = min(num_samples, 8192)
-        recv_buffer = np.zeros((1, read_size), dtype=np.complex64)
-
         # Start streaming
         stream_cmd = uhd.types.StreamCMD(uhd.types.StreamMode.start_cont)
         stream_cmd.stream_now = True
@@ -298,6 +294,20 @@ def uhd_worker_process(
         cpu_check_interval = 0.5
 
         inbox = ConfigurationInbox(config_queue)
+        # Finished chunk messages, queued just before the next read starts.
+        pending_deliveries = []
+
+        def deliver_pending():
+            for target_queue, message in pending_deliveries:
+                try:
+                    if not target_queue.full():
+                        target_queue.put_nowait(message)
+                        stats["iq_chunks_out"] += 1
+                    else:
+                        stats["queue_drops"] += 1
+                except Exception:
+                    stats["queue_drops"] += 1
+            pending_deliveries.clear()
 
         # Main processing loop
         while not stop_event.is_set():
@@ -362,8 +372,6 @@ def uhd_worker_process(
                         UHD.set_rx_rate(new_config["sample_rate"], channel)
                         actual_rate = UHD.get_rx_rate(channel)
                         num_samples = calculate_samples_per_scan(actual_rate, fft_size)
-                        read_size = min(num_samples, 8192)
-                        recv_buffer = np.zeros((1, read_size), dtype=np.complex64)
                         actual_freq = _set_uhd_rx_freq(corrected_center_freq, offset_freq)
                         command = uhd.types.StreamCMD(uhd.types.StreamMode.start_cont)
                         command.stream_now = True
@@ -380,8 +388,6 @@ def uhd_worker_process(
 
                             # Calculate a new number of samples
                             num_samples = calculate_samples_per_scan(actual_rate, fft_size)
-                            read_size = min(num_samples, 8192)
-                            recv_buffer = np.zeros((1, read_size), dtype=np.complex64)
 
                             # Restart streaming
                             stream_cmd = uhd.types.StreamCMD(uhd.types.StreamMode.start_cont)
@@ -466,8 +472,6 @@ def uhd_worker_process(
                             num_samples = calculate_samples_per_scan(actual_rate, fft_size)
 
                             # Create receive buffer
-                            read_size = min(num_samples, 8192)
-                            recv_buffer = np.zeros((1, read_size), dtype=np.complex64)
 
                             logger.info(f"Updated FFT size: {fft_size}")
 
@@ -551,14 +555,24 @@ def uhd_worker_process(
                 center_freq = old_config.get("center_freq", center_freq)
 
             try:
-                # Accumulate samples until we have a full chunk
-                samples_buffer = np.zeros(num_samples, dtype=np.complex64)
+                # Receive straight into this chunk's own array. recv() releases the
+                # GIL and keeps draining the device until the array is full; short
+                # reads left the transport unserviced whenever this thread waited
+                # for the GIL, which overflowed it at high sample rates.
+                samples_buffer = np.zeros((1, num_samples), dtype=np.complex64)
                 buffer_position = 0
+
+                # Queue the previous chunk only now, as the last step before recv().
+                # The queue feeder threads hold the GIL while they serialize it, so
+                # that work must overlap the next read and not delay its start.
+                deliver_pending()
 
                 while buffer_position < num_samples and not stop_event.is_set():
                     metadata = uhd.types.RXMetadata()
                     try:
-                        num_rx_samples = streamer.recv(recv_buffer, metadata, 0.05)
+                        num_rx_samples = streamer.recv(
+                            samples_buffer[:, buffer_position:], metadata, 0.05
+                        )
                     except RuntimeError as e:
                         error_text = str(e)
                         if "LIBUSB_TRANSFER_OVERFLOW" in error_text:
@@ -593,19 +607,14 @@ def uhd_worker_process(
                         buffer_position = 0
                         break
 
-                    if num_rx_samples < 256:
+                    if num_rx_samples <= 0:
                         continue
                     stats.pop("last_read_error", None)
 
-                    samples_remaining = num_samples - buffer_position
-                    samples_to_add = min(num_rx_samples, samples_remaining)
+                    # The samples are already in place; a short read just advances.
+                    buffer_position += num_rx_samples
 
-                    samples_buffer[buffer_position : buffer_position + samples_to_add] = (
-                        recv_buffer[0][:samples_to_add]
-                    )
-                    buffer_position += samples_to_add
-
-                    stats["samples_read"] += samples_to_add
+                    stats["samples_read"] += num_rx_samples
                     stats["last_activity"] = time.time()
 
                 if buffer_position < num_samples:
@@ -615,7 +624,7 @@ def uhd_worker_process(
                     time.sleep(0.005)
                     continue
 
-                samples = samples_buffer[:buffer_position]
+                samples = samples_buffer[0, :buffer_position]
                 samples = require_complex64(samples, source="uhd-worker")
                 chunk_sample_count = len(samples)
                 chunk_id = stream_chunk_id
@@ -626,70 +635,39 @@ def uhd_worker_process(
                 # Stream IQ data to consumers (FFT processor, demodulators, etc.)
                 # Broadcast to both queues so FFT and demodulation can work independently
                 if has_iq_consumers:
-                    try:
-                        # Prepare IQ message with metadata
-                        timestamp = time.time()
-
-                        # Broadcast to FFT queue (for waterfall display)
-                        if iq_queue_fft is not None:
-                            try:
-                                if not iq_queue_fft.full():
-                                    iq_message = {
-                                        "samples": samples.copy(),
-                                        # `center_freq` is intentionally logical (not RF/LO).
-                                        # Demod/decoder translation should use this invariant field.
-                                        "center_freq": logical_center_freq,
-                                        "logical_center_freq_hz": logical_center_freq,
-                                        "rf_center_freq_hz": actual_freq,
-                                        "dsp_shift_hz": 0.0,
-                                        "offset_freq_hz": offset_freq,
-                                        "sample_rate": actual_rate,
-                                        "timestamp": timestamp,
-                                        "stream_chunk_id": chunk_id,
-                                        "stream_start_sample": chunk_start_sample,
-                                        "stream_sample_count": chunk_sample_count,
-                                        "config": {
-                                            "fft_size": fft_size,
-                                            "fft_window": fft_window,
-                                            "fft_averaging": fft_averaging,
-                                            "fft_overlap_percent": fft_overlap_percent,
-                                            "fft_overlap_depth": fft_overlap_depth,
-                                        },
-                                    }
-                                    iq_queue_fft.put_nowait(iq_message)
-                                    stats["iq_chunks_out"] += 1
-                                else:
-                                    stats["queue_drops"] += 1
-                            except Exception as e:
-                                stats["queue_drops"] += 1
-
-                        # Broadcast to demodulation queue
-                        if iq_queue_demod is not None:
-                            try:
-                                if not iq_queue_demod.full():
-                                    # Make a copy for demod queue
-                                    demod_message = {
-                                        "samples": samples.copy(),
-                                        "center_freq": logical_center_freq,
-                                        "logical_center_freq_hz": logical_center_freq,
-                                        "rf_center_freq_hz": actual_freq,
-                                        "dsp_shift_hz": 0.0,
-                                        "offset_freq_hz": offset_freq,
-                                        "sample_rate": actual_rate,
-                                        "timestamp": timestamp,
-                                        "stream_chunk_id": chunk_id,
-                                        "stream_start_sample": chunk_start_sample,
-                                        "stream_sample_count": chunk_sample_count,
-                                    }
-                                    iq_queue_demod.put_nowait(demod_message)
-                                    stats["iq_chunks_out"] += 1
-                                else:
-                                    stats["queue_drops"] += 1
-                            except Exception as e:
-                                stats["queue_drops"] += 1
-
-                    except Exception as e:
-                        logger.debug(f"Could not queue IQ data: {str(e)}")
+                    timestamp = time.time()
+                    # Both messages share one array: it is never written again, and
+                    # each queue serializes it on its own.
+                    demod_message = {
+                        "samples": samples,
+                        # `center_freq` is intentionally logical (not RF/LO).
+                        # Demod/decoder translation should use this invariant field.
+                        "center_freq": logical_center_freq,
+                        "logical_center_freq_hz": logical_center_freq,
+                        "rf_center_freq_hz": actual_freq,
+                        "dsp_shift_hz": 0.0,
+                        "offset_freq_hz": offset_freq,
+                        "sample_rate": actual_rate,
+                        "timestamp": timestamp,
+                        "stream_chunk_id": chunk_id,
+                        "stream_start_sample": chunk_start_sample,
+                        "stream_sample_count": chunk_sample_count,
+                    }
+                    if iq_queue_fft is not None:
+                        # The FFT queue (waterfall display) also carries the FFT settings.
+                        iq_message = {
+                            **demod_message,
+                            "config": {
+                                "fft_size": fft_size,
+                                "fft_window": fft_window,
+                                "fft_averaging": fft_averaging,
+                                "fft_overlap_percent": fft_overlap_percent,
+                                "fft_overlap_depth": fft_overlap_depth,
+                            },
+                        }
+                        pending_deliveries.append((iq_queue_fft, iq_message))
+                    if iq_queue_demod is not None:
+                        pending_deliveries.append((iq_queue_demod, demod_message))
 
             except Exception as e:
                 error_msg = format_device_error(
@@ -710,6 +688,9 @@ def uhd_worker_process(
 
                 # Short pause before retrying
                 time.sleep(0.1)  # Reduced from 1 second
+
+        # The last finished chunk has no following read to trigger its delivery.
+        deliver_pending()
 
     except Exception as e:
         error_msg = format_device_error("UHD", stage, e, serial=config.get("serial_number"))
