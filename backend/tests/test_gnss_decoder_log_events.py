@@ -16,7 +16,7 @@
 import queue
 from types import SimpleNamespace
 
-from demodulators.gnssmonitorudp import parse_gnss_synchro_message
+from demodulators.gnssmonitorudp import GnssUdpMonitorReceiver, parse_gnss_synchro_message
 from demodulators.gnsssdrdecoder import DecoderStatus, GNSSSdrDecoder
 from pipeline.config.decoderconfigservice import DecoderConfigService
 from pipeline.orchestration.gnssfix import derive_gnss_fix_status_from_output
@@ -286,3 +286,12 @@ def test_navigation_proof_is_not_throttled_by_earlier_tracking_event():
     decoder._emit_udp_satellite_event("tracking", {**candidate, "flag_valid_word": True})
 
     assert [event["navigation_verified"] for event in emitted] == [False, True]
+
+
+def test_monitor_receiver_listens_on_loopback_by_default():
+    receiver = GnssUdpMonitorReceiver()
+    try:
+        # GNSS-SDR sends from the same host; other machines must not reach these ports.
+        assert {sock.getsockname()[0] for sock in receiver.sockets.values()} == {"127.0.0.1"}
+    finally:
+        receiver.close()
