@@ -24,6 +24,7 @@ from uuid import uuid4
 
 import numpy as np
 
+from common.asynctasks import spawn
 from common.constants import DictKeys, QueueMessageTypes, SocketEvents
 from common.events import public_events
 from common.sdrconfig import SDRConfig
@@ -894,7 +895,7 @@ class ProcessLifecycleManager:
                 await self.sio.enter_room(background_sessions.socket_for(client_id), sdr_id)
 
             # Start async task to monitor the data queue
-            asyncio.create_task(self._monitor_data_queue(sdr_id, process.pid))
+            spawn(self._monitor_data_queue(sdr_id, process.pid))
 
             try:
                 await self._wait_until_sdr_ready(sdr_id, process_info, ready_future)
@@ -1572,7 +1573,7 @@ class ProcessLifecycleManager:
                                 "failure_reported"
                             ):
                                 process_info["failure_reported"] = True
-                                asyncio.create_task(
+                                spawn(
                                     self._notify_sdr_failure(
                                         sdr_id, set(process_info["clients"]), error_message
                                     )
@@ -1599,7 +1600,7 @@ class ProcessLifecycleManager:
                                 "failure_reported"
                             ):
                                 process_info["failure_reported"] = True
-                                asyncio.create_task(
+                                spawn(
                                     self._notify_sdr_failure(
                                         sdr_id, set(process_info["clients"]), error_message
                                     )
@@ -1662,7 +1663,7 @@ class ProcessLifecycleManager:
                                     pass
 
                                 # Restart the decoder asynchronously without blocking the queue monitor
-                                asyncio.create_task(
+                                spawn(
                                     self._restart_decoder_async(
                                         sdr_id, session_id, vfo_number, reason
                                     )

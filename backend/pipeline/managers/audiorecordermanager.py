@@ -14,9 +14,9 @@
 # along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 
-import asyncio
 import logging
 
+from common.asynctasks import spawn
 from common.audio_queue_config import get_audio_queue_config
 from handlers.entities.filebrowser import emit_file_browser_state
 from pipeline.managers.consumerbase import ConsumerManager
@@ -166,7 +166,7 @@ class AudioRecorderManager(ConsumerManager):
 
             # Emit file browser state update to notify UI of new audio file
             if self.sio and recording_path:
-                asyncio.create_task(self._emit_audio_stopped_notification(recording_path))
+                spawn(self._emit_audio_stopped_notification(recording_path))
 
             return True
 

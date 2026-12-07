@@ -276,7 +276,9 @@ async def lifespan(fastapiapp: FastAPI):
         if setup_required:
             logger.info("Deferring startup initial orbital sync because setup is still required.")
         else:
-            asyncio.create_task(run_initial_sync(background_task_manager))
+            initial_sync = asyncio.create_task(run_initial_sync(background_task_manager))
+            # Hold a reference: the event loop keeps only weak references to tasks.
+            background_tasks.add(initial_sync)
 
     # Start the background task scheduler
     scheduler = start_scheduler(sio, process_manager, background_task_manager)
