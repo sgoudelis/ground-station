@@ -669,14 +669,25 @@ class GNSSSdrDecoder(BaseDecoderProcess):
             # Decoder outputs now come from UDP monitor streams.
             self.last_gnss_log_line = line[:300]
 
+    def _gnss_command(self) -> list[str]:
+        return [
+            "gnss-sdr",
+            f"--config_file={self.config_path}",
+            # GNSS-SDR logs to the shared temp directory by default. Keep the logs
+            # with the other runtime files so only this process's own log is read
+            # back, and so they are removed on cleanup.
+            f"--log_dir={self.runtime_dir}",
+        ]
+
     def _discover_gnss_log_file(self) -> Optional[str]:
         if self.gnss_info_log_path:
             return self.gnss_info_log_path
-        if not self.gnss_process or not self.gnss_process.pid:
+        if not self.gnss_process or not self.gnss_process.pid or not self.runtime_dir:
             return None
 
         pid = self.gnss_process.pid
-        candidates = sorted(glob.glob(f"/tmp/gnss-sdr.*.{pid}"))
+        pattern = os.path.join(glob.escape(self.runtime_dir), f"gnss-sdr.*.{pid}")
+        candidates = sorted(glob.glob(pattern))
         if not candidates:
             return None
 
@@ -1397,7 +1408,7 @@ class GNSSSdrDecoder(BaseDecoderProcess):
             self._prepare_runtime()
 
             self.gnss_process = subprocess.Popen(
-                ["gnss-sdr", f"--config_file={self.config_path}"],
+                self._gnss_command(),
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 universal_newlines=True,

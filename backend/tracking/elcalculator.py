@@ -19,7 +19,7 @@ from datetime import datetime, timedelta
 from typing import Optional
 
 import numpy as np
-from skyfield.api import Loader, Topos
+from skyfield.api import Topos, load
 
 from orbits import CentralBody, OrbitServiceError, build_skyfield_satellite, get_propagation_input
 
@@ -71,8 +71,8 @@ def calculate_elevation_crossing_time(
             return (None, None)
 
         # Setup Skyfield
-        skyfieldloader = Loader("/tmp/skyfield-data")
-        ts = skyfieldloader.timescale()
+        # The built-in timescale needs no data directory.
+        ts = load.timescale()
 
         # Create observer location
         homelat = float(home_location["lat"])

@@ -8,7 +8,7 @@ from typing import Any, Dict, List, Union
 
 import numpy as np
 import setproctitle
-from skyfield.api import Loader, Topos
+from skyfield.api import Topos, load
 
 import crud
 from common.common import ModelEncoder
@@ -67,8 +67,8 @@ def _calculate_elevation_curve(
     """
     try:
         # Initialize Skyfield
-        skyfieldloader = Loader("/tmp/skyfield-data")
-        ts = skyfieldloader.timescale()
+        # The built-in timescale needs no data directory.
+        ts = load.timescale()
 
         # Create satellite and observer objects
         propagation_input = get_propagation_input(satellite_data, central_body=CentralBody.EARTH)
