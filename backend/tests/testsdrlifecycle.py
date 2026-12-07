@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from common.events import EventBroker
+from fft import processor
 from pipeline.orchestration import processlifecycle
 from pipeline.orchestration.processlifecycle import ProcessLifecycleManager
 
@@ -633,3 +634,155 @@ async def test_continuous_start_does_not_preempt_existing_receiver():
             "internal:continuous-definition",
         )
     manager._start_sdr_process.assert_not_awaited()
+
+
+class _LiveProcess:
+    """A worker that only exits when it is killed."""
+
+    pid = 42
+
+    def __init__(self):
+        self.killed = False
+
+    def is_alive(self):
+        return not self.killed
+
+    def join(self, timeout=None):
+        return None
+
+    def kill(self):
+        self.killed = True
+
+
+@pytest.mark.asyncio
+async def test_failed_teardown_still_releases_the_receiver(monkeypatch):
+    broker = EventBroker()
+    subscription = broker.subscribe("station-token", ["station:read"])
+    monkeypatch.setattr(processlifecycle, "public_events", broker)
+    broadcaster = _Broadcaster()
+    broadcaster.stop = Mock(side_effect=RuntimeError("broadcaster is broken"))
+    worker = _LiveProcess()
+    process_info = {
+        "clients": set(),
+        "process": worker,
+        "stop_event": asyncio.Event(),
+        "iq_broadcaster": broadcaster,
+        "event_streaming_started": True,
+    }
+    manager = _new_manager({"sdr-1": process_info})
+
+    with pytest.raises(RuntimeError, match="broadcaster is broken"):
+        await manager.stop_sdr_process("sdr-1")
+
+    # A leftover entry marked as stopping blocks every later start of this SDR.
+    assert "sdr-1" not in manager.processes
+    assert process_info["stop_event"].is_set()
+    assert worker.killed
+    assert subscription.queue.get_nowait() == ("sdr.streaming.stopped", {"sdr_id": "sdr-1"})
+
+
+def test_stall_is_measured_from_the_last_sample_progress(monkeypatch):
+    clock = [100.0]
+    monkeypatch.setattr(processlifecycle.time, "monotonic", lambda: clock[0])
+    manager = _new_manager()
+    manager.sdr_stall_timeout_seconds = 30.0
+    info = {
+        "startup_ready": True,
+        "stop_event": asyncio.Event(),
+        "worker_stats": {"samples_read": 1024},
+    }
+
+    assert manager._stream_stall_message("sdr-1", info) is None
+    clock[0] += 29.0
+    assert manager._stream_stall_message("sdr-1", info) is None
+    # New samples restart the timer.
+    info["worker_stats"] = {"samples_read": 2048, "last_read_error": "TIMEOUT (code -1)"}
+    clock[0] += 29.0
+    assert manager._stream_stall_message("sdr-1", info) is None
+    clock[0] += 30.0
+    message = manager._stream_stall_message("sdr-1", info)
+    assert "stopped delivering samples for 30 seconds" in message
+    assert "TIMEOUT (code -1)" in message
+
+    # A stream that is being stopped on purpose is not a failure.
+    info["stop_event"].set()
+    assert manager._stream_stall_message("sdr-1", info) is None
+
+
+@pytest.mark.asyncio
+async def test_stalled_stream_fails_the_owning_observation_and_stops_the_worker():
+    stop_event = asyncio.Event()
+    # The worker stays alive and silent, like a receiver that was unplugged.
+    worker = Mock(pid=42, is_alive=lambda: not stop_event.is_set())
+    process_info = {
+        "process": worker,
+        "fft_process": None,
+        "data_queue": queue.Queue(),
+        "stop_event": stop_event,
+        "clients": {"internal:obs-1:sdr-1"},
+        "iq_broadcaster": _Broadcaster(),
+        "streaming_started": True,
+        "startup_ready": True,
+        "ready_waiters": [],
+        "worker_stats": {"samples_read": 1024},
+        "failure_reported": False,
+    }
+    processes = {"sdr-1": process_info}
+    manager = _new_manager(processes)
+    manager.sdr_stall_timeout_seconds = 0.1
+    failures = []
+
+    async def _record_failure(sdr_id, clients, message):
+        failures.append((sdr_id, clients, message))
+
+    manager.set_sdr_failure_handler(_record_failure)
+    await asyncio.wait_for(manager._monitor_data_queue("sdr-1", expected_process_pid=42), 5)
+
+    assert [(sdr_id, clients) for sdr_id, clients, _ in failures] == [
+        ("sdr-1", {"internal:obs-1:sdr-1"})
+    ]
+    assert "stopped delivering samples" in failures[0][2]
+    assert "sdr-1" not in processes
+    assert stop_event.is_set()
+    errors = [args for args, _ in manager.sio.emitted if args[0] == "sdr-error"]
+    assert errors and "stopped delivering samples" in errors[0][1]["message"]
+
+
+@pytest.mark.asyncio
+async def test_exited_fft_processor_is_reported_once_without_failing_the_receiver():
+    stop_event = asyncio.Event()
+    process_info = {
+        "process": Mock(pid=42, is_alive=lambda: True),
+        "fft_process": Mock(is_alive=lambda: False, exitcode=-11),
+        "data_queue": queue.Queue(),
+        "stop_event": stop_event,
+        "clients": {"viewer"},
+        "iq_broadcaster": _Broadcaster(),
+        "streaming_started": True,
+        "ready_waiters": [],
+    }
+    processes = {"sdr-1": process_info}
+    manager = _new_manager(processes)
+
+    monitor = asyncio.create_task(manager._monitor_data_queue("sdr-1", expected_process_pid=42))
+    await asyncio.sleep(0.2)
+
+    errors = [args[1]["message"] for args, _ in manager.sio.emitted if args[0] == "sdr-error"]
+    assert len(errors) == 1
+    assert "exit code -11" in errors[0]
+    # Decoders keep their IQ feed, so the receiver itself stays up.
+    assert "sdr-1" in processes and not monitor.done()
+
+    processes.pop("sdr-1")
+    await asyncio.wait_for(monitor, 2)
+
+
+def test_fft_output_is_dropped_only_while_the_parent_is_behind():
+    backlog = Mock()
+    backlog.qsize.return_value = processor.FFT_OUTPUT_BACKLOG_LIMIT
+    assert processor._output_backlogged(backlog)
+    backlog.qsize.return_value = processor.FFT_OUTPUT_BACKLOG_LIMIT - 1
+    assert not processor._output_backlogged(backlog)
+    # Platforms that cannot measure the queue keep sending every frame.
+    backlog.qsize.side_effect = NotImplementedError
+    assert not processor._output_backlogged(backlog)

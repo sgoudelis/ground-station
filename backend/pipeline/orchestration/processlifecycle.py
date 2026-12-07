@@ -18,6 +18,7 @@ import asyncio
 import logging
 import multiprocessing
 import os
+import time
 from typing import Any, Awaitable, Callable, Dict, Optional, Tuple
 from uuid import uuid4
 
@@ -153,6 +154,10 @@ class ProcessLifecycleManager:
         # can move the owning observation out of RUNNING immediately.
         self._sdr_failure_handler: Optional[Callable[[str, set[str], str], Awaitable[None]]] = None
         self.sdr_ready_timeout_seconds = 10.0
+        # A started stream that delivers nothing for this long is treated as a
+        # receiver failure. Generous enough for retunes and rate changes, which
+        # pause delivery for a few seconds at most.
+        self.sdr_stall_timeout_seconds = 30.0
         # One catalogue refresh worker serves every SDR/VFO. Keep filesystem
         # scans out of the queue readers that also forward live FFT frames.
         self._decoded_library_dirty = False
@@ -280,6 +285,60 @@ class ProcessLifecycleManager:
                     sdr_id,
                     exit_code,
                 )
+
+    def _stream_stall_message(self, sdr_id: str, process_info: Dict[str, Any]) -> Optional[str]:
+        """Describe a started stream whose sample counter stopped advancing."""
+        if (
+            not process_info.get("startup_ready")
+            or process_info.get("stopping")
+            or process_info["stop_event"].is_set()
+            or process_info.get("failure_reported")
+        ):
+            return None
+
+        # Measured in the parent, so a worker blocked inside a native driver call
+        # (and therefore unable to report anything) is detected as well.
+        now = time.monotonic()
+        sample_count = self._sample_count(process_info)
+        if sample_count != process_info.get("stall_sample_count"):
+            process_info["stall_sample_count"] = sample_count
+            process_info["stall_progress_at"] = now
+            return None
+        if now - process_info["stall_progress_at"] < self.sdr_stall_timeout_seconds:
+            return None
+
+        last_read_error = (process_info.get("worker_stats") or {}).get("last_read_error")
+        detail = f"; last receiver error: {last_read_error}" if last_read_error else ""
+        return (
+            f"SDR {sdr_id} stopped delivering samples for "
+            f"{self.sdr_stall_timeout_seconds:g} seconds{detail}"
+        )
+
+    def _fft_exit_message(self, sdr_id: str, process_info: Dict[str, Any]) -> Optional[str]:
+        """Describe, once, an FFT processor that exited while its SDR keeps running."""
+        fft_process = process_info.get("fft_process")
+        if (
+            fft_process is None
+            or process_info.get("fft_exit_reported")
+            or process_info.get("stopping")
+            or process_info["stop_event"].is_set()
+        ):
+            return None
+
+        # is_alive() polls the child; once a second is enough for a status report.
+        now = time.monotonic()
+        if now - process_info.get("fft_checked_at", 0.0) < 1.0:
+            return None
+        process_info["fft_checked_at"] = now
+        if fft_process.is_alive():
+            return None
+
+        process_info["fft_exit_reported"] = True
+        return (
+            f"Waterfall processor for SDR {sdr_id} exited unexpectedly "
+            f"(exit code {getattr(fft_process, 'exitcode', None)}); "
+            "reception continues without a spectrum display"
+        )
 
     @staticmethod
     def _fail_ready_waiters(process_info: Dict[str, Any], message: str) -> None:
@@ -913,6 +972,62 @@ class ProcessLifecycleManager:
             await self.stop_sdr_process(sdr_id)
         return True
 
+    @staticmethod
+    async def _wait_for_exit(child, steps):
+        """Poll a child process every 100 ms and report whether it has exited."""
+        for _ in range(steps):
+            if not child.is_alive():
+                return True
+            await asyncio.sleep(0.1)
+        return not child.is_alive()
+
+    async def _stop_child_process(self, child, label, sdr_id, grace_steps, stop_label=None):
+        """Wait for a child to exit on its own, then terminate and finally kill it."""
+        self.logger.info(f"Stopping {stop_label or label} for device {sdr_id}")
+        if not await self._wait_for_exit(child, grace_steps):
+            self.logger.warning(f"Forcing termination of {label} for device {sdr_id}")
+            child.terminate()
+            if not await self._wait_for_exit(child, 10):  # Wait up to 1 second
+                self.logger.warning(
+                    f"{label} {sdr_id} still alive after terminate, sending SIGKILL"
+                )
+                child.kill()
+        self.logger.info(f"{label} for device {sdr_id} stopped")
+
+    def _release_stopped_process(self, sdr_id, process_info):
+        """Final, non-raising teardown step shared by clean and failed stops."""
+        try:
+            # Normally set during teardown; only missing when teardown raised early.
+            if not process_info["stop_event"].is_set():
+                process_info["stop_event"].set()
+        except Exception:
+            self.logger.exception("Failed to signal stop for SDR %s", sdr_id)
+
+        # After a clean stop both children are already gone. This only acts when
+        # an earlier step raised and left a worker holding the device.
+        for key in ("fft_process", "process"):
+            child = process_info.get(key)
+            try:
+                if child is not None and child.is_alive():
+                    # A child that was just signalled may simply not be reaped yet.
+                    child.join(timeout=0.5)
+                if child is not None and child.is_alive():
+                    self.logger.warning("Killing leftover %s for SDR %s", key, sdr_id)
+                    child.kill()
+            except Exception:
+                self.logger.exception("Failed to kill %s for SDR %s", key, sdr_id)
+
+        # Never remove a replacement entry registered under the same device id.
+        if self.processes.get(sdr_id) is process_info:
+            del self.processes[sdr_id]
+
+        if process_info.get("event_streaming_started"):
+            process_info["event_streaming_started"] = False
+            try:
+                public_events.sdr_stream_stopped(sdr_id)
+            except Exception:
+                self.logger.exception("Failed to publish stream stop for SDR %s", sdr_id)
+
     async def stop_sdr_process(self, sdr_id, client_id=None):
         """
         Stop an SDR worker process
@@ -943,6 +1058,18 @@ class ProcessLifecycleManager:
                 await asyncio.sleep(0.05)
             return
         process_info["stopping"] = True
+        try:
+            await self._teardown_sdr_process(sdr_id, process_info)
+        finally:
+            # start_sdr_process waits for this entry to disappear while holding the
+            # SDR locks. Release it even when a teardown step raised, otherwise
+            # the receiver stays unusable until the backend restarts.
+            self._release_stopped_process(sdr_id, process_info)
+
+        self.logger.info(f"SDR process for device {sdr_id} stopped")
+
+    async def _teardown_sdr_process(self, sdr_id, process_info):
+        """Stop the consumers and child processes of an SDR marked as stopping."""
         restart_task = process_info.pop("config_restart_task", None)
         if restart_task is not None:
             # Do not cancel a thread already restarting hardware consumers.
@@ -953,76 +1080,24 @@ class ProcessLifecycleManager:
         if "iq_broadcaster" in process_info:
             broadcaster = process_info["iq_broadcaster"]
             broadcaster.stop()
-            broadcaster.join(timeout=2.0)
+            # Joining a thread blocks; keep the event loop serving other clients.
+            await asyncio.to_thread(broadcaster.join, 2.0)
             self.logger.info(f"Stopped IQ broadcaster for device {sdr_id}")
 
         # Set stop event to signal both SDR worker and FFT processor to stop
         self.logger.info(f"Stopping SDR process and FFT processor for device {sdr_id}")
         process_info["stop_event"].set()
 
-        # Stop the FFT processor
-        if (
-            "fft_process" in process_info
-            and process_info["fft_process"] is not None
-            and process_info["fft_process"].is_alive()
-        ):
-            self.logger.info(f"Stopping FFT processor for device {sdr_id}")
+        # Both children normally exit on the stop event; escalate only if they do not.
+        fft_process = process_info.get("fft_process")
+        if fft_process is not None and fft_process.is_alive():
+            await self._stop_child_process(fft_process, "FFT processor", sdr_id, 20)
 
-            # Wait briefly for the FFT process to terminate gracefully
-            for _ in range(20):  # Wait up to 2 seconds
-                if not process_info["fft_process"].is_alive():
-                    break
-                await asyncio.sleep(0.1)
-
-            # Force terminate if still running
-            if process_info["fft_process"].is_alive():
-                self.logger.warning(f"Forcing termination of FFT processor for device {sdr_id}")
-                process_info["fft_process"].terminate()
-
-            # Wait briefly for termination
-            for _ in range(10):  # Wait up to 1 second
-                if not process_info["fft_process"].is_alive():
-                    break
-                await asyncio.sleep(0.1)
-
-            # If still alive, send SIGKILL
-            if process_info["fft_process"].is_alive():
-                self.logger.warning(
-                    f"FFT processor {sdr_id} still alive after terminate, sending SIGKILL"
-                )
-                process_info["fft_process"].kill()
-
-            self.logger.info(f"FFT processor for device {sdr_id} stopped")
-
-        # Stop the SDR worker process
-        if process_info["process"].is_alive():
-            self.logger.info(f"Stopping SDR worker process for device {sdr_id}")
-
-            # Wait briefly for the process to terminate
-            for _ in range(50):  # Wait up to 5 seconds
-                if not process_info["process"].is_alive():
-                    break
-                await asyncio.sleep(0.1)
-
-            # Force terminate if still running
-            if process_info["process"].is_alive():
-                self.logger.warning(f"Forcing termination of SDR worker for device {sdr_id}")
-                process_info["process"].terminate()
-
-            # Wait briefly for termination
-            for _ in range(10):  # Wait up to 1 second
-                if not process_info["process"].is_alive():
-                    break
-                await asyncio.sleep(0.1)
-
-            # If still alive, send SIGKILL
-            if process_info["process"].is_alive():
-                self.logger.warning(
-                    f"SDR worker {sdr_id} still alive after terminate, sending SIGKILL"
-                )
-                process_info["process"].kill()
-
-            self.logger.info(f"SDR worker for device {sdr_id} stopped")
+        worker_process = process_info["process"]
+        if worker_process.is_alive():
+            await self._stop_child_process(
+                worker_process, "SDR worker", sdr_id, 50, "SDR worker process"
+            )
 
         # Stop all transcription consumers for this SDR
         if self.transcription_manager:
@@ -1043,14 +1118,6 @@ class ProcessLifecycleManager:
                     self.logger.exception(
                         "Failed to detach joiner %s from SDR %s", joiner_id, sdr_id
                     )
-        if sdr_id in self.processes:
-            del self.processes[sdr_id]
-
-        if process_info.get("event_streaming_started"):
-            process_info["event_streaming_started"] = False
-            public_events.sdr_stream_stopped(sdr_id)
-
-        self.logger.info(f"SDR process for device {sdr_id} stopped")
 
     async def update_configuration(self, sdr_id, config):
         """
@@ -1351,6 +1418,32 @@ class ProcessLifecycleManager:
                     return
 
                 process_info = current_info
+
+                # A dead or disconnected receiver often keeps its worker alive
+                # without ever raising. Without this check the observation runs
+                # to its scheduled end and is recorded as completed with no data.
+                stall_message = self._stream_stall_message(sdr_id, process_info)
+                if stall_message:
+                    self.logger.error(stall_message)
+                    process_info["last_worker_error"] = stall_message
+                    process_info["failure_reported"] = True
+                    runtime_failure = (set(process_info["clients"]), stall_message)
+                    await self.sio.emit(
+                        SocketEvents.SDR_ERROR,
+                        {DictKeys.MESSAGE: f"SDR error: {stall_message}"},
+                        room=sdr_id,
+                    )
+                    # The finally block stops the worker and notifies observations.
+                    break
+
+                # Decoders and recorders do not need the FFT processor, so its
+                # loss is reported to viewers rather than failing the receiver.
+                fft_message = self._fft_exit_message(sdr_id, process_info)
+                if fft_message:
+                    self.logger.error(fft_message)
+                    await self.sio.emit(
+                        SocketEvents.SDR_ERROR, {DictKeys.MESSAGE: fft_message}, room=sdr_id
+                    )
 
                 # Check if data is available
                 if not data_queue.empty():

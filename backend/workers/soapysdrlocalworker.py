@@ -626,7 +626,7 @@ def soapysdr_local_worker_process(
 
                 # Track how many samples we've accumulated so far
                 buffer_position = 0
-                max_attempts = 10  # Limit the number of attempts to prevent infinite loops
+                max_attempts = 10  # Consecutive failed reads before abandoning this frame
                 attempts = 0
 
                 # Continue reading until we have enough samples or exceed max attempts
@@ -656,6 +656,8 @@ def soapysdr_local_worker_process(
                         buffer_position += samples_read
                         stats["samples_read"] += samples_read
                         stats["last_activity"] = time.time()
+                        # Only consecutive failures count towards giving up.
+                        attempts = 0
                         logger.debug(
                             f"Read {samples_read} samples, accumulated {buffer_position}/{num_samples}"
                         )
@@ -695,6 +697,11 @@ def soapysdr_local_worker_process(
                         stats["read_errors"] += 1
                         logger.warning(f"readStream returned unknown error code {sr.ret}")
                         time.sleep(0.1)
+
+                    if sr.ret <= 0:
+                        # Count every failed read, not only unknown codes. A dead
+                        # device otherwise keeps this loop busy forever, and the
+                        # outer loop never sends stats or applies configuration.
                         attempts += 1
 
                     # Check if we have enough samples for processing

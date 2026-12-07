@@ -28,6 +28,19 @@ from workers.common import window_functions
 logger = logging.getLogger("fft-processor")
 
 
+# Waterfall frames allowed to wait in the shared output queue before new ones are dropped.
+FFT_OUTPUT_BACKLOG_LIMIT = 64
+
+
+def _output_backlogged(data_queue) -> bool:
+    """Report whether the parent has fallen behind reading the shared output queue."""
+    try:
+        return bool(data_queue.qsize() >= FFT_OUTPUT_BACKLOG_LIMIT)
+    except NotImplementedError:
+        # macOS cannot measure multiprocessing queues; keep the old behaviour there.
+        return False
+
+
 def fft_processor_process(iq_queue, data_queue, stop_event, client_id, timing_enabled_event=None):
     """
     Separate process that consumes IQ data and produces FFT results.
@@ -64,6 +77,7 @@ def fft_processor_process(iq_queue, data_queue, stop_event, client_id, timing_en
         "iq_samples_in": 0,
         "fft_results_out": 0,
         "queue_timeouts": 0,
+        "output_drops": 0,
         "last_activity": None,
         "errors": 0,
         "cpu_percent": 0.0,
@@ -347,7 +361,13 @@ def fft_processor_process(iq_queue, data_queue, stop_event, client_id, timing_en
                                 "playback_total_seconds"
                             ]
 
-                        data_queue.put(fft_message, timeout=0.5)
+                        if _output_backlogged(data_queue):
+                            # The parent is not keeping up. Waterfall frames are
+                            # disposable; queueing them without limit only grows
+                            # memory and delays control messages on the same queue.
+                            stats["output_drops"] += 1
+                        else:
+                            data_queue.put(fft_message, timeout=0.5)
                     except Exception as e:
                         # Queue full or closed - log and continue
                         # This prevents FFT processor from hanging if main process stops reading

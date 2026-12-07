@@ -2,6 +2,7 @@ import importlib
 import queue
 import threading
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -88,3 +89,46 @@ def test_soapy_probe_error_returns_device_context(
     assert reply["success"] is False
     assert expected_context in reply["error"]
     assert "RuntimeError: No matching devices found" in reply["error"]
+
+
+def test_local_worker_applies_configuration_while_every_read_fails(monkeypatch):
+    pytest.importorskip("SoapySDR")
+    worker = importlib.import_module("workers.soapysdrlocalworker")
+    stopped = threading.Event()
+    configs, messages = queue.Queue(), queue.Queue()
+    reads = []
+
+    def read(*_args, **_kwargs):
+        reads.append(1)
+        if len(reads) == 1:
+            # Arrives after streaming began, so only the outer loop can apply it.
+            configs.put({"center_freq": 1089e6, "config_revision": 1})
+        if len(reads) >= 40:
+            # Bound the test: a worker stuck in the read loop must fail, not hang.
+            stopped.set()
+        return SimpleNamespace(ret=-1)  # SOAPY_SDR_TIMEOUT on every read
+
+    receiver = Mock()
+    receiver.rate = 2e6
+    receiver.setSampleRate = lambda _direction, _channel, rate: setattr(receiver, "rate", rate)
+    receiver.getSampleRate = lambda *_args: receiver.rate
+    receiver.getDriverKey = lambda: "rtlsdr"
+    receiver.getHardwareKey = lambda: "R820T"
+    receiver.getSettingInfo = lambda: []
+    receiver.getFrequency = lambda *_args: 1090e6
+    receiver.getGain = lambda *_args: 20
+    receiver.hasDCOffsetMode = lambda *_args: False
+    receiver.listBandwidths = lambda *_args: []
+    receiver.getBandwidth = lambda *_args: 0
+    receiver.setupStream = Mock(return_value=object())
+    receiver.readStream = read
+    soapy = SimpleNamespace(Device=lambda _args: receiver, errToStr=lambda _code: "TIMEOUT")
+    monkeypatch.setattr(worker, "SoapySDR", soapy)
+    monkeypatch.setattr(worker.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(worker, "get_supported_sample_rates", lambda *_args: [])
+    configs.put({"sdr_id": "radio", "driver": "rtlsdr", "sample_rate": 2e6})
+
+    worker.soapysdr_local_worker_process(configs, messages, stopped)
+
+    applied = [item for item in messages.queue if item["type"] == "config-applied"]
+    assert [item["config_revision"] for item in applied] == [1]
