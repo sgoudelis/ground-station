@@ -18,6 +18,7 @@
  */
 
 import { createAsyncThunk, createSlice } from '@reduxjs/toolkit';
+import { clearAuthState, logoutUser } from '../auth/auth-slice.jsx';
 
 const USER_DEFAULT_PREFERENCES = [
     { id: null, name: 'language', value: 'en_US' },
@@ -171,6 +172,22 @@ export const updateSystemPreferences = createAsyncThunk(
         })
 );
 
+// Third-party service credentials: they must not outlive the session that loaded them.
+const isSecretPreference = (preference) => String(preference?.name || '').endsWith('_api_key');
+
+// Blank the credentials but keep display settings (theme, language) for the sign-in screen.
+const forgetSecretPreferences = (state) => {
+    [state.userPreferences, state.systemPreferences].forEach((preferences) => {
+        preferences.filter(isSecretPreference).forEach((preference) => {
+            preference.value = '';
+        });
+    });
+    state.preferences = combinePreferences(state.userPreferences, state.systemPreferences);
+    // Idle, so the next sign-in loads that user's values again.
+    state.status = 'idle';
+    state.systemStatus = 'idle';
+};
+
 const initialUserPreferences = clonePreferences(USER_DEFAULT_PREFERENCES);
 const initialSystemPreferences = clonePreferences(SYSTEM_DEFAULT_PREFERENCES);
 
@@ -207,6 +224,10 @@ const preferencesSlice = createSlice({
     },
     extraReducers: (builder) => {
         builder
+            // Sign-out, whether or not the server call succeeded, and a dropped session.
+            .addCase(logoutUser.fulfilled, forgetSecretPreferences)
+            .addCase(logoutUser.rejected, forgetSecretPreferences)
+            .addCase(clearAuthState, forgetSecretPreferences)
             .addCase(fetchPreferences.pending, (state) => {
                 state.status = 'loading';
                 state.error = null;

@@ -21,7 +21,7 @@
 
 import {combineReducers, configureStore} from '@reduxjs/toolkit';
 import hardwareControlReducer from '../hardware/control-slice.js';
-import { persistStore, persistReducer } from "redux-persist";
+import { createTransform, persistStore, persistReducer } from "redux-persist";
 import storageEngine from "redux-persist/lib/storage";
 import rigsReducer from '../hardware/rig-slice.jsx';
 import rotatorsReducer from '../hardware/rotator-slice.jsx';
@@ -163,10 +163,21 @@ const preferencesStateReconciler = (inboundState, originalState) => {
     };
 };
 
+// Only the theme is restored, so only the theme is written. The list also holds
+// third-party API keys, which must not be left in browser storage after sign-out.
+// The first write after an upgrade replaces any keys an older build stored.
+const themeOnlyPreferencesTransform = createTransform(
+    (preferences) => (Array.isArray(preferences) ? preferences : [])
+        .filter((pref) => pref?.name === 'theme'),
+    null,
+    { whitelist: ['preferences'] }
+);
+
 const preferencesPersistConfig = {
     key: 'preferences',
     storage,
     stateReconciler: preferencesStateReconciler,
+    transforms: [themeOnlyPreferencesTransform],
     whitelist: ['preferences']
 };
 
