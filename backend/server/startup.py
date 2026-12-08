@@ -116,17 +116,15 @@ from tracker.runner import get_tracker_supervisor
 from tracking.passpool import shutdown_worker_pool, start_worker_pool
 from usage.service import usage_service
 
-# Increase payload limits to handle large waterfall PNG images and maintenance uploads.
+# Allow polling batches while keeping a bound on the number of packets decoded.
 Payload.max_decode_packets = 50
-# Socket.IO is not used for full database restore uploads. Keep a bounded limit for
-# realtime traffic such as waterfall images and smaller maintenance messages.
-SOCKET_IO_MAX_PAYLOAD_BYTES = 384 * 1024 * 1024  # 384MB
+# Leave room for waterfall snapshots and single-table SQL restores. Full restores
+# stream over HTTP and have their own upload limit.
+SOCKET_IO_MAX_PAYLOAD_BYTES = 16 * 1024 * 1024  # 16 MiB
 # Long-running maintenance requests can keep a socket in-flight; allow longer heartbeat
 # windows for the separate full-backup download operation.
 SOCKET_IO_PING_INTERVAL_SECONDS = 25
 SOCKET_IO_PING_TIMEOUT_SECONDS = 120
-# Default is 100KB (100000 bytes), increase for large realtime payloads.
-Payload.max_decode_packet_size = SOCKET_IO_MAX_PAYLOAD_BYTES
 FULL_RESTORE_MAX_FILE_SIZE_BYTES = 1024 * 1024 * 1024  # 1GB
 # The sign-in and setup routes take a username and a password and are open to anyone.
 AUTH_REQUEST_MAX_BODY_BYTES = 64 * 1024
