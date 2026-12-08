@@ -94,12 +94,10 @@ def main() -> None:
             # Fork cleanup must close asyncio's owning socket objects, not raw
             # descriptors that an optional event loop may expose instead.
             loop="asyncio",
-            # Keep Uvicorn WebSocket frame size aligned with Socket.IO/Engine.IO
-            # payload limits configured in server.startup, otherwise large setup
-            # restore uploads can be disconnected before the backend handler runs.
+            # Apply the same receive limit at the WebSocket transport and Engine.IO layers.
             ws_max_size=SOCKET_IO_MAX_PAYLOAD_BYTES,
             # Align transport ping settings with Socket.IO server heartbeat settings
-            # for long-running restore operations.
+            # for long-running maintenance operations.
             ws_ping_interval=SOCKET_IO_PING_INTERVAL_SECONDS,
             ws_ping_timeout=SOCKET_IO_PING_TIMEOUT_SECONDS,
             # Long-lived HTTP streams can otherwise keep Uvicorn waiting forever
