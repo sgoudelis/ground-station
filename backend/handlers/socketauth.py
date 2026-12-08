@@ -54,11 +54,12 @@ async def disconnect_user_sockets(sio: Any, user_id: Optional[str]) -> list[str]
     return await _disconnect_sockets(sio, sids, "its user was disabled, reset or deleted")
 
 
-async def disconnect_unauthenticated_sockets(sio: Any, keep_sid: str) -> list[str]:
+async def disconnect_unauthenticated_sockets(sio: Any, keep_sid: Optional[str] = None) -> list[str]:
     """Disconnect sockets that connected without a session, except keep_sid.
 
     Such sockets are only accepted while first-run setup is pending. Once setup
-    completes they would stay connected and keep receiving broadcasts.
+    completes they would stay connected and keep receiving broadcasts. The
+    wizard keeps its own socket to show the result; setup over HTTP keeps none.
     """
     # Decide up front: the awaits in the helper let connects and disconnects change the maps.
     pending = sorted(set(SOCKET_AUTH) - set(SOCKET_TOKENS) - {keep_sid})

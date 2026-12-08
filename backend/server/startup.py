@@ -60,7 +60,7 @@ from db.models import (
     SDRs,
 )
 from handlers.entities.control import restore_full_backup_file
-from handlers.socketauth import disconnect_session_sockets
+from handlers.socketauth import disconnect_session_sockets, disconnect_unauthenticated_sockets
 from hardware.lifecycle import start_hardware
 from hardware.service import hardware
 from installationid import installation_identity
@@ -683,6 +683,9 @@ async def setup_admin(request: Request, response: Response):
         message = str(result.get("error") or "Failed to initialize admin account.")
         status_code = 409 if "already completed" in message.lower() else 400
         raise HTTPException(status_code=status_code, detail=message)
+    # Setup is complete: sockets accepted without a login must not outlive it.
+    # The result goes back over HTTP, so no setup socket needs to stay open.
+    await disconnect_unauthenticated_sockets(sio)
     token = authsvc.extract_cookie_token(result.get("token"))
     if token:
         _set_auth_session_cookie(
