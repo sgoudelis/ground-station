@@ -62,3 +62,93 @@ async def test_database_restore_streams_upload_to_temporary_file(monkeypatch):
     assert observed["content"] == "CREATE TABLE example (id INTEGER);"
     assert observed["drop_tables"] is False
     assert not observed["path"].exists()
+
+
+def _auth_request(chunks, headers=()) -> Request:
+    """Build a sign-in request whose body arrives in the given chunks."""
+    pending = list(chunks)
+    delivered = []
+
+    async def receive():
+        if not pending:
+            return {"type": "http.disconnect"}
+        chunk = pending.pop(0)
+        delivered.append(chunk)
+        return {"type": "http.request", "body": chunk, "more_body": bool(pending)}
+
+    request = Request(
+        {
+            "type": "http",
+            "method": "POST",
+            "scheme": "http",
+            "path": "/api/auth/login",
+            "query_string": b"",
+            "headers": list(headers),
+            "client": ("127.0.0.1", 12345),
+            "server": ("testserver", 80),
+        },
+        receive=receive,
+    )
+    request.state.delivered = delivered
+    return request
+
+
+@pytest.mark.asyncio
+async def test_auth_payload_is_read_from_a_small_body():
+    request = _auth_request([b'{"username": "ad', b'min", "password": "secret"}'])
+
+    payload = await startup._read_auth_payload(request)
+
+    assert payload == {"username": "admin", "password": "secret"}
+
+
+@pytest.mark.asyncio
+async def test_auth_payload_rejects_a_declared_oversized_body_without_reading_it():
+    oversized = startup.AUTH_REQUEST_MAX_BODY_BYTES + 1
+    request = _auth_request(
+        [b"x" * oversized], headers=[(b"content-length", str(oversized).encode())]
+    )
+
+    with pytest.raises(startup.HTTPException) as error:
+        await startup._read_auth_payload(request)
+
+    assert error.value.status_code == 413
+    assert request.state.delivered == []
+
+
+@pytest.mark.asyncio
+async def test_auth_payload_stops_reading_a_chunked_body_at_the_limit():
+    # No Content-Length, as with a chunked upload: only the stream can enforce the limit.
+    chunk = b"x" * 4096
+    chunks = [chunk] * (startup.AUTH_REQUEST_MAX_BODY_BYTES // len(chunk) + 50)
+    request = _auth_request(chunks)
+
+    with pytest.raises(startup.HTTPException) as error:
+        await startup._read_auth_payload(request)
+
+    assert error.value.status_code == 413
+    assert len(request.state.delivered) == startup.AUTH_REQUEST_MAX_BODY_BYTES // len(chunk) + 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("body", [b"", b"not json", b"[1, 2]", b'"text"'])
+async def test_auth_payload_rejects_a_body_that_is_not_a_json_object(body):
+    request = _auth_request([body])
+
+    with pytest.raises(startup.HTTPException) as error:
+        await startup._read_auth_payload(request)
+
+    assert error.value.status_code == 400
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", [startup.auth_login, startup.setup_admin])
+async def test_auth_routes_refuse_an_oversized_body(route):
+    oversized = startup.AUTH_REQUEST_MAX_BODY_BYTES + 1
+    request = _auth_request([b"x" * oversized])
+    response = startup.Response()
+
+    with pytest.raises(startup.HTTPException) as error:
+        await route(request, response)
+
+    assert error.value.status_code == 413
