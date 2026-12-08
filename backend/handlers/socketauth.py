@@ -1,0 +1,54 @@
+"""Auth state for connected sockets, shared by the socket and account handlers."""
+
+import hmac
+import logging
+from typing import Any, Dict, Optional
+
+logger = logging.getLogger("socket-auth")
+
+# Auth context keyed by socket session id.
+SOCKET_AUTH: Dict[str, Dict[str, Any]] = {}
+# Raw session token keyed by socket session id (used for per-request revalidation).
+SOCKET_TOKENS: Dict[str, str] = {}
+
+
+async def _disconnect_sockets(sio: Any, sids: list[str], reason: str) -> list[str]:
+    for sid in sids:
+        SOCKET_AUTH.pop(sid, None)
+        SOCKET_TOKENS.pop(sid, None)
+        logger.warning("Disconnecting socket sid=%s: %s", sid, reason)
+        try:
+            await sio.disconnect(sid)
+        except Exception:
+            # One socket that will not close must not keep the others open.
+            logger.debug("Failed to disconnect sid=%s after auth invalidation", sid, exc_info=True)
+    return sids
+
+
+async def disconnect_session_sockets(sio: Any, token: Optional[str]) -> list[str]:
+    """Disconnect the sockets that were opened with one session token.
+
+    A socket is otherwise revalidated only when it sends a command, so an idle
+    one would keep receiving broadcasts after its session is revoked.
+    """
+    if not token:
+        return []
+    # Matched in memory only: closing these sockets must not depend on reading
+    # any session, least of all an unrelated one, from the database.
+    sids = [
+        sid
+        for sid, held in SOCKET_TOKENS.items()
+        if hmac.compare_digest(held.encode(), token.encode())
+    ]
+    return await _disconnect_sockets(sio, sids, "its session was revoked")
+
+
+async def disconnect_user_sockets(sio: Any, user_id: Optional[str]) -> list[str]:
+    """Disconnect every socket of one user, whichever session or token opened it."""
+    target = str(user_id or "").strip()
+    if not target:
+        return []
+    sids = [
+        sid for sid, context in SOCKET_AUTH.items() if str(context.get("user_id") or "") == target
+    ]
+    return await _disconnect_sockets(sio, sids, "its user was disabled, reset or deleted")
