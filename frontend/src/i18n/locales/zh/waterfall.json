@@ -118,6 +118,7 @@
     "title": "FFT",
     "fft_size": "FFT 大小",
     "fft_window": "FFT 窗口",
+    "waterfall_update_rate": "瀑布图更新速率（行/秒）",
     "fft_averaging": "FFT 平均",
     "averaging_none": "无",
     "averaging_samples": "{{count}} 个样本",

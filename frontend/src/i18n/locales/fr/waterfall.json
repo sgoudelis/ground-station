@@ -118,6 +118,7 @@
     "title": "FFT",
     "fft_size": "Taille FFT",
     "fft_window": "Fenêtre FFT",
+    "waterfall_update_rate": "Cadence de la cascade (lignes/s)",
     "fft_averaging": "Moyennage FFT",
     "averaging_none": "Aucun",
     "averaging_samples": "{{count}} échantillons",

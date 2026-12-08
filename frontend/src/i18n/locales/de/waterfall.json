@@ -118,6 +118,7 @@
     "title": "FFT",
     "fft_size": "FFT-Größe",
     "fft_window": "FFT-Fenster",
+    "waterfall_update_rate": "Wasserfallrate (Zeilen/s)",
     "fft_averaging": "FFT-Mittelung",
     "averaging_none": "Keine",
     "averaging_samples": "{{count}} Proben",

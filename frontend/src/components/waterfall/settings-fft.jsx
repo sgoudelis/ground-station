@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useId } from 'react';
 import {
     Accordion,
     AccordionSummary,
@@ -15,6 +15,8 @@ import {
 } from "@mui/material";
 import { useTranslation } from 'react-i18next';
 
+const FFT_TARGET_RATES = [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
+
 const FftAccordion = ({
                           expanded,
                           onAccordionChange,
@@ -27,6 +29,9 @@ const FftAccordion = ({
                           onFFTWindowChange,
                           fftAveraging,
                           onFFTAveragingChange,
+                          fftTargetRate,
+                          fftTargetRateDisabled,
+                          onFFTTargetRateChange,
                           fftOverlapPercent,
                           onFFTOverlapChange,
                           fftOverlapDepth,
@@ -38,6 +43,8 @@ const FftAccordion = ({
                           onColorMapChange,
                       }) => {
     const { t } = useTranslation('waterfall');
+    const rateLabelId = useId();
+    const rateLabel = t('fft.waterfall_update_rate');
     const selectedColorMap = colorMaps.some((map) => map.id === localColorMap)
         ? localColorMap
         : (colorMaps[0]?.id || '');
@@ -56,6 +63,21 @@ const FftAccordion = ({
             }}>
                 <LoadingOverlay loading={gettingSDRParameters}>
                     <Box sx={{mb: 2}}>
+                        <FormControl disabled={gettingSDRParameters || fftTargetRateDisabled}
+                                     sx={{minWidth: 200, marginTop: 0, marginBottom: 1}}
+                                     fullWidth={true} variant="outlined" size="small">
+                            <InputLabel id={rateLabelId}>{rateLabel}</InputLabel>
+                            <Select
+                                labelId={rateLabelId}
+                                label={rateLabel}
+                                value={fftTargetRate}
+                                onChange={(event) => onFFTTargetRateChange(event.target.value)}
+                            >
+                                {FFT_TARGET_RATES.map(rate => (
+                                    <MenuItem key={rate} value={rate}>{rate}</MenuItem>
+                                ))}
+                            </Select>
+                        </FormControl>
                         <FormControl disabled={gettingSDRParameters}
                                      margin="normal" sx={{minWidth: 200, marginTop: 0, marginBottom: 1}}
                                      fullWidth={true} variant="outlined"
@@ -198,6 +220,9 @@ function areFftAccordionPropsEqual(prevProps, nextProps) {
         prevProps.onFFTWindowChange === nextProps.onFFTWindowChange &&
         prevProps.fftAveraging === nextProps.fftAveraging &&
         prevProps.onFFTAveragingChange === nextProps.onFFTAveragingChange &&
+        prevProps.fftTargetRate === nextProps.fftTargetRate &&
+        prevProps.fftTargetRateDisabled === nextProps.fftTargetRateDisabled &&
+        prevProps.onFFTTargetRateChange === nextProps.onFFTTargetRateChange &&
         prevProps.fftOverlapPercent === nextProps.fftOverlapPercent &&
         prevProps.onFFTOverlapChange === nextProps.onFFTOverlapChange &&
         prevProps.fftOverlapDepth === nextProps.fftOverlapDepth &&

@@ -61,13 +61,14 @@ import backendSyncMiddleware from '../waterfall/vfo-marker/vfo-middleware.jsx';
 const storage = storageEngine?.default ?? storageEngine;
 
 
-// Persist configuration for waterfall slice
+// Persist the browser's FFT target preference alongside other waterfall settings.
 const waterfallPersistConfig = {
     key: 'waterfall',
     storage,
     whitelist: ['centerFrequency', 'colorMap', 'dbRange', 'gain', 'sampleRate', 'showRightSideWaterFallAccessories',
         'showLeftSideWaterFallAccessories', 'selectedAntenna', 'selectedSDRId', 'selectedOffsetMode',
-        'selectedOffsetValue', 'fftAveraging', 'showRotatorDottedLines', 'autoScalePreset', 'expandedPanels',
+        'selectedOffsetValue', 'fftAveraging', 'fftTargetRate', 'showRotatorDottedLines',
+        'autoScalePreset', 'expandedPanels',
         'packetsDrawerHeight', 'packetsDrawerOpen', 'showNeighboringTransmitters', 'showBookmarkSources',
         'sdrSettingsById']
 };

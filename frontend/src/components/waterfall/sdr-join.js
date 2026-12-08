@@ -37,6 +37,7 @@ export const liveConfigToUpdates = (config) => {
         fft_size: 'fftSize',
         fft_window: 'fftWindow',
         fft_averaging: 'fftAveraging',
+        fft_target_rate: 'fftTargetRate',
         fft_overlap_percent: 'fftOverlapPercent',
         fft_overlap_depth: 'fftOverlapDepth',
         bias_t: 'biasT',

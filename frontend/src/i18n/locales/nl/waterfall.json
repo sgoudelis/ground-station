@@ -118,6 +118,7 @@
     "title": "FFT",
     "fft_size": "FFT Grootte",
     "fft_window": "FFT Venster",
+    "waterfall_update_rate": "Watervalsnelheid (rijen/s)",
     "fft_averaging": "FFT Middeling",
     "averaging_none": "Geen",
     "averaging_samples": "{{count}} samples",

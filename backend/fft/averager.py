@@ -14,57 +14,38 @@
 # along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 
-import numpy as np
+from collections import deque
 
-# tetst
+import numpy as np
+from numpy.typing import NDArray
 
 
 class FFTAverager:
     def __init__(self, logger, averaging_factor=4):
         self.averaging_factor = averaging_factor
-        self.accumulated_ffts = []
-        self.fft_count = 0
+        self.accumulated_ffts: deque[NDArray[np.float32]] = deque(maxlen=averaging_factor)
         self.logger = logger
         self.current_fft_size = None
 
     def add_fft(self, fft_data):
-        """Add FFT data to the accumulator and return averaged result if ready."""
-        # Check if FFT size has changed
-        if self.current_fft_size is None:
+        """Average the available recent spectra while emitting one row per input."""
+        if self.averaging_factor == 1:
+            return fft_data
+        if self.current_fft_size != len(fft_data):
+            self.accumulated_ffts.clear()
             self.current_fft_size = len(fft_data)
-        elif self.current_fft_size != len(fft_data):
-            # FFT size changed - clear accumulator and update size
-            self.logger.debug(
-                f"FFT size changed from {self.current_fft_size} to {len(fft_data)}, clearing accumulator"
-            )
-            self.accumulated_ffts = []
-            self.current_fft_size = len(fft_data)
-
-        self.accumulated_ffts.append(fft_data.copy())
-        self.fft_count += 1
-
-        if len(self.accumulated_ffts) >= self.averaging_factor:
-            # Average the accumulated FFTs
-            averaged_fft = np.mean(self.accumulated_ffts, axis=0)
-
-            # Clear the accumulator
-            self.accumulated_ffts = []
-
-            self.logger.debug(
-                f"Averaged {self.averaging_factor} FFTs, total processed: {self.fft_count}"
-            )
-            return averaged_fft
-        return None
+        self.accumulated_ffts.append(fft_data)
+        return np.mean(self.accumulated_ffts, axis=0)
 
     def update_averaging_factor(self, new_factor):
         """Update averaging factor and clear accumulator."""
         if new_factor != self.averaging_factor:
             self.averaging_factor = new_factor
-            self.accumulated_ffts = []
+            self.accumulated_ffts = deque(maxlen=new_factor)
             self.logger.info(f"Updated FFT averaging factor to: {new_factor}")
 
     def reset(self):
         """Reset the averager, clearing all accumulated data."""
-        self.accumulated_ffts = []
+        self.accumulated_ffts.clear()
         self.current_fft_size = None
         self.logger.debug("FFT averager reset")

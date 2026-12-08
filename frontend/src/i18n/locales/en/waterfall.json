@@ -152,6 +152,7 @@
     "title": "FFT",
     "fft_size": "FFT Size",
     "fft_window": "FFT Window",
+    "waterfall_update_rate": "Waterfall update rate (rows/s)",
     "fft_averaging": "FFT Averaging",
     "averaging_none": "None",
     "averaging_samples": "{{count}} samples",

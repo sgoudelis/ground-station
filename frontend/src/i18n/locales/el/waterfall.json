@@ -118,6 +118,7 @@
     "title": "FFT",
     "fft_size": "Μέγεθος FFT",
     "fft_window": "Παράθυρο FFT",
+    "waterfall_update_rate": "Ρυθμός καταρράκτη (γραμμές/δευτ.)",
     "fft_averaging": "Μέσος Ορος FFT",
     "averaging_none": "Κανένας",
     "averaging_samples": "{{count}} δείγματα",
