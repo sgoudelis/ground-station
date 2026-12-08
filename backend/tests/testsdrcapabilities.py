@@ -249,3 +249,36 @@ async def test_sdr_change_waits_for_probe_then_invalidates_its_result(monkeypatc
     assert change_result["success"] is True
     assert changed == [operation]
     assert parameters.get_cached_sdr_parameters("sdr-a") is None
+
+
+def test_probe_reply_is_parsed_as_a_literal():
+    raw = (
+        b"{'success': True, 'data': {'gains': [0.0, 1.5], 'antennas': {'rx': ['RX2'], 'tx': []}}}\n"
+    )
+
+    reply = parameters._parse_probe_reply(raw)
+
+    assert reply == {
+        "success": True,
+        "data": {"gains": [0.0, 1.5], "antennas": {"rx": ["RX2"], "tx": []}},
+    }
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        b"{'success': open(MARKER, 'w').close()}",
+        b"__import__('pathlib').Path(MARKER).touch()",
+        b"['not', 'a', 'dict']",
+        b"[INFO] device banner\n{'success': True}",
+        b"",
+    ],
+)
+def test_probe_reply_never_runs_code_or_accepts_other_output(tmp_path, raw):
+    marker = tmp_path / "executed"
+    raw = raw.replace(b"MARKER", repr(str(marker)).encode())
+
+    with pytest.raises(RuntimeError, match="could not be read"):
+        parameters._parse_probe_reply(raw)
+
+    assert not marker.exists()
