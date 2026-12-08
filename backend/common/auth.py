@@ -18,10 +18,12 @@
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import hashlib
 import logging
 import re
 import secrets
+import threading
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -190,15 +192,41 @@ def verify_password(password: str, password_hash: str) -> bool:
 
 
 _decoy_password_hash: Optional[str] = None
+_decoy_password_hash_lock = threading.Lock()
 
 
 def _get_decoy_password_hash() -> str:
     """Hash checked when a sign-in names no user, so that it takes as long as a real one."""
     global _decoy_password_hash
-    if _decoy_password_hash is None:
-        # Hashed once on first use; nobody knows the password, so it never matches.
-        _decoy_password_hash = hash_password(secrets.token_urlsafe(32))
-    return _decoy_password_hash
+    # Sign-in checks run in worker threads; the lock keeps the first two from both hashing.
+    with _decoy_password_hash_lock:
+        if _decoy_password_hash is None:
+            # Hashed once on first use; nobody knows the password, so it never matches.
+            _decoy_password_hash = hash_password(secrets.token_urlsafe(32))
+        return _decoy_password_hash
+
+
+# One bcrypt check is a few hundred milliseconds of CPU. Sign-in checks run in their own
+# small thread pool: the event loop stays free, and a burst of attempts queues here instead
+# of taking every core or the shared default executor.
+LOGIN_PASSWORD_CHECK_WORKERS = 2
+_login_password_executor = concurrent.futures.ThreadPoolExecutor(
+    max_workers=LOGIN_PASSWORD_CHECK_WORKERS, thread_name_prefix="login-password"
+)
+
+
+def _check_login_password(password: str, password_hash: Optional[str]) -> bool:
+    """Blocking sign-in check; with no stored hash it checks the decoy instead."""
+    if password_hash is None:
+        password_hash = _get_decoy_password_hash()
+    return verify_password(password, password_hash)
+
+
+async def _check_login_password_off_loop(password: str, password_hash: Optional[str]) -> bool:
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(
+        _login_password_executor, _check_login_password, password, password_hash
+    )
 
 
 def extract_socket_token(auth_payload: Any) -> Optional[str]:
@@ -510,10 +538,9 @@ async def login(
                 # Check the password before anything is reported, and check one even when
                 # the user does not exist. Otherwise the reply, or how long it takes, tells
                 # an anonymous client which usernames are real.
-                password_hash = (
-                    user_row.password_hash if user_row is not None else _get_decoy_password_hash()
+                password_matches = await _check_login_password_off_loop(
+                    password, user_row.password_hash if user_row is not None else None
                 )
-                password_matches = verify_password(password, password_hash)
 
                 if user_row is None:
                     return {"success": False, "error": INVALID_LOGIN_MESSAGE}

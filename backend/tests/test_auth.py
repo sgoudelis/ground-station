@@ -15,6 +15,10 @@
 
 """Unit tests for authentication helpers."""
 
+import asyncio
+import threading
+import time
+
 import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -161,6 +165,71 @@ async def test_login_checks_a_password_for_an_unknown_user(patch_auth_session, m
     assert unknown == wrong == {"success": False, "error": auth.INVALID_LOGIN_MESSAGE}
     assert len(checked) == 2
     assert checked[0] == auth._get_decoy_password_hash()
+
+
+@pytest.mark.asyncio
+async def test_login_password_check_does_not_block_the_event_loop(patch_auth_session, monkeypatch):
+    await auth.bootstrap_admin("admin", "password123")
+    loop_thread = threading.get_ident()
+    check_threads = []
+
+    def _slow_verify(_password, _password_hash):
+        check_threads.append(threading.get_ident())
+        time.sleep(0.3)  # stands in for the bcrypt work
+        return False
+
+    monkeypatch.setattr(auth, "verify_password", _slow_verify)
+    longest_gap = 0.0
+    running = True
+
+    async def _ticker():
+        nonlocal longest_gap
+        last = time.perf_counter()
+        while running:
+            await asyncio.sleep(0.005)
+            now = time.perf_counter()
+            longest_gap = max(longest_gap, now - last)
+            last = now
+
+    ticker = asyncio.create_task(_ticker())
+    unknown = await auth.login("nobody", "password123")
+    wrong = await auth.login("admin", "wrong-password")
+    running = False
+    await ticker
+
+    assert unknown == wrong == {"success": False, "error": auth.INVALID_LOGIN_MESSAGE}
+    # Both the decoy check and the real one ran elsewhere, and timers kept firing meanwhile.
+    assert len(check_threads) == 2
+    assert loop_thread not in check_threads
+    assert longest_gap < 0.15
+
+
+@pytest.mark.asyncio
+async def test_login_password_checks_are_limited_to_the_worker_count(
+    patch_auth_session, monkeypatch
+):
+    await auth.bootstrap_admin("admin", "password123")
+    lock = threading.Lock()
+    active = 0
+    most_active = 0
+
+    def _counting_verify(_password, _password_hash):
+        nonlocal active, most_active
+        with lock:
+            active += 1
+            most_active = max(most_active, active)
+        time.sleep(0.05)
+        with lock:
+            active -= 1
+        return False
+
+    monkeypatch.setattr(auth, "verify_password", _counting_verify)
+
+    replies = await asyncio.gather(*(auth.login(f"nobody{i}", "password123") for i in range(8)))
+
+    assert all(reply["error"] == auth.INVALID_LOGIN_MESSAGE for reply in replies)
+    # A burst of attempts runs in parallel only up to the pool size; the rest wait.
+    assert most_active == auth.LOGIN_PASSWORD_CHECK_WORKERS
 
 
 @pytest.mark.asyncio
