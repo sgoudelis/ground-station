@@ -119,6 +119,17 @@ import {
     upsertSolarSystemBodiesLive,
 } from '../components/celestial/celestial-slice.jsx';
 
+// "2m 5s", or "42s" under a minute; empty when either time is missing.
+const formatObservationDuration = (startTime, endTime) => {
+    if (!startTime || !endTime) {
+        return '';
+    }
+    const durationMs = new Date(endTime) - new Date(startTime);
+    const minutes = Math.floor(durationMs / 60000);
+    const seconds = Math.floor((durationMs % 60000) / 1000);
+    return minutes > 0 ? `${minutes}m ${seconds}s` : `${seconds}s`;
+};
+
 const CELESTIAL_LIVE_UPDATE_BATCH_MS = 200;
 const LIBRARY_REFRESH_WINDOW_MS = 500;
 
@@ -784,6 +795,57 @@ export const useSocketEventHandlers = (socket, enabled = true) => {
             );
         });
 
+        const showObservationCompleted = (observation, satName, obsName) => {
+            const duration = formatObservationDuration(
+                observation.task_start || observation.pass?.event_start,
+                observation.task_end || observation.pass?.event_end,
+            );
+            const details = [
+                t('notifications.observation.satellite_line', { name: satName }),
+                duration ? t('notifications.observation.duration_line', { duration }) : null,
+                observation.tasks?.length > 0
+                    ? t('notifications.observation.tasks_completed', { count: observation.tasks.length })
+                    : null,
+            ].filter(Boolean).join('\n');
+
+            toast.success(
+                <ToastMessage
+                    title={t('notifications.observation.completed_title', { name: obsName })}
+                    body={details}
+                />,
+                {
+                    icon: () => <CheckCircleIcon />,
+                    autoClose: 8000,
+                }
+            );
+        };
+
+        const showObservationFailed = (satName, obsName) => {
+            toast.error(
+                <ToastMessage
+                    title={t('notifications.observation.failed_title', { name: obsName })}
+                    body={t('notifications.observation.satellite_line', { name: satName })}
+                />,
+                {
+                    icon: () => <ErrorOutlineIcon />,
+                    autoClose: 10000,
+                }
+            );
+        };
+
+        const showObservationCancelled = (satName, obsName) => {
+            toast.warning(
+                <ToastMessage
+                    title={t('notifications.observation.cancelled_title', { name: obsName })}
+                    body={t('notifications.observation.satellite_line', { name: satName })}
+                />,
+                {
+                    icon: () => <CancelIcon />,
+                    autoClose: 6000,
+                }
+            );
+        };
+
         // Scheduler observation status updates
         listen('observation-status-update', (data) => {
             store.dispatch(observationStatusUpdated(data));
@@ -791,69 +853,26 @@ export const useSocketEventHandlers = (socket, enabled = true) => {
             // Show toast notification for observation status changes
             const state = store.getState();
             const observation = state.scheduler.observations.find(obs => obs.id === data.id);
+            if (!observation?.enabled) {
+                return;
+            }
 
-            if (observation && observation.enabled) {
-                const satName = observation.satellite?.name || t('unknown');
-                const obsName = observation.name || satName;
+            const satName = observation.satellite?.name || t('unknown');
+            const obsName = observation.name || satName;
 
-                if (data.status === 'running') {
-                    // Running state is surfaced in the top-bar banner.
-                    // Keep notifications quieter by not showing an additional start toast here.
-                } else if (data.status === 'completed') {
-                    // Observation completed successfully
-                    const startTime = observation.task_start || observation.pass?.event_start;
-                    const endTime = observation.task_end || observation.pass?.event_end;
-                    let duration = '';
-                    if (startTime && endTime) {
-                        const durationMs = new Date(endTime) - new Date(startTime);
-                        const minutes = Math.floor(durationMs / 60000);
-                        const seconds = Math.floor((durationMs % 60000) / 1000);
-                        duration = minutes > 0 ? `${minutes}m ${seconds}s` : `${seconds}s`;
-                    }
-
-                    const details = [
-                        t('notifications.observation.satellite_line', { name: satName }),
-                        duration ? t('notifications.observation.duration_line', { duration }) : null,
-                        observation.tasks?.length > 0
-                            ? t('notifications.observation.tasks_completed', { count: observation.tasks.length })
-                            : null,
-                    ].filter(Boolean).join('\n');
-
-                    toast.success(
-                        <ToastMessage
-                            title={t('notifications.observation.completed_title', { name: obsName })}
-                            body={details}
-                        />,
-                        {
-                            icon: () => <CheckCircleIcon />,
-                            autoClose: 8000,
-                        }
-                    );
-                } else if (data.status === 'failed') {
-                    // Observation failed
-                    toast.error(
-                        <ToastMessage
-                            title={t('notifications.observation.failed_title', { name: obsName })}
-                            body={t('notifications.observation.satellite_line', { name: satName })}
-                        />,
-                        {
-                            icon: () => <ErrorOutlineIcon />,
-                            autoClose: 10000,
-                        }
-                    );
-                } else if (data.status === 'cancelled') {
-                    // Observation cancelled
-                    toast.warning(
-                        <ToastMessage
-                            title={t('notifications.observation.cancelled_title', { name: obsName })}
-                            body={t('notifications.observation.satellite_line', { name: satName })}
-                        />,
-                        {
-                            icon: () => <CancelIcon />,
-                            autoClose: 6000,
-                        }
-                    );
-                }
+            // "running" has no toast: that state is surfaced in the top-bar banner.
+            switch (data.status) {
+                case 'completed':
+                    showObservationCompleted(observation, satName, obsName);
+                    break;
+                case 'failed':
+                    showObservationFailed(satName, obsName);
+                    break;
+                case 'cancelled':
+                    showObservationCancelled(satName, obsName);
+                    break;
+                default:
+                    break;
             }
         });
 
@@ -927,6 +946,84 @@ export const useSocketEventHandlers = (socket, enabled = true) => {
         // Run immediately on mount
         checkObservationTiming();
 
+        const handleDecoderStatus = (data) => {
+            // Filter before GNSS lifecycle side effects as well as the
+            // decoder label update, so old instances cannot reset a new run.
+            if (isStaleDecoderStatus(
+                store.getState().decoders.active[data.vfo ? `${data.session_id}_vfo${data.vfo}` : data.session_id],
+                data
+            )) {
+                return;
+            }
+            if (data.decoder_type === 'gnss') {
+                dispatch(updateGnssFixLifecycleFromStatus(data));
+                // GNSS decoder restart: clear GNSS table/fix timeline so UI reflects a fresh session.
+                if (String(data.status || '').toLowerCase() === 'starting') {
+                    store.dispatch(clearGnssOutputsForDecoder({
+                        session_id: data.session_id,
+                        vfo: data.vfo,
+                    }));
+                }
+            }
+            store.dispatch(decoderStatusChanged({
+                session_id: data.session_id,
+                status: data.status,
+                mode: data.mode,
+                decoder_type: data.decoder_type,
+                decoder_id: data.decoder_id,  // Track decoder instance ID for restart handling
+                worker_started_at: data.worker_started_at,
+                vfo: data.vfo,
+                timestamp: data.timestamp,
+                progress: data.progress,
+                info: data.info  // Include decoder configuration info (baudrate, framing, etc.)
+            }));
+        };
+
+        const showDecodedImageToast = (data) => {
+            const outputType = data.output.format;
+            const fileName = data.output.filename;
+            const imageData = data.output.image_data;
+
+            toast.success(
+                <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
+                    <ToastMessage
+                        title={t('notifications.decoder.output_received')}
+                        body={`${data.decoder_type.toUpperCase()}: ${fileName}`}
+                    />
+                    <Box
+                        component="img"
+                        src={`data:${outputType};base64,${imageData}`}
+                        alt={fileName}
+                        sx={{
+                            maxWidth: '100%',
+                            maxHeight: '200px',
+                            objectFit: 'contain',
+                            borderRadius: '4px',
+                            marginTop: '8px'
+                        }}
+                    />
+                </Box>,
+                {
+                    icon: () => <ImageIcon />,
+                    autoClose: 10000,
+                }
+            );
+        };
+
+        const handleDecoderOutput = (data) => {
+            // Keep a persisted GNSS fix lifecycle timeline updated from live decoder output.
+            if (data.decoder_type === 'gnss') {
+                dispatch(updateGnssFixLifecycleFromOutput(data));
+            }
+            store.dispatch(decoderOutputReceived(data));
+
+            // SSTV images appear in the decoded output UI without interrupting the user.
+            // Keep the image toast for GeoScan output; text decoders are too frequent for toasts.
+            if (data.decoder_type === 'geoscanimage' && data.output.image_data) {
+                showDecodedImageToast(data);
+            }
+        };
+
         // Decoder data events (SSTV, APRS, Morse, GMSK, Transcription, etc.)
         listen('decoder-data', (data) => {
             // Some backends/bridges can emit an empty decoder payload transiently.
@@ -937,36 +1034,7 @@ export const useSocketEventHandlers = (socket, enabled = true) => {
 
             switch (data.type) {
                 case 'decoder-status':
-                    // Filter before GNSS lifecycle side effects as well as the
-                    // decoder label update, so old instances cannot reset a new run.
-                    if (isStaleDecoderStatus(
-                        store.getState().decoders.active[data.vfo ? `${data.session_id}_vfo${data.vfo}` : data.session_id],
-                        data
-                    )) {
-                        break;
-                    }
-                    // GNSS decoder restart: clear GNSS table/fix timeline so UI reflects a fresh session.
-                    if (data.decoder_type === 'gnss') {
-                        dispatch(updateGnssFixLifecycleFromStatus(data));
-                    }
-                    if (data.decoder_type === 'gnss' && String(data.status || '').toLowerCase() === 'starting') {
-                        store.dispatch(clearGnssOutputsForDecoder({
-                            session_id: data.session_id,
-                            vfo: data.vfo,
-                        }));
-                    }
-                    store.dispatch(decoderStatusChanged({
-                        session_id: data.session_id,
-                        status: data.status,
-                        mode: data.mode,
-                        decoder_type: data.decoder_type,
-                        decoder_id: data.decoder_id,  // Track decoder instance ID for restart handling
-                        worker_started_at: data.worker_started_at,
-                        vfo: data.vfo,
-                        timestamp: data.timestamp,
-                        progress: data.progress,
-                        info: data.info  // Include decoder configuration info (baudrate, framing, etc.)
-                    }));
+                    handleDecoderStatus(data);
                     break;
 
                 case 'decoder-progress':
@@ -980,47 +1048,9 @@ export const useSocketEventHandlers = (socket, enabled = true) => {
                     }));
                     break;
 
-                case 'decoder-output': {
-                    // Keep a persisted GNSS fix lifecycle timeline updated from live decoder output.
-                    if (data.decoder_type === 'gnss') {
-                        dispatch(updateGnssFixLifecycleFromOutput(data));
-                    }
-                    store.dispatch(decoderOutputReceived(data));
-
-                    // SSTV images appear in the decoded output UI without interrupting the user.
-                    // Keep the image toast for GeoScan output; text decoders are too frequent for toasts.
-                    if (data.decoder_type === 'geoscanimage' && data.output.image_data) {
-                        const outputType = data.output.format;
-                        const fileName = data.output.filename;
-                        const imageData = data.output.image_data;
-
-                        toast.success(
-                            <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
-                                <ToastMessage
-                                    title={t('notifications.decoder.output_received')}
-                                    body={`${data.decoder_type.toUpperCase()}: ${fileName}`}
-                                />
-                                <Box
-                                    component="img"
-                                    src={`data:${outputType};base64,${imageData}`}
-                                    alt={fileName}
-                                    sx={{
-                                        maxWidth: '100%',
-                                        maxHeight: '200px',
-                                        objectFit: 'contain',
-                                        borderRadius: '4px',
-                                        marginTop: '8px'
-                                    }}
-                                />
-                            </Box>,
-                            {
-                                icon: () => <ImageIcon />,
-                                autoClose: 10000,
-                            }
-                        );
-                    }
+                case 'decoder-output':
+                    handleDecoderOutput(data);
                     break;
-                }
 
                 default:
                     console.warn('Unknown decoder event type:', data.type);
