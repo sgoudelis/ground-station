@@ -60,6 +60,7 @@ from db.models import (
     SDRs,
 )
 from handlers.entities.control import restore_full_backup_file
+from handlers.socketauth import disconnect_session_sockets
 from hardware.lifecycle import start_hardware
 from hardware.service import hardware
 from installationid import installation_identity
@@ -742,6 +743,8 @@ async def auth_logout(request: Request, response: Response):
     token = _extract_request_token(request, allow_cookie_token=True)
     if token:
         await authsvc.logout(token, reason="logout")
+        # The browser's socket was opened with this session; close it too.
+        await disconnect_session_sockets(sio, token)
     _clear_auth_session_cookie(response=response, request=request)
     return {"success": True}
 

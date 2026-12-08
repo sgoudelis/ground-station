@@ -4,6 +4,7 @@ from typing import Any, Dict, Optional
 
 from common import auth as authsvc
 from handlers.routing import get_auth_context
+from handlers.socketauth import disconnect_user_sockets
 
 
 def _admin_user_id() -> Optional[str]:
@@ -26,6 +27,14 @@ def _required_id(data: Dict[str, Any]) -> str:
     if not isinstance(user_id, str) or not user_id.strip():
         raise ValueError("User ID is required.")
     return user_id.strip()
+
+
+async def _disconnect_changed_user(sio: Any, result: Dict[str, Any]) -> None:
+    """Close the sockets of the user an account change just locked out."""
+    if not result.get("success"):
+        return
+    # The service returns the canonical ID, which is what sockets are keyed on.
+    await disconnect_user_sockets(sio, (result.get("data") or {}).get("id"))
 
 
 async def list_users(sio: Any, data: Any, logger: Any, sid: str) -> Dict[str, Any]:
@@ -55,7 +64,7 @@ async def create_user(sio: Any, data: Any, logger: Any, sid: str) -> Dict[str, A
 
 
 async def update_user(sio: Any, data: Any, logger: Any, sid: str) -> Dict[str, Any]:
-    del sio, logger, sid
+    del logger, sid
     actor_id = _admin_user_id()
     if not actor_id:
         return {"success": False, "error": "Admin access is required."}
@@ -67,13 +76,16 @@ async def update_user(sio: Any, data: Any, logger: Any, sid: str) -> Dict[str, A
             is_active=payload.get("is_active"),
             actor_user_id=actor_id,
         )
+        # A disabled user's open sockets must not keep receiving broadcasts.
+        if (result.get("data") or {}).get("is_active") is False:
+            await _disconnect_changed_user(sio, result)
         return result
     except ValueError as exc:
         return {"success": False, "error": str(exc)}
 
 
 async def reset_user_password(sio: Any, data: Any, logger: Any, sid: str) -> Dict[str, Any]:
-    del sio, logger, sid
+    del logger, sid
     actor_id = _admin_user_id()
     if not actor_id:
         return {"success": False, "error": "Admin access is required."}
@@ -84,13 +96,15 @@ async def reset_user_password(sio: Any, data: Any, logger: Any, sid: str) -> Dic
             new_password=str(payload.get("password") or ""),
             actor_user_id=actor_id,
         )
+        # A reset revokes the user's sessions and tokens; drop their sockets too.
+        await _disconnect_changed_user(sio, result)
         return result
     except ValueError as exc:
         return {"success": False, "error": str(exc)}
 
 
 async def delete_user(sio: Any, data: Any, logger: Any, sid: str) -> Dict[str, Any]:
-    del sio, logger, sid
+    del logger, sid
     actor_id = _admin_user_id()
     if not actor_id:
         return {"success": False, "error": "Admin access is required."}
@@ -100,6 +114,7 @@ async def delete_user(sio: Any, data: Any, logger: Any, sid: str) -> Dict[str, A
             user_id=_required_id(payload),
             actor_user_id=actor_id,
         )
+        await _disconnect_changed_user(sio, result)
         return result
     except ValueError as exc:
         return {"success": False, "error": str(exc)}

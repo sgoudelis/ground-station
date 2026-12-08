@@ -447,6 +447,10 @@ def delete_decoded_folder(decoded_dir: Path, foldername: str, logger) -> bool:
     """
     folder = decoded_dir / foldername
 
+    # Only a direct child may be removed, never the decoded directory itself.
+    if folder.parent != decoded_dir:
+        return False
+
     if not folder.exists() or not folder.is_dir():
         return False
 
@@ -747,6 +751,11 @@ def validate_filename(filename: str) -> bool:
     Returns:
         True if filename is safe, False otherwise
     """
+    if not isinstance(filename, str):
+        return False
+    # "" and "." name the containing directory itself, not an entry inside it.
+    if filename in ("", "."):
+        return False
     return ".." not in filename and "/" not in filename and "\\" not in filename
 
 

@@ -95,14 +95,19 @@ async def start_hardware(sio):
             .all()
         )
         for row in rows:
-            if not (row.value or {}).get("connected"):
+            if not isinstance(row.value, dict) or not row.value.get("connected"):
                 continue
-            _, kind, device_id = row.name.split(":", 2)
+            parts = row.name.split(":", 2)
+            # One malformed row must not stop the backend from starting.
+            if len(parts) != 3 or parts[1] not in ("rotator", "rig"):
+                logger.warning("Ignoring malformed hardware state row %r", row.name)
+                continue
+            _, kind, device_id = parts
             fetch = crud.hardware.fetch_rotators if kind == "rotator" else crud.hardware.fetch_rigs
-            reply = await fetch(session, **{f"{kind}_id": device_id})
-            if not reply.get("success") or not reply.get("data"):
-                continue
             try:
+                reply = await fetch(session, **{f"{kind}_id": device_id})
+                if not reply.get("success") or not reply.get("data"):
+                    continue
                 owner = f"restore:{kind}:{device_id}"
                 await hardware.call(kind, device_id, "acquire", owner=owner, details=reply["data"])
                 await hardware.call(kind, device_id, "release")
