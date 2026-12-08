@@ -16,7 +16,7 @@
 
 import argparse
 import os
-import secrets
+import tempfile
 from pathlib import Path
 
 from common.appconfig import DEFAULT_APP_CONFIG, load_app_config
@@ -171,7 +171,8 @@ else:
     )
 
 if getattr(arguments, "temp_db", False):
-    temp_db_path = os.path.join("/tmp", f"{secrets.token_hex(8)}.db")
+    # A private directory: nothing else can pre-create or replace the file.
+    temp_db_path = os.path.join(tempfile.mkdtemp(prefix="ground-station-"), "gs.db")
     arguments.db = temp_db_path
 
 if getattr(arguments, "temp_db", False) or "GS_DB" not in os.environ:

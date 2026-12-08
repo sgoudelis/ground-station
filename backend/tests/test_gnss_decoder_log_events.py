@@ -295,3 +295,31 @@ def test_monitor_receiver_listens_on_loopback_by_default():
         assert {sock.getsockname()[0] for sock in receiver.sockets.values()} == {"127.0.0.1"}
     finally:
         receiver.close()
+
+
+def test_gnss_logs_are_kept_in_and_read_from_the_runtime_directory(tmp_path):
+    decoder = _build_decoder()
+    # Brackets check that the directory name is not treated as a glob pattern.
+    runtime_dir = tmp_path / "gnss_sdr_[test]"
+    runtime_dir.mkdir()
+    decoder.runtime_dir = str(runtime_dir)
+    decoder.config_path = str(runtime_dir / "gnss-sdr.conf")
+    decoder.gnss_process = SimpleNamespace(pid=42)
+
+    assert f"--log_dir={runtime_dir}" in decoder._gnss_command()
+    assert decoder._discover_gnss_log_file() is None
+
+    own_log = runtime_dir / "gnss-sdr.host.root.log.INFO.20260101-000000.42"
+    own_log.write_text("", encoding="utf-8")
+    (runtime_dir / "gnss-sdr.host.root.log.WARNING.20260101-000000.42").write_text("", "utf-8")
+    (runtime_dir / "gnss-sdr.host.root.log.INFO.20260101-000000.43").write_text("", "utf-8")
+
+    assert decoder._discover_gnss_log_file() == str(own_log)
+
+
+def test_gnss_log_is_not_looked_up_without_a_runtime_directory():
+    decoder = _build_decoder()
+    decoder.runtime_dir = None
+    decoder.gnss_process = SimpleNamespace(pid=42)
+
+    assert decoder._discover_gnss_log_file() is None

@@ -20,7 +20,7 @@ import logging
 from typing import Dict, List, Union
 
 import numpy as np
-from skyfield.api import Loader, Topos
+from skyfield.api import Topos, load
 
 from common.common import ModelEncoder
 from orbits import (
@@ -305,9 +305,8 @@ def calculate_next_events(
             "lat" in home_location and "lon" in home_location
         ), "home_location must contain 'lat' and 'lon' keys"
 
-        # set a temporary folder for the skyfield library to do its thing
-        skyfieldloader = Loader("/tmp/skyfield-data")  # or any preferred path
-        ts = skyfieldloader.timescale()
+        # The built-in timescale needs no data directory.
+        ts = load.timescale()
 
         homelat = float(home_location["lat"])
         homelon = float(home_location["lon"])
