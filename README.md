@@ -1,6 +1,9 @@
 # Ground Station
 
 [![Tests](https://github.com/sgoudelis/ground-station/actions/workflows/tests.yml/badge.svg)](https://github.com/sgoudelis/ground-station/actions/workflows/tests.yml) [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0) [![Release](https://github.com/sgoudelis/ground-station/actions/workflows/release-from-images.yml/badge.svg?event=push)](https://github.com/sgoudelis/ground-station/actions/workflows/release-from-images.yml) [![Last Release](https://img.shields.io/github/release-date/sgoudelis/ground-station)](https://github.com/sgoudelis/ground-station/releases/latest) [![Last Commit](https://img.shields.io/github/last-commit/sgoudelis/ground-station)](https://github.com/sgoudelis/ground-station/commits/main) [![Sponsor](https://img.shields.io/badge/Sponsor-GitHub-%23EA4AAA?logo=githubsponsors)](https://github.com/sponsors/sgoudelis)
+[![Stars](https://img.shields.io/github/stars/sgoudelis/ground-station?style=flat&color=yellow)](https://github.com/sgoudelis/ground-station/stargazers)
+[![Issues closed](https://img.shields.io/github/issues-closed/sgoudelis/ground-station?color=success&label=issues%20closed)](https://github.com/sgoudelis/ground-station/issues?q=is%3Aissue+is%3Aclosed)
+[![Pull requests closed](https://img.shields.io/github/issues-pr-closed/sgoudelis/ground-station?color=success&label=pull%20requests%20closed)](https://github.com/sgoudelis/ground-station/pulls?q=is%3Apr+is%3Aclosed)
 
 
 **Ground Station is an open-source, browser-based application for tracking satellites and celestial targets,
