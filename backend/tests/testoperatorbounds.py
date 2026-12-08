@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from sqlalchemy.exc import OperationalError
 
 from db.models import TrackingState
 from handlers import socketauth
@@ -121,43 +122,111 @@ def socket_state():
     socketauth.SOCKET_TOKENS.clear()
 
 
-@pytest.mark.asyncio
-async def test_disconnect_revoked_sockets_drops_only_invalid_sessions(monkeypatch, socket_state):
-    socketauth.SOCKET_TOKENS.update({"live": "good", "stale": "revoked"})
-    socketauth.SOCKET_AUTH.update({"live": {"user_id": "1"}, "stale": {"user_id": "2"}})
+def _open_sockets():
+    """Two users: u1 with a browser socket and a token socket, u2 with one browser socket."""
+    socketauth.SOCKET_TOKENS.update({"other": "u2-session", "tab": "u1-session", "api": "u1-pat"})
+    socketauth.SOCKET_AUTH.update(
+        {"other": {"user_id": "u2"}, "tab": {"user_id": "u1"}, "api": {"user_id": "u1"}}
+    )
+
+
+def _fail_session_reads(monkeypatch):
+    """Make every session lookup fail, as a database read error would."""
 
     async def authenticate(token, touch_last_seen=True):
-        # An idle sweep must not count as user activity.
-        assert touch_last_seen is False
-        return {"user_id": "1"} if token == "good" else None
+        raise OperationalError("select", {}, Exception("disk I/O error"))
 
-    monkeypatch.setattr(socketauth.authsvc, "authenticate_token", authenticate)
+    monkeypatch.setattr(users.authsvc, "authenticate_token", authenticate)
+
+
+@pytest.mark.asyncio
+async def test_logout_disconnects_only_the_revoked_session(monkeypatch, socket_state):
+    _open_sockets()
+    _fail_session_reads(monkeypatch)
     sio = SimpleNamespace(disconnect=AsyncMock())
 
-    assert await socketauth.disconnect_revoked_sockets(sio) == ["stale"]
+    assert await socketauth.disconnect_session_sockets(sio, "u1-session") == ["tab"]
 
-    sio.disconnect.assert_awaited_once_with("stale")
-    assert set(socketauth.SOCKET_TOKENS) == {"live"}
-    assert set(socketauth.SOCKET_AUTH) == {"live"}
+    sio.disconnect.assert_awaited_once_with("tab")
+    assert set(socketauth.SOCKET_TOKENS) == {"other", "api"}
+    assert set(socketauth.SOCKET_AUTH) == {"other", "api"}
+
+
+@pytest.mark.asyncio
+async def test_user_cleanup_closes_every_socket_of_that_user(socket_state):
+    _open_sockets()
+    # The first socket refuses to close; the second must still be closed.
+    sio = SimpleNamespace(disconnect=AsyncMock(side_effect=[RuntimeError("gone"), None]))
+
+    assert await socketauth.disconnect_user_sockets(sio, "u1") == ["tab", "api"]
+
+    assert [call.args[0] for call in sio.disconnect.await_args_list] == ["tab", "api"]
+    assert set(socketauth.SOCKET_AUTH) == {"other"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("target", [None, "", "nobody"])
+async def test_socket_cleanup_without_a_match_closes_nothing(socket_state, target):
+    _open_sockets()
+    sio = SimpleNamespace(disconnect=AsyncMock())
+
+    assert await socketauth.disconnect_session_sockets(sio, target) == []
+    assert await socketauth.disconnect_user_sockets(sio, target) == []
+
+    sio.disconnect.assert_not_awaited()
+    assert len(socketauth.SOCKET_AUTH) == 3
+
+
+ACCOUNT_CHANGES = [
+    ("update_user", {"user_id": "u1", "is_active": False}, {"id": "u1", "is_active": False}),
+    ("reset_user_password", {"user_id": "u1", "password": "x"}, {"id": "u1", "is_active": True}),
+    ("delete_user", {"user_id": "u1"}, {"id": "u1", "username": "one"}),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("handler, payload, data", ACCOUNT_CHANGES)
+async def test_unrelated_session_cannot_block_account_change_cleanup(
+    monkeypatch, socket_state, handler, payload, data
+):
+    _open_sockets()
+    # The unrelated user's socket is listed first and its session cannot be read.
+    _fail_session_reads(monkeypatch)
+    monkeypatch.setattr(users, "_admin_user_id", lambda: "admin")
+    result = {"success": True, "data": data}
+    monkeypatch.setattr(users.authsvc, handler, AsyncMock(return_value=result))
+    sio = SimpleNamespace(disconnect=AsyncMock())
+
+    reply = await getattr(users, handler)(sio, payload, logger, "sid")
+
+    assert reply == result
+    assert [call.args[0] for call in sio.disconnect.await_args_list] == ["tab", "api"]
+    assert set(socketauth.SOCKET_AUTH) == {"other"}
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "handler, service, payload",
+    "handler, payload, result",
     [
-        ("update_user", "update_user", {"user_id": "u1", "is_active": False}),
-        ("reset_user_password", "reset_user_password", {"user_id": "u1", "password": "x"}),
-        ("delete_user", "delete_user", {"user_id": "u1"}),
+        # A role change keeps the user signed in.
+        (
+            "update_user",
+            {"user_id": "u1", "role": "admin"},
+            {"success": True, "data": {"id": "u1", "is_active": True}},
+        ),
+        ("update_user", {"user_id": "u1"}, {"success": False, "error": "User not found."}),
+        ("delete_user", {"user_id": "u1"}, {"success": False, "error": "User not found."}),
     ],
 )
-async def test_account_changes_sweep_open_sockets(monkeypatch, handler, service, payload):
+async def test_account_change_that_locks_nobody_out_keeps_sockets(
+    monkeypatch, socket_state, handler, payload, result
+):
+    _open_sockets()
     monkeypatch.setattr(users, "_admin_user_id", lambda: "admin")
-    monkeypatch.setattr(users.authsvc, service, AsyncMock(return_value={"success": True}))
-    sweep = AsyncMock()
-    monkeypatch.setattr(users, "disconnect_revoked_sockets", sweep)
-    sio = object()
+    monkeypatch.setattr(users.authsvc, handler, AsyncMock(return_value=result))
+    sio = SimpleNamespace(disconnect=AsyncMock())
 
-    reply = await getattr(users, handler)(sio, payload, logger, "sid")
+    assert await getattr(users, handler)(sio, payload, logger, "sid") == result
 
-    assert reply == {"success": True}
-    sweep.assert_awaited_once_with(sio)
+    sio.disconnect.assert_not_awaited()
+    assert len(socketauth.SOCKET_AUTH) == 3

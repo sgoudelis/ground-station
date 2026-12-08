@@ -5,9 +5,12 @@ from __future__ import annotations
 from typing import Any, Dict
 
 import pytest
+from fastapi import Request, Response
+from sqlalchemy.exc import OperationalError
 
 from handlers import socket as sockethandlers
 from handlers.entities import sessions as sessionhandlers
+from server import startup
 
 
 class _FakeSio:
@@ -357,3 +360,39 @@ async def test_setup_socket_with_stale_token_is_not_force_disconnected_after_set
     assert reply["success"] is False
     assert reply["error"] == "Authentication required."
     assert sio.disconnect_calls == []
+
+
+@pytest.mark.asyncio
+async def test_logout_closes_its_socket_when_another_session_cannot_be_read(monkeypatch):
+    sockethandlers.SOCKET_TOKENS.update({"other": "other-session", "mine": "my-session"})
+    sockethandlers.SOCKET_AUTH.update({"other": {"user_id": "u2"}, "mine": {"user_id": "u1"}})
+    revoked: list[str] = []
+
+    async def _logout(token, reason="logout"):
+        revoked.append(token)
+
+    async def _authenticate(token, touch_last_seen=True):
+        # Reading the unrelated session fails, as a database error would.
+        raise OperationalError("select", {}, Exception("disk I/O error"))
+
+    fake_sio = _FakeSio()
+    monkeypatch.setattr(startup, "sio", fake_sio)
+    monkeypatch.setattr(startup.authsvc, "logout", _logout)
+    monkeypatch.setattr(startup.authsvc, "authenticate_token", _authenticate)
+    monkeypatch.setattr(startup, "_extract_request_token", lambda *args, **kwargs: "my-session")
+
+    scope = {
+        "type": "http",
+        "method": "POST",
+        "scheme": "http",
+        "server": ("testserver", 80),
+        "path": "/api/auth/logout",
+        "query_string": b"",
+        "headers": [],
+    }
+    reply = await startup.auth_logout(Request(scope), Response())
+
+    assert reply == {"success": True}
+    assert revoked == ["my-session"]
+    assert fake_sio.disconnect_calls == ["mine"]
+    assert set(sockethandlers.SOCKET_TOKENS) == {"other"}

@@ -4,7 +4,7 @@ from typing import Any, Dict, Optional
 
 from common import auth as authsvc
 from handlers.routing import get_auth_context
-from handlers.socketauth import disconnect_revoked_sockets
+from handlers.socketauth import disconnect_user_sockets
 
 
 def _admin_user_id() -> Optional[str]:
@@ -27,6 +27,14 @@ def _required_id(data: Dict[str, Any]) -> str:
     if not isinstance(user_id, str) or not user_id.strip():
         raise ValueError("User ID is required.")
     return user_id.strip()
+
+
+async def _disconnect_changed_user(sio: Any, result: Dict[str, Any]) -> None:
+    """Close the sockets of the user an account change just locked out."""
+    if not result.get("success"):
+        return
+    # The service returns the canonical ID, which is what sockets are keyed on.
+    await disconnect_user_sockets(sio, (result.get("data") or {}).get("id"))
 
 
 async def list_users(sio: Any, data: Any, logger: Any, sid: str) -> Dict[str, Any]:
@@ -69,7 +77,8 @@ async def update_user(sio: Any, data: Any, logger: Any, sid: str) -> Dict[str, A
             actor_user_id=actor_id,
         )
         # A disabled user's open sockets must not keep receiving broadcasts.
-        await disconnect_revoked_sockets(sio)
+        if (result.get("data") or {}).get("is_active") is False:
+            await _disconnect_changed_user(sio, result)
         return result
     except ValueError as exc:
         return {"success": False, "error": str(exc)}
@@ -87,8 +96,8 @@ async def reset_user_password(sio: Any, data: Any, logger: Any, sid: str) -> Dic
             new_password=str(payload.get("password") or ""),
             actor_user_id=actor_id,
         )
-        # A reset revokes the user's sessions; drop the sockets opened with them.
-        await disconnect_revoked_sockets(sio)
+        # A reset revokes the user's sessions and tokens; drop their sockets too.
+        await _disconnect_changed_user(sio, result)
         return result
     except ValueError as exc:
         return {"success": False, "error": str(exc)}
@@ -105,7 +114,7 @@ async def delete_user(sio: Any, data: Any, logger: Any, sid: str) -> Dict[str, A
             user_id=_required_id(payload),
             actor_user_id=actor_id,
         )
-        await disconnect_revoked_sockets(sio)
+        await _disconnect_changed_user(sio, result)
         return result
     except ValueError as exc:
         return {"success": False, "error": str(exc)}
