@@ -15,6 +15,7 @@
 
 """SDR capability probing and the shared in-process capability cache."""
 
+import ast
 import asyncio
 import json
 import logging
@@ -76,6 +77,19 @@ def _decode_subprocess_output(raw: Optional[bytes]) -> str:
     if not raw:
         return ""
     return raw.decode(errors="replace").strip()
+
+
+def _parse_probe_reply(raw: Optional[bytes]) -> Dict[str, Any]:
+    """Read the dict a probe subprocess printed, without evaluating it as code."""
+    # literal_eval accepts only Python literals, so text that reaches the probe's
+    # output (device strings, recording metadata) can never run in the backend.
+    try:
+        reply = ast.literal_eval(_decode_subprocess_output(raw))
+    except (ValueError, SyntaxError) as exc:
+        raise RuntimeError("SDR probe returned output that could not be read") from exc
+    if not isinstance(reply, dict):
+        raise RuntimeError("SDR probe returned output that could not be read")
+    return reply
 
 
 async def communicate_sdr_probe(process, timeout):
@@ -385,7 +399,7 @@ async def probe_sdr_parameters(dbsession, sdr_id, timeout=30.0, recording_path=N
             except asyncio.TimeoutError:
                 raise TimeoutError("Timed out while getting SDR parameters from UHD/USRP")
 
-            sdr_params_reply = eval(stdout.decode().strip())
+            sdr_params_reply = _parse_probe_reply(stdout)
 
             if sdr_params_reply["success"] is False:
                 logger.error(sdr_params_reply)
@@ -462,7 +476,7 @@ async def probe_sdr_parameters(dbsession, sdr_id, timeout=30.0, recording_path=N
             except asyncio.TimeoutError:
                 raise TimeoutError("Timed out while getting parameters from SigMF recording")
 
-            sdr_params_reply = eval(stdout.decode().strip())
+            sdr_params_reply = _parse_probe_reply(stdout)
 
             if sdr_params_reply["success"] is False:
                 logger.error(sdr_params_reply)
