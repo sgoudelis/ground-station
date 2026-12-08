@@ -1,6 +1,9 @@
 """Observation-owned SatDump products, worker lifecycle, and archive coverage."""
 
 import json
+import os
+import tempfile
+import threading
 import zipfile
 from queue import Empty
 from unittest.mock import AsyncMock, Mock
@@ -261,6 +264,76 @@ async def test_product_zip_keeps_complete_dataset_and_excludes_other_artifacts(
             }
     finally:
         await response.background()
+
+
+def _decoded_folder_download(tmp_path, monkeypatch):
+    folder = tmp_path / "decoded" / "capture.satdump_meteor_hrpt"
+    (folder / "nested").mkdir(parents=True)
+    (folder / "image.png").write_bytes(b"image")
+    (folder / "nested" / "product.cbor").write_bytes(b"product")
+    monkeypatch.setattr(startup, "decoded_dir", str(folder.parent))
+    return startup.download_decoded_folder(
+        folder.name, Request({"type": "http"}), BackgroundTasks()
+    )
+
+
+def _observation_bundle_download(tmp_path, monkeypatch):
+    bundle = create_observation_bundle("obs-1", {}, tmp_path)
+    (bundle / "recordings" / "capture.sigmf-data").write_bytes(b"iq")
+    monkeypatch.setattr(startup, "observations_dir", str(bundle.parent))
+    return startup.download_observation_bundle(
+        bundle.name, Request({"type": "http"}), BackgroundTasks()
+    )
+
+
+@pytest.mark.parametrize("download", [_decoded_folder_download, _observation_bundle_download])
+async def test_folder_zip_is_built_off_the_event_loop(tmp_path, monkeypatch, download):
+    builder_threads = []
+
+    class _RecordingZip(zipfile.ZipFile):
+        def write(self, *args, **kwargs):
+            builder_threads.append(threading.get_ident())
+            return super().write(*args, **kwargs)
+
+    monkeypatch.setattr(startup, "_require_request_auth", AsyncMock())
+    monkeypatch.setattr(startup.zipfile, "ZipFile", _RecordingZip)
+    response = await download(tmp_path, monkeypatch)
+    await response.background()
+
+    # Compression must not run on the thread that serves sockets and audio.
+    assert builder_threads
+    assert threading.get_ident() not in builder_threads
+
+
+async def test_decoded_folder_zip_keeps_nested_files(tmp_path, monkeypatch):
+    monkeypatch.setattr(startup, "_require_request_auth", AsyncMock())
+    response = await _decoded_folder_download(tmp_path, monkeypatch)
+    try:
+        with zipfile.ZipFile(response.path) as archive:
+            assert set(archive.namelist()) == {"image.png", "nested/product.cbor"}
+    finally:
+        await response.background()
+    assert not os.path.exists(response.path)
+
+
+async def test_failed_folder_zip_reports_error_and_removes_temp_file(tmp_path, monkeypatch):
+    temp_dir = tmp_path / "temp"
+    temp_dir.mkdir()
+
+    class _FailingZip(zipfile.ZipFile):
+        def write(self, *args, **kwargs):
+            raise OSError("disk full")
+
+    monkeypatch.setattr(startup, "_require_request_auth", AsyncMock())
+    monkeypatch.setattr(tempfile, "tempdir", str(temp_dir))
+    monkeypatch.setattr(startup.zipfile, "ZipFile", _FailingZip)
+    download = _decoded_folder_download(tmp_path, monkeypatch)
+    with pytest.raises(HTTPException) as error:
+        await download
+
+    assert error.value.status_code == 500
+    assert "disk full" in error.value.detail
+    assert list(temp_dir.iterdir()) == []
 
 
 @pytest.mark.parametrize(
