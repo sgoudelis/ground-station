@@ -3,6 +3,8 @@ import threading
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+import numpy as np
+
 from hardware import uhdprobe
 from workers import uhdworker
 
@@ -180,3 +182,123 @@ def test_native_worker_applies_explicit_controls_and_publishes_actual_settings(m
     assert readbacks[-1]["antenna"] == "TX/RX"
     assert readbacks[-1]["clock_source"] == "external"
     assert readbacks[-1]["time_source"] == "internal"
+
+
+def _run_streaming_worker(monkeypatch, receive, stopped, queue_factory=queue.Queue):
+    """Run the worker against a minimal fake USRP; returns (fft queue, demod queue, messages)."""
+    receiver = SimpleNamespace(
+        get_pp_string=lambda: "B210",
+        get_rx_stream=lambda _args: SimpleNamespace(recv=receive, issue_stream_cmd=Mock()),
+        set_rx_antenna=Mock(),
+        set_rx_gain=Mock(),
+        set_rx_freq=Mock(),
+        set_rx_rate=Mock(),
+        set_rx_dc_offset=Mock(),
+        set_rx_bandwidth=Mock(),
+        get_rx_rate=lambda _channel: 15e3,
+        get_rx_freq=lambda _channel: 100e6,
+        get_rx_gain=lambda _channel: 10,
+        get_rx_antenna=lambda _channel: "RX2",
+        get_rx_bandwidth=lambda _channel: 56e6,
+        get_rx_bandwidth_range=lambda _channel: SimpleNamespace(
+            start=lambda: 200_000, stop=lambda: 56e6, step=lambda: 0
+        ),
+        get_clock_sources=lambda _board: ["internal"],
+        get_time_sources=lambda _board: ["internal"],
+        get_clock_source=lambda _board: "internal",
+        get_time_source=lambda _board: "internal",
+    )
+    fake_uhd = SimpleNamespace(
+        usrp=SimpleNamespace(
+            MultiUSRP=lambda _args: receiver, StreamArgs=lambda *_args: SimpleNamespace()
+        ),
+        types=SimpleNamespace(
+            TuneRequest=lambda value: value,
+            DeviceAddr=lambda value: value,
+            StreamCMD=lambda mode: SimpleNamespace(mode=mode),
+            StreamMode=SimpleNamespace(start_cont="start", stop_cont="stop"),
+            RXMetadata=lambda: SimpleNamespace(error_code=0),
+            RXMetadataErrorCode=SimpleNamespace(none=0, overflow=1),
+        ),
+    )
+    monkeypatch.setattr(uhdworker, "uhd", fake_uhd)
+    monkeypatch.setattr(uhdworker.time, "sleep", lambda _seconds: None)
+    configs, messages = queue.Queue(), queue.Queue()
+    fft_queue, demod_queue = queue_factory(), queue_factory()
+    # 15 kS/s with a 1024-point FFT gives 1024-sample chunks.
+    configs.put({"sdr_id": "radio", "sample_rate": 15e3, "center_freq": 100e6, "fft_size": 1024})
+    uhdworker.uhd_worker_process(configs, messages, stopped, fft_queue, demod_queue)
+    assert not [item for item in messages.queue if item["type"] == "error"]
+    return fft_queue, demod_queue, messages
+
+
+def test_worker_keeps_every_sample_across_short_reads(monkeypatch):
+    stopped = threading.Event()
+    produced = 0
+    # Short reads, including ones far below a packet, must all be kept in order.
+    read_sizes = iter([700, 100, 1, 223, 1024, 5, 1019, 4096])
+
+    def receive(buffer, _metadata, _timeout):
+        nonlocal produced
+        count = min(next(read_sizes, 4096), buffer.shape[-1])
+        buffer[0, :count] = np.arange(produced, produced + count)
+        produced += count
+        if produced >= 3 * 1024:
+            stopped.set()
+        return count
+
+    fft_queue, demod_queue, _messages = _run_streaming_worker(monkeypatch, receive, stopped)
+
+    chunks = [item["samples"] for item in demod_queue.queue]
+    assert [len(chunk) for chunk in chunks] == [1024, 1024, 1024]
+    assert np.array_equal(np.concatenate(chunks).real, np.arange(3 * 1024))
+    assert [item["stream_start_sample"] for item in demod_queue.queue] == [0, 1024, 2048]
+    # Both consumers get the same array; nothing is copied per queue.
+    for fft_item, demod_item in zip(fft_queue.queue, demod_queue.queue):
+        assert fft_item["samples"] is demod_item["samples"]
+        assert fft_item["samples"].flags.c_contiguous
+        assert fft_item["config"]["fft_size"] == 1024
+
+
+def test_worker_queues_a_chunk_as_the_last_step_before_the_next_read(monkeypatch):
+    stopped = threading.Event()
+    events = []
+
+    class RecordingQueue(queue.Queue):
+        def put_nowait(self, item):
+            events.append("queue")
+            super().put_nowait(item)
+
+    def receive(buffer, _metadata, _timeout):
+        events.append("read")
+        if events.count("read") == 3:
+            stopped.set()
+        return buffer.shape[-1]
+
+    real_zeros = np.zeros
+
+    def recording_zeros(*args, **kwargs):
+        events.append("allocate")
+        return real_zeros(*args, **kwargs)
+
+    monkeypatch.setattr(uhdworker.np, "zeros", recording_zeros)
+
+    _run_streaming_worker(monkeypatch, receive, stopped, RecordingQueue)
+
+    # Allocation releases the GIL, so a chunk queued before it would let the
+    # queue feeder threads stall the start of the next read.
+    assert events == [
+        "allocate",
+        "read",
+        "allocate",
+        "queue",
+        "queue",
+        "read",
+        "allocate",
+        "queue",
+        "queue",
+        "read",
+        # The final chunk is flushed when the loop ends.
+        "queue",
+        "queue",
+    ]
