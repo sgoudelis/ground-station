@@ -1538,6 +1538,28 @@ def _api_artifact_links(item: Dict[str, Any]) -> Dict[str, Any]:
     return linked
 
 
+def _discard_archive(build: "asyncio.Future[str]") -> None:
+    """Delete the archive of a finished build that no response will ever serve."""
+    if build.cancelled() or build.exception() is not None:
+        return  # A failed build already removed its own file.
+    archive_path = build.result()
+    if os.path.exists(archive_path):
+        os.remove(archive_path)
+
+
+async def _build_archive(builder, *args) -> str:
+    """Run a blocking ZIP builder in a worker thread and return the archive path."""
+    build = asyncio.ensure_future(asyncio.to_thread(builder, *args))
+    try:
+        # Shielded: cancelling the handler must not detach us from the build.
+        return await asyncio.shield(build)
+    except asyncio.CancelledError:
+        # The thread cannot be interrupted and still writes its file. Nothing
+        # will serve it now, so delete it as soon as the build finishes.
+        build.add_done_callback(_discard_archive)
+        raise
+
+
 def _zip_api_artifact(folder: Path) -> str:
     """Build a temporary archive from an inventory-approved folder."""
     temp_zip = tempfile.NamedTemporaryFile(prefix="gs-artifact-", suffix=".zip", delete=False)
@@ -1580,7 +1602,7 @@ async def api_artifact_download(
     if path is None:
         raise HTTPException(status_code=404, detail="Artifact file not found.")
     if path.is_dir():
-        archive_path = await asyncio.to_thread(_zip_api_artifact, path)
+        archive_path = await _build_archive(_zip_api_artifact, path)
         background_tasks.add_task(os.remove, archive_path)
         return FileResponse(
             archive_path,
@@ -1738,6 +1760,25 @@ def _resolve_observation_bundle(observations_root: Path, foldername: str) -> Pat
     return folder_path
 
 
+def _zip_download_folder(folder: Path, include_symlinks: bool) -> str:
+    """Build a temporary ZIP of a folder. Blocking: call it through _build_archive."""
+    temp_zip = tempfile.NamedTemporaryFile(delete=False, suffix=".zip")
+    temp_zip.close()
+    try:
+        with zipfile.ZipFile(temp_zip.name, "w", zipfile.ZIP_DEFLATED) as archive:
+            for file_path in folder.rglob("*"):
+                if not file_path.is_file():
+                    continue
+                if file_path.is_symlink() and not include_symlinks:
+                    continue
+                archive.write(file_path, file_path.relative_to(folder).as_posix())
+    except Exception:
+        if os.path.exists(temp_zip.name):
+            os.remove(temp_zip.name)
+        raise
+    return temp_zip.name
+
+
 @app.get(
     "/api/decoded/{foldername}/download",
     summary="Download decoded files as ZIP",
@@ -1750,22 +1791,16 @@ async def download_decoded_folder(
     await _require_request_auth(request, require_auth=True, require_admin=False)
     decoded_root = Path(decoded_dir).resolve()
     folder_path = _resolve_decoded_folder(decoded_root, foldername)
-    temp_zip = tempfile.NamedTemporaryFile(delete=False, suffix=".zip")
-    temp_zip.close()
 
     try:
-        with zipfile.ZipFile(temp_zip.name, "w", zipfile.ZIP_DEFLATED) as archive:
-            for file_path in folder_path.rglob("*"):
-                if file_path.is_file():
-                    archive.write(file_path, file_path.relative_to(folder_path).as_posix())
+        # Compressing a large folder takes seconds; keep it off the event loop.
+        archive_path = await _build_archive(_zip_download_folder, folder_path, True)
     except Exception as exc:
-        if os.path.exists(temp_zip.name):
-            os.remove(temp_zip.name)
         raise HTTPException(status_code=500, detail=f"Failed to create archive: {exc}")
 
-    background_tasks.add_task(os.remove, temp_zip.name)
+    background_tasks.add_task(os.remove, archive_path)
     return FileResponse(
-        temp_zip.name,
+        archive_path,
         media_type="application/zip",
         filename=f"{foldername}.zip",
         background=background_tasks,
@@ -1802,21 +1837,15 @@ async def download_observation_bundle(
         if not product_path.is_dir():
             raise HTTPException(status_code=404, detail="Observation product not found")
         bundle_path = product_path
-    temp_zip = tempfile.NamedTemporaryFile(delete=False, suffix=".zip")
-    temp_zip.close()
     try:
-        with zipfile.ZipFile(temp_zip.name, "w", zipfile.ZIP_DEFLATED) as archive:
-            for file_path in bundle_path.rglob("*"):
-                if file_path.is_file() and not file_path.is_symlink():
-                    archive.write(file_path, file_path.relative_to(bundle_path).as_posix())
+        # Compressing a large bundle takes seconds; keep it off the event loop.
+        archive_path = await _build_archive(_zip_download_folder, bundle_path, False)
     except Exception as exc:
-        if os.path.exists(temp_zip.name):
-            os.remove(temp_zip.name)
         raise HTTPException(status_code=500, detail=f"Failed to create archive: {exc}")
 
-    background_tasks.add_task(os.remove, temp_zip.name)
+    background_tasks.add_task(os.remove, archive_path)
     return FileResponse(
-        temp_zip.name,
+        archive_path,
         media_type="application/zip",
         filename=f"{bundle_path.name}.zip",
         background=background_tasks,
