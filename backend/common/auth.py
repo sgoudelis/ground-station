@@ -538,9 +538,20 @@ async def login(
                 # Check the password before anything is reported, and check one even when
                 # the user does not exist. Otherwise the reply, or how long it takes, tells
                 # an anonymous client which usernames are real.
-                password_matches = await _check_login_password_off_loop(
-                    password, user_row.password_hash if user_row is not None else None
-                )
+                checked_hash = user_row.password_hash if user_row is not None else None
+                password_matches = await _check_login_password_off_loop(password, checked_hash)
+
+                if user_row is not None:
+                    # The check ran off the event loop, so the account may have changed
+                    # while it ran. Decide on its current state: a password reset during
+                    # the check must not let the old password in.
+                    await session.rollback()  # end the read that returned the old row
+                    user_row = (
+                        await session.execute(stmt.execution_options(populate_existing=True))
+                    ).scalar_one_or_none()
+                    if user_row is not None and user_row.password_hash != checked_hash:
+                        password_matches = False
+                    now = _utcnow()
 
                 if user_row is None:
                     return {"success": False, "error": INVALID_LOGIN_MESSAGE}

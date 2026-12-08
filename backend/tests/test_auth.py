@@ -259,6 +259,67 @@ async def test_login_reports_a_disabled_account_only_with_the_right_password(pat
     assert right == {"success": False, "error": "User is disabled."}
 
 
+def _change_account_during_password_check(monkeypatch, change):
+    """Run `change` after the password was checked but before sign-in decides."""
+    real_check = auth._check_login_password_off_loop
+
+    async def check_then_change(password, password_hash):
+        matches = await real_check(password, password_hash)
+        await change()
+        return matches
+
+    monkeypatch.setattr(auth, "_check_login_password_off_loop", check_then_change)
+    return real_check
+
+
+@pytest.mark.asyncio
+async def test_password_reset_during_sign_in_invalidates_the_old_password(
+    patch_auth_session, monkeypatch
+):
+    await auth.bootstrap_admin("admin", "password123")
+    created = await auth.create_user("operator1", "password456", "operator")
+    user_id = created["data"]["id"]
+
+    async def reset():
+        reply = await auth.reset_user_password(user_id, "new-password789")
+        assert reply["success"] is True
+
+    real_check = _change_account_during_password_check(monkeypatch, reset)
+    in_progress = await auth.login("operator1", "password456")
+    monkeypatch.setattr(auth, "_check_login_password_off_loop", real_check)
+    old_password = await auth.login("operator1", "password456")
+    new_password = await auth.login("operator1", "new-password789")
+
+    # The old password matched the hash read before the reset; it must not sign in.
+    assert in_progress == {"success": False, "error": auth.INVALID_LOGIN_MESSAGE}
+    assert old_password == {"success": False, "error": auth.INVALID_LOGIN_MESSAGE}
+    assert new_password["success"] is True
+
+
+@pytest.mark.asyncio
+async def test_account_disabled_or_deleted_during_sign_in_is_refused(
+    patch_auth_session, monkeypatch
+):
+    await auth.bootstrap_admin("admin", "password123")
+    disabled = await auth.create_user("operator1", "password456", "operator")
+    deleted = await auth.create_user("operator2", "password456", "operator")
+
+    async def disable():
+        await auth.update_user(disabled["data"]["id"], is_active=False)
+
+    async def delete():
+        await auth.delete_user(deleted["data"]["id"])
+
+    real_check = _change_account_during_password_check(monkeypatch, disable)
+    disabled_reply = await auth.login("operator1", "password456")
+    monkeypatch.setattr(auth, "_check_login_password_off_loop", real_check)
+    _change_account_during_password_check(monkeypatch, delete)
+    deleted_reply = await auth.login("operator2", "password456")
+
+    assert disabled_reply == {"success": False, "error": "User is disabled."}
+    assert deleted_reply == {"success": False, "error": auth.INVALID_LOGIN_MESSAGE}
+
+
 @pytest.mark.asyncio
 async def test_last_admin_cannot_be_deactivated(patch_auth_session):
     first_admin = await auth.bootstrap_admin("admin", "password123")
