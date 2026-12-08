@@ -101,6 +101,12 @@ class _FakeDecoder:
     def is_alive(self):
         return self.alive
 
+    def stop(self):
+        pass  # Ignored: the decoder is stuck in a queue write.
+
+    def join(self, timeout=None):
+        pass
+
 
 def test_kill_is_retried_until_the_write_completes(monkeypatch):
     process_info = {}
@@ -194,3 +200,101 @@ def test_queue_stays_readable_when_a_kill_times_out_mid_write():
         if decoder.is_alive():
             decoder.kill()
         decoder.join(timeout=5)
+
+
+def _pending_restart(monkeypatch, kill):
+    """A manager whose decoder is blocked in a queue write, plus a restart running in a thread."""
+
+    class DemoDecoder(_FakeDecoder):
+        pass
+
+    write_lock = threading.Lock()
+    write_lock.acquire()  # The decoder is blocked in a queue write.
+    decoder = DemoDecoder(write_lock)
+    entry = {"instance": decoder, "decoder_type": "DemoDecoder", "config": object()}
+    process_info = {"data_queue": object(), "decoders": {"session": {1: entry}}}
+    manager = DecoderManager(processes={"sdr": process_info}, demodulator_manager=None)
+    manager.OUTPUT_QUEUE_LOCK_TIMEOUT_SECONDS = 0.02
+    started = []
+    deferred = threading.Event()
+
+    def deferred_kill(proc, name, **kwargs):
+        if not original_force_kill(proc, name, **kwargs):
+            deferred.set()
+            return False
+        return True
+
+    original_force_kill = manager._force_kill_process
+    monkeypatch.setattr(manager, "_force_kill_process", deferred_kill)
+    monkeypatch.setattr(manager, "_kill_process_tree", kill)
+    monkeypatch.setattr(manager, "start_decoder", lambda **kwargs: started.append(kwargs) or True)
+    monkeypatch.setattr(decoder_registry, "list_decoders", lambda: ["demo"])
+    monkeypatch.setattr(decoder_registry, "get_decoder_class", lambda _name: DemoDecoder)
+
+    result = []
+    restart = threading.Thread(
+        target=lambda: result.append(manager._restart_decoder("sdr", "session", 1, entry))
+    )
+    restart.start()
+    assert deferred.wait(timeout=5), "the kill was never deferred"
+    return manager, process_info, write_lock, restart, result, started
+
+
+def _exit_on_kill(proc, _name):
+    proc.alive = False
+
+
+def test_stop_while_the_kill_is_deferred_cancels_the_restart(monkeypatch):
+    manager, _info, write_lock, restart, result, started = _pending_restart(
+        monkeypatch, _exit_on_kill
+    )
+
+    # The user stops the decoder while the restart waits for the writer lock.
+    assert manager.stop_decoder("sdr", "session", 1) is True
+    write_lock.release()  # The reader drains the pipe; the pending kill goes through.
+    restart.join(timeout=5)
+
+    assert result == [False]
+    assert started == []
+
+
+def test_replacement_while_the_kill_is_deferred_cancels_the_restart(monkeypatch):
+    manager, process_info, write_lock, restart, result, started = _pending_restart(
+        monkeypatch, _exit_on_kill
+    )
+
+    # Another start took over the VFO while the restart was waiting.
+    newer_entry = {"instance": _FakeDecoder(threading.Lock())}
+    process_info["decoders"]["session"][1] = newer_entry
+    write_lock.release()
+    restart.join(timeout=5)
+
+    assert result == [False]
+    assert started == []
+    assert process_info["decoders"]["session"][1] is newer_entry
+
+
+def test_restart_does_not_start_a_replacement_while_the_original_is_alive(monkeypatch):
+    # The kill is attempted but the process survives it.
+    _manager, _info, write_lock, restart, result, started = _pending_restart(
+        monkeypatch, lambda _proc, _name: None
+    )
+
+    write_lock.release()
+    restart.join(timeout=5)
+
+    assert result == [False]
+    assert started == []
+
+
+def test_restart_starts_the_replacement_once_the_original_has_exited(monkeypatch):
+    _manager, process_info, write_lock, restart, result, started = _pending_restart(
+        monkeypatch, _exit_on_kill
+    )
+
+    write_lock.release()
+    restart.join(timeout=5)
+
+    assert result == [True]
+    assert len(started) == 1
+    assert process_info["decoders"] == {}

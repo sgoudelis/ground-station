@@ -933,6 +933,24 @@ class DecoderManager:
                     ):
                         # The SDR went away while the kill was pending.
                         return False
+                    current_entry = (
+                        process_info.get("decoders", {}).get(session_id, {}).get(vfo_number)
+                    )
+                    if current_entry is not live_entry:
+                        # Stopped or replaced while the kill was pending: whoever
+                        # changed the entry owns this VFO now, so the restart is void.
+                        self.logger.info(
+                            f"Restart of {session_id} VFO{vfo_number} cancelled: the decoder "
+                            "was stopped or replaced while its kill was pending"
+                        )
+                        return False
+                    if dec_instance.is_alive():
+                        # Never run two decoders for one VFO on the same queue.
+                        self.logger.error(
+                            f"Restart of {session_id} VFO{vfo_number} abandoned: {dec_name} "
+                            "is still running"
+                        )
+                        return False
 
                     # Perform resource cleanup similar to graceful stop to avoid stale subscriptions
                     try:
