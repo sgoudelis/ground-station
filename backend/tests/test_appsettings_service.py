@@ -246,3 +246,19 @@ def test_startup_discovery_options_are_removed(tmp_path, key):
     assert key not in payload["values"]
     assert key not in {field["key"] for field in payload["fields"]}
     assert service.update({key: True})["success"] is False
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "orbital_sync_satellite_metadata_urls",
+        "orbital_sync_transmitter_urls",
+        "tle_sync_satellite_metadata_urls",
+        "tle_sync_transmitter_urls",
+    ],
+)
+def test_default_sync_urls_use_https(key):
+    # Metadata fetched in clear text can be altered in transit.
+    for defaults in (appconfig.DEFAULT_APP_CONFIG, vars(arguments_module.arguments)):
+        assert defaults[key]
+        assert all(url.startswith("https://") for url in defaults[key])

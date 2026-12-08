@@ -72,8 +72,8 @@ from tlesync.utils import (
 )
 from tracker.runner import get_all_tracker_managers
 
-DEFAULT_SATELLITE_METADATA_URL = "http://db.satnogs.org/api/satellites/?format=json"
-DEFAULT_TRANSMITTER_METADATA_URL = "http://db.satnogs.org/api/transmitters/?format=json"
+DEFAULT_SATELLITE_METADATA_URL = "https://db.satnogs.org/api/satellites/?format=json"
+DEFAULT_TRANSMITTER_METADATA_URL = "https://db.satnogs.org/api/transmitters/?format=json"
 
 # Global state to track satellite synchronization progress
 sync_state = create_initial_sync_state()
