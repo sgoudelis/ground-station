@@ -148,6 +148,14 @@ export const useSocketEventHandlers = (socket, enabled = true) => {
 
     useEffect(() => {
         if (!socket || !enabled) return;
+        // Remember every listener registered here, so cleanup can remove exactly
+        // these. socket.off(event) without a handler would also remove the
+        // listeners other components hold for the same event.
+        const listeners = [];
+        const listen = (event, handler) => {
+            listeners.push([event, handler]);
+            socket.on(event, handler);
+        };
         let lastBootstrappedSocketId = null;
         // Tracker processes tick together, so per-tick telemetry arrives as a
         // burst of separate tasks. Coalesce them so the tracking page renders
@@ -260,13 +268,13 @@ export const useSocketEventHandlers = (socket, enabled = true) => {
         };
 
         // Connection event
-        socket.on('connect', handleConnect);
+        listen('connect', handleConnect);
         if (socket.connected) {
             void handleConnect();
         }
 
         // Reconnection attempt event
-        socket.on("reconnect_attempt", (attempt) => {
+        listen("reconnect_attempt", (attempt) => {
             dispatch(setReConnectAttempt(attempt));
             dispatch(setConnecting(true));
             dispatch(setDisconnected(false));
@@ -283,7 +291,7 @@ export const useSocketEventHandlers = (socket, enabled = true) => {
         });
 
         // Live system info stream
-        socket.on('system-info', (payload) => {
+        listen('system-info', (payload) => {
             try {
                 store.dispatch(setSystemInfo(payload));
             } catch (e) {
@@ -292,7 +300,7 @@ export const useSocketEventHandlers = (socket, enabled = true) => {
         });
 
         // Authenticated-only runtime snapshot stream.
-        socket.on('session-runtime-snapshot', (snapshot) => {
+        listen('session-runtime-snapshot', (snapshot) => {
             try {
                 store.dispatch(setRuntimeSnapshot(snapshot));
             } catch (e) {
@@ -301,7 +309,7 @@ export const useSocketEventHandlers = (socket, enabled = true) => {
         });
 
         // Error event
-        socket.on("error", (error) => {
+        listen("error", (error) => {
             dispatch(setConnectionError(typeof error === 'string' ? error : JSON.stringify(error)));
             toast.error(
                 <ToastMessage
@@ -315,7 +323,7 @@ export const useSocketEventHandlers = (socket, enabled = true) => {
         });
 
         // Disconnect event
-        socket.on('disconnect', () => {
+        listen('disconnect', () => {
             ++bootstrapGenerationRef.current;
             pendingSyncRef.current = null;
             cancelLibraryRefresh();
@@ -332,14 +340,14 @@ export const useSocketEventHandlers = (socket, enabled = true) => {
             dispatch(setJoinedSdrId(null));
         });
 
-        socket.on('connect_error', (error) => {
+        listen('connect_error', (error) => {
             dispatch(setConnecting(false));
             dispatch(setConnected(false));
             dispatch(setDisconnected(true));
             dispatch(setConnectionError(error?.message || t('notifications.connection.unable_to_connect_backend')));
         });
 
-        socket.on('reconnect_error', (error) => {
+        listen('reconnect_error', (error) => {
             dispatch(setConnecting(true));
             dispatch(setConnected(false));
             dispatch(setDisconnected(true));
@@ -347,7 +355,7 @@ export const useSocketEventHandlers = (socket, enabled = true) => {
         });
 
         // Satellite sync events
-        socket.on("sat-sync-events", (data) => {
+        listen("sat-sync-events", (data) => {
             store.dispatch(setSyncState(data));
 
             // Keep synchronizing flag aligned to backend status, including cancellation/error transitions.
@@ -365,11 +373,11 @@ export const useSocketEventHandlers = (socket, enabled = true) => {
         });
 
         // UI tracker state event
-        socket.on("ui-tracker-state", (data) => {
+        listen("ui-tracker-state", (data) => {
             trackerBatch.enqueue(() => store.dispatch(setUITrackerValues(data)));
         });
 
-        socket.on("tracker-command-status", (data) => {
+        listen("tracker-command-status", (data) => {
             if (data.tracker_id?.startsWith('manual:')) {
                 store.dispatch(receiveDeviceCommand(data));
                 return;
@@ -378,10 +386,10 @@ export const useSocketEventHandlers = (socket, enabled = true) => {
             if (data.snapshot) store.dispatch(setHardwareSnapshot(data.snapshot));
         });
 
-        socket.on('tracker-hardware-state', (data) => {
+        listen('tracker-hardware-state', (data) => {
             trackerBatch.enqueue(() => store.dispatch(setHardwareSnapshot(data)));
         });
-        socket.on('hardware-state', (data) => {
+        listen('hardware-state', (data) => {
             trackerBatch.enqueue(() => store.dispatch(receiveDeviceSnapshot(data)));
         });
         let reconcilingCommands = false;
@@ -396,7 +404,7 @@ export const useSocketEventHandlers = (socket, enabled = true) => {
             finally { reconcilingCommands = false; }
         }, 5000);
 
-        socket.on("tracker-instances", (data) => {
+        listen("tracker-instances", (data) => {
             store.dispatch(setTrackerInstances(data));
         });
 
@@ -485,7 +493,7 @@ export const useSocketEventHandlers = (socket, enabled = true) => {
                     console.warn('Unknown file browser action:', state.action);
             }
         };
-        socket.on("file_browser_state", handleFileBrowserState);
+        listen("file_browser_state", handleFileBrowserState);
 
         // A library mutation is compact and includes stable IDs; refetching
         // just the current server-side page also handles sort-position moves.
@@ -508,7 +516,7 @@ export const useSocketEventHandlers = (socket, enabled = true) => {
                 store.dispatch(libraryItemsChanged({items: changes.map((change) => change.item), revision: event.revision}));
             } else refreshLibraryPage();
         };
-        socket.on("library.changed", handleLibraryChanged);
+        listen("library.changed", handleLibraryChanged);
         // A lost acknowledgement must not hold the coalescer across reconnects.
         const cancelLibraryRefresh = () => {
             window.clearTimeout(libraryRefreshTimer);
@@ -521,17 +529,17 @@ export const useSocketEventHandlers = (socket, enabled = true) => {
         // terminal event; the purge dialog renders them from the store.
         const handlePurgeProgress = (data) => store.dispatch(purgeProgressUpdated(data));
         const handlePurgeDone = (data) => store.dispatch(purgeFinished(data));
-        socket.on("library_purge_progress", handlePurgeProgress);
-        socket.on("library_purge_done", handlePurgeDone);
+        listen("library_purge_progress", handlePurgeProgress);
+        listen("library_purge_done", handlePurgeDone);
 
         // File browser errors
-        socket.on("file_browser_error", (errorData) => {
+        listen("file_browser_error", (errorData) => {
             console.error('File browser error:', errorData);
             toast.error(errorData.error || t('notifications.file_browser.error', { defaultValue: 'File browser error' }));
         });
 
         // Recording state updates (pub/sub model)
-        socket.on("recording_state", (state) => {
+        listen("recording_state", (state) => {
             console.log('Recording state received:', state);
 
             switch (state.action) {
@@ -567,14 +575,14 @@ export const useSocketEventHandlers = (socket, enabled = true) => {
         // Backend no longer sends vfo-states or vfo-frequency-update events
 
         // SDR configuration error events
-        socket.on('sdr-config-error', (error) => {
+        listen('sdr-config-error', (error) => {
             store.dispatch(setErrorMessage(error.message));
             store.dispatch(setErrorDialogOpen(true));
             store.dispatch(setStartStreamingLoading(false));
         });
 
         // SDR error events
-        socket.on('sdr-error', (error) => {
+        listen('sdr-error', (error) => {
             store.dispatch(setErrorMessage(error.message));
             store.dispatch(setErrorDialogOpen(true));
             store.dispatch(setStartStreamingLoading(false));
@@ -586,14 +594,14 @@ export const useSocketEventHandlers = (socket, enabled = true) => {
         });
 
         // SDR configuration updates
-        socket.on('sdr-config', (data) => {
+        listen('sdr-config', (data) => {
             const currentSdrId = store.getState()?.waterfall?.selectedSDRId;
             if (data?.sdr_id && data.sdr_id !== currentSdrId) return;
             store.dispatch(updateSDRConfig({ ...data, sdr_id: data?.sdr_id || currentSdrId }));
         });
 
         // SDR streaming status
-        socket.on('sdr-status', (data) => {
+        listen('sdr-status', (data) => {
             const currentSdrId = store.getState()?.waterfall?.selectedSDRId;
             if (data?.sdr_id && data.sdr_id !== currentSdrId) return;
             if (Object.prototype.hasOwnProperty.call(data, 'bandwidth_status')
@@ -724,27 +732,27 @@ export const useSocketEventHandlers = (socket, enabled = true) => {
                 });
             }
         };
-        socket.on("satellite-tracking", (message) => {
+        listen("satellite-tracking", (message) => {
             trackerBatch.enqueue(() => handleSatelliteTracking(message));
         });
 
-        socket.on('satellite-tracking-context', (message) => {
+        listen('satellite-tracking-context', (message) => {
             trackerBatch.enqueue(() => store.dispatch(setSatelliteContext(message)));
         });
 
-        socket.on('observer-sky-update', (message) => {
+        listen('observer-sky-update', (message) => {
             if (Array.isArray(message?.observer_bodies) && message.observer_bodies.length > 0) {
                 store.dispatch(setObserverSkyBodies(message.observer_bodies));
             }
         });
 
         // Performance metrics events
-        socket.on('performance-metrics', (data) => {
+        listen('performance-metrics', (data) => {
             store.dispatch(updateMetrics(data));
         });
 
         // Transcription data from Google Gemini API
-        socket.on('transcription-data', (data) => {
+        listen('transcription-data', (data) => {
             // data = { text, session_id, vfo_number, language, is_final }
             console.log('[Transcription] Received:', data);
             store.dispatch(addTranscription({
@@ -758,7 +766,7 @@ export const useSocketEventHandlers = (socket, enabled = true) => {
         });
 
         // Transcription errors from Google Gemini API
-        socket.on('transcription-error', (data) => {
+        listen('transcription-error', (data) => {
             // data = { error_type, message, details, session_id }
             const errorIcon = data.error_type === 'quota_exceeded' ? '💰' :
                             data.error_type === 'invalid_api_key' ? '🔑' :
@@ -777,7 +785,7 @@ export const useSocketEventHandlers = (socket, enabled = true) => {
         });
 
         // Scheduler observation status updates
-        socket.on('observation-status-update', (data) => {
+        listen('observation-status-update', (data) => {
             store.dispatch(observationStatusUpdated(data));
 
             // Show toast notification for observation status changes
@@ -849,12 +857,12 @@ export const useSocketEventHandlers = (socket, enabled = true) => {
             }
         });
 
-        socket.on('continuous-observations-changed', () => {
+        listen('continuous-observations-changed', () => {
             store.dispatch(fetchContinuousObservations({ socket }));
         });
 
         // Scheduler observations changed (refetch all)
-        socket.on('scheduled-observations-changed', () => {
+        listen('scheduled-observations-changed', () => {
             store.dispatch(fetchScheduledObservations({ socket }));
         });
 
@@ -920,7 +928,7 @@ export const useSocketEventHandlers = (socket, enabled = true) => {
         checkObservationTiming();
 
         // Decoder data events (SSTV, APRS, Morse, GMSK, Transcription, etc.)
-        socket.on('decoder-data', (data) => {
+        listen('decoder-data', (data) => {
             // Some backends/bridges can emit an empty decoder payload transiently.
             // Guarding here avoids crashing the app shell on malformed events.
             if (!data || typeof data !== 'object' || typeof data.type !== 'string') {
@@ -1020,19 +1028,19 @@ export const useSocketEventHandlers = (socket, enabled = true) => {
         });
 
         // Background task event handlers
-        socket.on('background_task:started', (data) => {
+        listen('background_task:started', (data) => {
             dispatch(taskStarted(data));
         });
 
-        socket.on('background_task:progress', (data) => {
+        listen('background_task:progress', (data) => {
             dispatch(taskProgress(data));
         });
 
-        socket.on('background_task:completed', (data) => {
+        listen('background_task:completed', (data) => {
             dispatch(taskCompleted(data));
         });
 
-        socket.on('background_task:stopped', (data) => {
+        listen('background_task:stopped', (data) => {
             dispatch(taskStopped(data));
             toast.warning(
                 <ToastMessage
@@ -1046,7 +1054,7 @@ export const useSocketEventHandlers = (socket, enabled = true) => {
             );
         });
 
-        socket.on('background_task:error', (data) => {
+        listen('background_task:error', (data) => {
             dispatch(taskError(data));
             toast.error(
                 <ToastMessage
@@ -1060,7 +1068,7 @@ export const useSocketEventHandlers = (socket, enabled = true) => {
             );
         });
 
-        socket.on('background_task:list', (data) => {
+        listen('background_task:list', (data) => {
             dispatch(reconcileTaskSnapshot(data));
         });
 
@@ -1099,31 +1107,31 @@ export const useSocketEventHandlers = (socket, enabled = true) => {
             scheduleCelestialLiveUpdateFlush();
         };
 
-        socket.on('celestial-scene-update', (data) => {
+        listen('celestial-scene-update', (data) => {
             flushCelestialLiveUpdates();
             dispatch(setCelestialSceneLive(data));
         });
-        socket.on('solar-system-scene-update', (data) => {
+        listen('solar-system-scene-update', (data) => {
             flushCelestialLiveUpdates();
             dispatch(setSolarSceneLive(data));
         });
-        socket.on('celestial-tracks-update', (data) => {
+        listen('celestial-tracks-update', (data) => {
             flushCelestialLiveUpdates();
             dispatch(setCelestialTracksLive(data));
         });
-        socket.on('celestial-tracks-live-update', (data) => {
+        listen('celestial-tracks-live-update', (data) => {
             trackerBatch.enqueue(() => dispatch(applyCelestialTracksLiveDelta(data)));
         });
-        socket.on('celestial-track-row-update', handleCelestialTrackRowUpdate);
-        socket.on('solar-system-body-update', handleSolarSystemBodyUpdate);
-        socket.on('celestial-ephemeris-status-update', (response) => {
+        listen('celestial-track-row-update', handleCelestialTrackRowUpdate);
+        listen('solar-system-body-update', handleSolarSystemBodyUpdate);
+        listen('celestial-ephemeris-status-update', (response) => {
             if (response?.success && response.data) {
                 dispatch(setCelestialEphemerisStatus(response.data));
             }
         });
 
         // SoapySDR discovery events
-        socket.on('soapysdr:discovery_started', (data) => {
+        listen('soapysdr:discovery_started', (data) => {
             console.log('SoapySDR discovery started:', data);
             // Show notification that discovery is running
             toast.info(
@@ -1138,7 +1146,7 @@ export const useSocketEventHandlers = (socket, enabled = true) => {
             );
         });
 
-        socket.on('soapysdr:discovery_complete', (data) => {
+        listen('soapysdr:discovery_complete', (data) => {
             console.log('SoapySDR discovery completed:', data);
             // Refresh the server list in Redux store
             dispatch(fetchSoapySDRServers({ socket }));
@@ -1162,14 +1170,14 @@ export const useSocketEventHandlers = (socket, enabled = true) => {
             );
         });
 
-        socket.on('soapysdr:refresh_complete', (data) => {
+        listen('soapysdr:refresh_complete', (data) => {
             console.log('SoapySDR refresh completed:', data);
             // Refresh the server list in Redux store
             dispatch(fetchSoapySDRServers({ socket }));
             void syncBackgroundTaskSnapshot();
         });
 
-        socket.on('soapysdr:discovery_error', (data) => {
+        listen('soapysdr:discovery_error', (data) => {
             console.error('SoapySDR discovery error:', data);
             void syncBackgroundTaskSnapshot();
             toast.error(
@@ -1192,63 +1200,11 @@ export const useSocketEventHandlers = (socket, enabled = true) => {
                 window.clearTimeout(celestialLiveUpdateTimer);
             }
             clearInterval(timingInterval);
-            socket.off('connect', handleConnect);
-            socket.off('reconnect_attempt');
-            socket.off('connect_error');
-            socket.off('reconnect_error');
-            socket.off('error');
-            socket.off('disconnect');
-            socket.off('system-info');
-            socket.off('session-runtime-snapshot');
-            socket.off("sat-sync-events");
+            listeners.forEach(([event, handler]) => socket.off(event, handler));
             trackerBatch.dispose();
-            socket.off("satellite-tracking");
-            socket.off("satellite-tracking-context");
-            socket.off("observer-sky-update");
-            socket.off("ui-tracker-state");
-            socket.off("tracker-command-status");
-            socket.off('tracker-hardware-state');
-            socket.off('hardware-state');
             window.clearInterval(commandTimer);
-            socket.off("tracker-instances");
-            socket.off("file_browser_state", handleFileBrowserState);
-            socket.off("library.changed", handleLibraryChanged);
             libraryRefreshDisposed = true;
             cancelLibraryRefresh();
-            socket.off("library_purge_progress", handlePurgeProgress);
-            socket.off("library_purge_done", handlePurgeDone);
-            socket.off("file_browser_error");
-            socket.off("recording_state");
-            socket.off("vfo-states");
-            socket.off("vfo-frequency-update");
-            socket.off("sdr-config-error");
-            socket.off("sdr-error");
-            socket.off("sdr-config");
-            socket.off("sdr-status");
-            socket.off("performance-metrics");
-            socket.off("transcription-data");
-            socket.off("transcription-error");
-            socket.off("decoder-data");
-            socket.off("background_task:started");
-            socket.off("background_task:progress");
-            socket.off("background_task:completed");
-            socket.off("background_task:stopped");
-            socket.off("background_task:error");
-            socket.off("background_task:list");
-            socket.off("celestial-scene-update");
-            socket.off("solar-system-scene-update");
-            socket.off("celestial-tracks-update");
-            socket.off("celestial-tracks-live-update");
-            socket.off("celestial-track-row-update");
-            socket.off("solar-system-body-update");
-            socket.off("celestial-ephemeris-status-update");
-            socket.off("observation-status-update");
-            socket.off("scheduled-observations-changed");
-            socket.off("continuous-observations-changed");
-            socket.off("soapysdr:discovery_started");
-            socket.off("soapysdr:discovery_complete");
-            socket.off("soapysdr:refresh_complete");
-            socket.off("soapysdr:discovery_error");
         };
     }, [socket, enabled, dispatch, t]);
 };
