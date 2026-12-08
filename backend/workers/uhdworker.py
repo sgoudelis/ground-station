@@ -5,6 +5,7 @@
 
 import logging
 import time
+from contextlib import contextmanager
 from typing import Any, Dict
 
 import numpy as np
@@ -254,10 +255,25 @@ def uhd_worker_process(
         # Calculate the number of samples based on sample rate
         num_samples = calculate_samples_per_scan(actual_rate, fft_size)
 
-        # Start streaming
-        stream_cmd = uhd.types.StreamCMD(uhd.types.StreamMode.start_cont)
-        stream_cmd.stream_now = True
-        streamer.issue_stream_cmd(stream_cmd)
+        def start_stream():
+            command = uhd.types.StreamCMD(uhd.types.StreamMode.start_cont)
+            command.stream_now = True
+            streamer.issue_stream_cmd(command)
+
+        @contextmanager
+        def paused_stream():
+            """Stop RX around a device change, to flush buffers, and always resume it.
+
+            The restart must not depend on the change succeeding: a setter that
+            raised used to leave the stream stopped, and every read timed out.
+            """
+            streamer.issue_stream_cmd(uhd.types.StreamCMD(uhd.types.StreamMode.stop_cont))
+            try:
+                yield
+            finally:
+                start_stream()
+
+        start_stream()
 
         # if we reached here, we can set the UI to streaming
         data_queue.put(
@@ -366,53 +382,34 @@ def uhd_worker_process(
                     if sources_changed:
                         # Reference changes can reset the clock/rate. Pause RX,
                         # restore the requested tuning, then resume the stream.
-                        command = uhd.types.StreamCMD(uhd.types.StreamMode.stop_cont)
-                        streamer.issue_stream_cmd(command)
-                        source_errors = apply_uhd_sources(UHD, next_settings, sdr_settings)
-                        UHD.set_rx_rate(new_config["sample_rate"], channel)
-                        actual_rate = UHD.get_rx_rate(channel)
-                        num_samples = calculate_samples_per_scan(actual_rate, fft_size)
-                        actual_freq = _set_uhd_rx_freq(corrected_center_freq, offset_freq)
-                        command = uhd.types.StreamCMD(uhd.types.StreamMode.start_cont)
-                        command.stream_now = True
-                        streamer.issue_stream_cmd(command)
+                        with paused_stream():
+                            source_errors = apply_uhd_sources(UHD, next_settings, sdr_settings)
+                            UHD.set_rx_rate(new_config["sample_rate"], channel)
+                            actual_rate = UHD.get_rx_rate(channel)
+                            num_samples = calculate_samples_per_scan(actual_rate, fft_size)
+                            actual_freq = _set_uhd_rx_freq(corrected_center_freq, offset_freq)
 
                     if "sample_rate" in new_config:
                         if actual_rate != new_config["sample_rate"]:
-                            # Stop streaming before changing sample rate - fix stream mode
-                            stream_cmd = uhd.types.StreamCMD(uhd.types.StreamMode.stop_cont)
-                            streamer.issue_stream_cmd(stream_cmd)
-
-                            UHD.set_rx_rate(new_config["sample_rate"], channel)
-                            actual_rate = UHD.get_rx_rate(channel)
-
-                            # Calculate a new number of samples
-                            num_samples = calculate_samples_per_scan(actual_rate, fft_size)
-
-                            # Restart streaming
-                            stream_cmd = uhd.types.StreamCMD(uhd.types.StreamMode.start_cont)
-                            stream_cmd.stream_now = True
-                            streamer.issue_stream_cmd(stream_cmd)
+                            # The stream is stopped while the sample rate changes.
+                            with paused_stream():
+                                UHD.set_rx_rate(new_config["sample_rate"], channel)
+                                actual_rate = UHD.get_rx_rate(channel)
+                                num_samples = calculate_samples_per_scan(actual_rate, fft_size)
 
                             logger.info(f"Updated sample rate: {actual_rate}")
 
                     if "center_freq" in new_config:
                         if center_freq != new_config["center_freq"]:
-                            # Stop streaming to flush buffers
-                            stream_cmd = uhd.types.StreamCMD(uhd.types.StreamMode.stop_cont)
-                            streamer.issue_stream_cmd(stream_cmd)
-
-                            # Update center frequency
-                            center_freq = new_config["center_freq"]
-                            corrected_center_freq = center_freq * (1 + ppm_error * 1e-6)
+                            # The tracked values change only once the device accepted
+                            # the tune, so a failed request is retried when sent again.
+                            requested_center = new_config["center_freq"]
+                            requested_corrected = requested_center * (1 + ppm_error * 1e-6)
+                            with paused_stream():
+                                actual_freq = _set_uhd_rx_freq(requested_corrected, offset_freq)
+                            center_freq = requested_center
+                            corrected_center_freq = requested_corrected
                             logical_center_freq = corrected_center_freq
-
-                            actual_freq = _set_uhd_rx_freq(corrected_center_freq, offset_freq)
-
-                            # Restart streaming
-                            stream_cmd = uhd.types.StreamCMD(uhd.types.StreamMode.start_cont)
-                            stream_cmd.stream_now = True
-                            streamer.issue_stream_cmd(stream_cmd)
 
                             logger.info(
                                 f"Updated center frequency: logical={logical_center_freq}, rf={actual_freq}"
@@ -420,41 +417,26 @@ def uhd_worker_process(
 
                     if "offset_freq" in new_config:
                         if offset_freq != new_config["offset_freq"]:
-                            # Stop streaming to flush buffers
-                            stream_cmd = uhd.types.StreamCMD(uhd.types.StreamMode.stop_cont)
-                            streamer.issue_stream_cmd(stream_cmd)
-
-                            # Update offset frequency
-                            offset_freq = new_config["offset_freq"]
-
-                            actual_freq = _set_uhd_rx_freq(corrected_center_freq, offset_freq)
+                            requested_offset = new_config["offset_freq"]
+                            with paused_stream():
+                                actual_freq = _set_uhd_rx_freq(
+                                    corrected_center_freq, requested_offset
+                                )
+                            offset_freq = requested_offset
                             if offset_freq != 0.0:
                                 logger.info(f"Updated offset frequency: {offset_freq}")
                             else:
                                 logger.info("Disabled offset frequency")
 
-                            # Restart streaming
-                            stream_cmd = uhd.types.StreamCMD(uhd.types.StreamMode.start_cont)
-                            stream_cmd.stream_now = True
-                            streamer.issue_stream_cmd(stream_cmd)
-
                     if "ppm_error" in new_config:
                         new_ppm_error = float(new_config["ppm_error"] or 0)
                         if ppm_error != new_ppm_error:
-                            # Stop streaming to flush buffers
-                            stream_cmd = uhd.types.StreamCMD(uhd.types.StreamMode.stop_cont)
-                            streamer.issue_stream_cmd(stream_cmd)
-
+                            requested_corrected = center_freq * (1 + new_ppm_error * 1e-6)
+                            with paused_stream():
+                                actual_freq = _set_uhd_rx_freq(requested_corrected, offset_freq)
                             ppm_error = new_ppm_error
-                            corrected_center_freq = center_freq * (1 + ppm_error * 1e-6)
+                            corrected_center_freq = requested_corrected
                             logical_center_freq = corrected_center_freq
-
-                            actual_freq = _set_uhd_rx_freq(corrected_center_freq, offset_freq)
-
-                            # Restart streaming
-                            stream_cmd = uhd.types.StreamCMD(uhd.types.StreamMode.start_cont)
-                            stream_cmd.stream_now = True
-                            streamer.issue_stream_cmd(stream_cmd)
 
                             logger.info(f"Updated frequency correction: {ppm_error} ppm")
 
@@ -552,7 +534,8 @@ def uhd_worker_process(
                     offset=offset_freq,
                     correction=1 + ppm_error * 1e-6,
                 )
-                center_freq = old_config.get("center_freq", center_freq)
+                # Nothing to roll back: center, offset and correction are only
+                # updated after the device accepted them.
 
             try:
                 # Receive straight into this chunk's own array. recv() releases the
@@ -707,19 +690,19 @@ def uhd_worker_process(
         )
 
     finally:
-        # Sleep for 1 second to allow the main process to read the data queue messages
-        time.sleep(1)
-
-        # Clean up resources
+        # Stop the stream first: nothing reads it any more, and a device left
+        # streaming through the pause below only overflows.
         logger.info(f"Cleaning up resources for SDR {sdr_id}...")
         if streamer:
             try:
-                # Stop streaming - fix stream mode consistency
                 stream_cmd = uhd.types.StreamCMD(uhd.types.StreamMode.stop_cont)
                 streamer.issue_stream_cmd(stream_cmd)
                 logger.info("UHD streaming stopped")
             except Exception as e:
                 logger.error(f"Error stopping UHD streaming: {str(e)}")
+
+        # Sleep for 1 second to allow the main process to read the data queue messages
+        time.sleep(1)
 
         # Send termination signal
         data_queue.put(
