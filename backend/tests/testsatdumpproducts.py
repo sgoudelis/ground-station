@@ -1,5 +1,6 @@
 """Observation-owned SatDump products, worker lifecycle, and archive coverage."""
 
+import asyncio
 import json
 import os
 import tempfile
@@ -303,6 +304,39 @@ async def test_folder_zip_is_built_off_the_event_loop(tmp_path, monkeypatch, dow
     # Compression must not run on the thread that serves sockets and audio.
     assert builder_threads
     assert threading.get_ident() not in builder_threads
+
+
+@pytest.mark.parametrize("download", [_decoded_folder_download, _observation_bundle_download])
+async def test_cancelled_folder_zip_leaves_no_archive(tmp_path, monkeypatch, download):
+    temp_dir = tmp_path / "temp"
+    temp_dir.mkdir()
+    build_started = threading.Event()
+    release_build = threading.Event()
+
+    class _BlockingZip(zipfile.ZipFile):
+        def write(self, *args, **kwargs):
+            build_started.set()
+            release_build.wait(timeout=10)
+            return super().write(*args, **kwargs)
+
+    monkeypatch.setattr(startup, "_require_request_auth", AsyncMock())
+    monkeypatch.setattr(tempfile, "tempdir", str(temp_dir))
+    monkeypatch.setattr(startup.zipfile, "ZipFile", _BlockingZip)
+    handler = asyncio.ensure_future(download(tmp_path, monkeypatch))
+    assert await asyncio.to_thread(build_started.wait, 10)
+    assert len(list(temp_dir.glob("*.zip"))) == 1
+
+    # Cancel while the worker thread is still writing, then let it finish.
+    handler.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await handler
+    release_build.set()
+    for _ in range(250):
+        if not list(temp_dir.iterdir()):
+            break
+        await asyncio.sleep(0.02)
+
+    assert list(temp_dir.iterdir()) == []
 
 
 async def test_decoded_folder_zip_keeps_nested_files(tmp_path, monkeypatch):
