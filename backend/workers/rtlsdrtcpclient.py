@@ -56,6 +56,8 @@ class RtlSdrTcpClient:
         self._tuner_type_id: Optional[int] = None
         self._tuner_type_name: Optional[str] = None
         self._tuner_gain_count: Optional[int] = None  # Info from server
+        # Bytes of the stream already taken from the socket but not yet returned.
+        self._unread = bytearray()
         self._logger = logging.getLogger("rtlsdr-tcp-client")
         if verbose:
             self._logger.setLevel(logging.DEBUG)
@@ -120,6 +122,8 @@ class RtlSdrTcpClient:
                 f"Connected successfully. Tuner: {self._tuner_type_name}, Gain Count: {self._tuner_gain_count}"
             )
             self._connected = True
+            # A new connection is a new stream; leftovers belong to the old one.
+            self._unread = bytearray()
 
             # Disable the timeout for normal operation
             self._sock.settimeout(None)
@@ -447,7 +451,9 @@ class RtlSdrTcpClient:
             raise ConnectionError("Socket is unexpectedly None after connection check.")
 
         bytes_to_read = num_samples * 2  # 2 bytes (I and Q) per complex sample
-        buffer = bytearray()
+        # Start with what an earlier read took from the socket and could not return.
+        buffer = self._unread
+        self._unread = bytearray()
         start_time = time.monotonic()
         original_timeout = self._sock.gettimeout()
 
@@ -461,6 +467,9 @@ class RtlSdrTcpClient:
                 # Check overall timeout
                 elapsed_time = time.monotonic() - start_time
                 if elapsed_time > self.READ_TIMEOUT:
+                    # Keep the partial read. Dropping an odd number of bytes would
+                    # swap I and Q in everything read afterwards.
+                    self._unread = buffer
                     raise TimeoutError(
                         f"Read timed out after {elapsed_time:.2f}s waiting for samples ({len(buffer)}/{bytes_to_read} bytes received)."
                     )
@@ -497,6 +506,11 @@ class RtlSdrTcpClient:
                 raise IOError(
                     f"Insufficient data received: got {len(buffer)}, expected {bytes_to_read}."
                 )
+
+            # A kept partial read can be longer than a smaller request that follows it.
+            if len(buffer) > bytes_to_read:
+                self._unread = buffer[bytes_to_read:]
+                del buffer[bytes_to_read:]
 
             self._logger.debug(f"Successfully read {len(buffer)} bytes.")
 
