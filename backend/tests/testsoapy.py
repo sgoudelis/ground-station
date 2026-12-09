@@ -293,6 +293,54 @@ def test_local_worker_keeps_an_accepted_tune_when_reopening_the_stream_fails(mon
     assert [chunk["rf_center_freq_hz"] for chunk in chunks] == [100e6, 200e6, 200e6, 200e6]
 
 
+def test_local_worker_keeps_an_accepted_rate_when_reopening_the_stream_fails(monkeypatch):
+    pytest.importorskip("SoapySDR")
+
+    def on_read(count, configs, stopped):
+        # Change the rate during the first chunk, then send an unrelated change,
+        # which must not set the device back to the old rate.
+        if count == 1:
+            configs.put({"sample_rate": 30e3})
+        elif count == 2:
+            configs.put({"gain": 30})
+        elif count == 4:
+            stopped.set()
+
+    def refuse_second_setup(count):
+        # The reopen right after the accepted rate change fails; the next attempt works.
+        if count == 2:
+            raise RuntimeError("stream setup refused")
+
+    receiver, chunks, messages, _events = _run_local_worker(
+        monkeypatch, on_read, on_setup=refuse_second_setup
+    )
+
+    assert receiver.rate == 30e3
+    assert [item["type"] for item in messages].count("config-failed") == 1
+    assert not [item for item in messages if item["type"] == "error"]
+    assert [chunk["sample_rate"] for chunk in chunks] == [15e3, 30e3, 30e3, 30e3]
+
+
+@pytest.mark.parametrize(
+    "update", [{"center_freq": 200e6}, {"offset_freq": 5000}], ids=["center", "offset"]
+)
+def test_local_worker_publishes_the_receiver_status_after_a_successful_retune(monkeypatch, update):
+    pytest.importorskip("SoapySDR")
+
+    def on_read(count, configs, stopped):
+        if count == 1:
+            configs.put(dict(update))
+        elif count == 3:
+            stopped.set()
+
+    _receiver, _chunks, messages, _events = _run_local_worker(monkeypatch, on_read)
+
+    types = [item["type"] for item in messages]
+    assert "config-failed" not in types
+    # One status at startup and one for the retune.
+    assert types.count("receiver") == 2
+
+
 def _return_error_code(count):
     return -1 if count == 2 else 0
 
