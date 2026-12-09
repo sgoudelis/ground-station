@@ -295,6 +295,10 @@ def soapysdr_local_worker_process(
         # Set sample rate
         sdr.setSampleRate(SOAPY_SDR_RX, channel, sample_rate)
         actual_sample_rate = sdr.getSampleRate(SOAPY_SDR_RX, channel)
+        # Rate changes are detected against the requested rate: the rate a device
+        # reports can differ slightly from the request, which would make every
+        # configuration update look like a rate change.
+        requested_sample_rate = sample_rate
         logger.info(f"Sample rate set to {actual_sample_rate / 1e6} MHz")
 
         # Set center frequency
@@ -596,6 +600,7 @@ def soapysdr_local_worker_process(
                             # retain the new state even if stream setup itself fails.
                             channel = requested_channel
                             actual_sample_rate = measured_rate
+                            requested_sample_rate = next_rate
                             center_freq = logical_center_freq = next_center
                             offset_freq, actual_freq = next_offset, measured_freq
                             gain, antenna, ppm_error = next_gain, next_antenna, next_ppm
@@ -624,7 +629,7 @@ def soapysdr_local_worker_process(
                         bandwidth_changed = False
 
                     if not channel_changed and "sample_rate" in new_config:
-                        if actual_sample_rate != new_config["sample_rate"]:
+                        if requested_sample_rate != new_config["sample_rate"]:
                             # The stream is closed while the sample rate changes.
                             with reopened_stream():
                                 sdr.setSampleRate(SOAPY_SDR_RX, channel, new_config["sample_rate"])
@@ -634,6 +639,7 @@ def soapysdr_local_worker_process(
                                     **old_config,
                                     "sample_rate": new_config["sample_rate"],
                                 }
+                                requested_sample_rate = new_config["sample_rate"]
                                 actual_sample_rate = sdr.getSampleRate(SOAPY_SDR_RX, channel)
                                 # Sized before the stream reopens: if that fails, the
                                 # chunks read after the recovery still use the new rate.

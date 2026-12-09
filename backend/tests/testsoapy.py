@@ -952,3 +952,78 @@ def test_local_worker_does_not_send_nonfinite_frequencies_to_the_device(monkeypa
     assert tune_requests == [100e6]
     assert {chunk["center_freq"] for chunk in chunks} == {100e6}
     assert [item["type"] for item in messages].count("config-failed") == 1
+
+
+def _inexact_rate(rates, refuse_first=None):
+    """Make the fake report a rate a fraction of a hertz below the one requested.
+
+    Every request is added to `rates`. The first request for `refuse_first` is refused.
+    """
+
+    def configure(receiver):
+        def set_rate(_direction, _channel, rate):
+            rates.append(rate)
+            if rate == refuse_first and rates.count(rate) == 1:
+                raise RuntimeError("rate refused")
+            receiver.rate = rate
+
+        receiver.setSampleRate = set_rate
+        receiver.getSampleRate = lambda *_args: receiver.rate - 0.0075
+
+    return configure
+
+
+@pytest.mark.parametrize(
+    "updates, rate_changes, streams_opened",
+    [
+        # Another setting changes and the rate is the one already requested.
+        ([{"gain": 30}], [], 1),
+        ([{"sample_rate": 15e3, "gain": 30}], [], 1),
+        # A real rate change is applied once, and the new rate is the one remembered.
+        ([{"sample_rate": 30e3}], [30e3], 2),
+        ([{"sample_rate": 30e3}, {"gain": 30}], [30e3], 2),
+        # A channel change sets the rate on the new channel and remembers it too.
+        ([{"channel": 1, "sample_rate": 30e3}, {"gain": 30}], [30e3], 2),
+    ],
+)
+def test_local_worker_restarts_the_stream_only_for_a_new_sample_rate(
+    monkeypatch, updates, rate_changes, streams_opened
+):
+    pytest.importorskip("SoapySDR")
+    rates = []
+
+    def on_read(count, configs, stopped):
+        if count == 1:
+            # Rate requests made while starting are not counted.
+            rates.clear()
+        if count <= len(updates):
+            configs.put(dict(updates[count - 1]))
+        elif count == len(updates) + 2:
+            stopped.set()
+
+    _receiver, _chunks, messages, events = _run_local_worker(
+        monkeypatch, on_read, configure_receiver=_inexact_rate(rates)
+    )
+
+    assert rates == rate_changes
+    assert len([event for event in events if event[0] == "open"]) == streams_opened
+    assert not [item for item in messages if item["type"] in ("error", "config-failed")]
+
+
+def test_local_worker_tries_a_refused_sample_rate_again_when_it_is_sent_again(monkeypatch):
+    pytest.importorskip("SoapySDR")
+    rates = []
+
+    def on_read(count, configs, stopped):
+        if count <= 2:
+            configs.put({"sample_rate": 30e3})
+        elif count == 4:
+            stopped.set()
+
+    _receiver, chunks, messages, _events = _run_local_worker(
+        monkeypatch, on_read, configure_receiver=_inexact_rate(rates, refuse_first=30e3)
+    )
+
+    assert rates[-2:] == [30e3, 30e3] and rates.count(30e3) == 2
+    assert [item["type"] for item in messages].count("config-failed") == 1
+    assert chunks[-1]["sample_rate"] == 30e3 - 0.0075

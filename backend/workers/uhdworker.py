@@ -191,6 +191,10 @@ def uhd_worker_process(
             UHD.set_rx_freq(uhd.types.TuneRequest(desired_center_hz + offset_hz), channel)
 
         UHD.set_rx_rate(sample_rate, channel)
+        # Rate changes are detected against the requested rate: the rate UHD reports
+        # can differ slightly from the request, which would make every configuration
+        # update look like a rate change.
+        requested_rate = sample_rate
 
         # Apply center/offset tuning
         _set_uhd_rx_freq(corrected_center_freq, offset_freq)
@@ -446,16 +450,18 @@ def uhd_worker_process(
                         with paused_stream():
                             source_errors = apply_uhd_sources(UHD, next_settings, sdr_settings)
                             UHD.set_rx_rate(new_config["sample_rate"], channel)
+                            requested_rate = new_config["sample_rate"]
                             actual_rate = UHD.get_rx_rate(channel)
                             num_samples = calculate_samples_per_scan(actual_rate, fft_size)
                             _set_uhd_rx_freq(corrected_center_freq, offset_freq)
                             actual_freq = UHD.get_rx_freq(channel)
 
                     if "sample_rate" in new_config:
-                        if actual_rate != new_config["sample_rate"]:
+                        if requested_rate != new_config["sample_rate"]:
                             # The stream is stopped while the sample rate changes.
                             with paused_stream():
                                 UHD.set_rx_rate(new_config["sample_rate"], channel)
+                                requested_rate = new_config["sample_rate"]
                                 actual_rate = UHD.get_rx_rate(channel)
                                 num_samples = calculate_samples_per_scan(actual_rate, fft_size)
 

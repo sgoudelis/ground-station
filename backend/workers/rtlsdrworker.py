@@ -349,7 +349,11 @@ def rtlsdr_worker_process(
         # Keep these distinct so offset changes do not redefine downstream frequency semantics.
         logical_center_freq = config.get("center_freq", 100e6)
         sdr.center_freq = logical_center_freq + offset_freq
-        sdr.sample_rate = config.get("sample_rate", 2.048e6)
+        # Rate changes are detected against the requested rate: the rate the dongle
+        # reports can differ slightly from the request, which would make every
+        # configuration update look like a rate change.
+        requested_rate = config.get("sample_rate", 2.048e6)
+        sdr.sample_rate = requested_rate
         sdr.gain = config.get("gain", 25.4)
 
         logger.info(
@@ -442,8 +446,9 @@ def rtlsdr_worker_process(
                     new_config = config_queue.get_nowait()
 
                     if "sample_rate" in new_config:
-                        if sdr.sample_rate != new_config["sample_rate"]:
+                        if requested_rate != new_config["sample_rate"]:
                             sdr.sample_rate = new_config["sample_rate"]
+                            requested_rate = new_config["sample_rate"]
 
                             # Calculate the number of samples based on sample rate
                             num_samples = calculate_samples_per_scan(sdr.sample_rate, fft_size)

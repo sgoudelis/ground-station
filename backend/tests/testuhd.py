@@ -220,6 +220,8 @@ def _run_streaming_worker(
     stream_command=None,
     allow_errors=False,
     messages=None,
+    set_rx_rate=None,
+    get_rx_rate=None,
 ):
     """Run the worker against a minimal fake USRP; returns (fft queue, demod queue, messages).
 
@@ -243,10 +245,10 @@ def _run_streaming_worker(
         set_rx_antenna=Mock(),
         set_rx_gain=Mock(),
         set_rx_freq=set_rx_freq or Mock(),
-        set_rx_rate=Mock(),
+        set_rx_rate=set_rx_rate or Mock(),
         set_rx_dc_offset=Mock(),
         set_rx_bandwidth=Mock(),
-        get_rx_rate=lambda _channel: 15e3,
+        get_rx_rate=get_rx_rate or (lambda _channel: 15e3),
         get_rx_freq=get_rx_freq or (lambda _channel: 100e6),
         get_rx_gain=lambda _channel: 10,
         get_rx_antenna=lambda _channel: "RX2",
@@ -811,3 +813,92 @@ def test_a_retune_pause_is_not_reported_as_a_loss(monkeypatch):
     chunks = list(demod_queue.queue)
     assert [item["stream_start_sample"] for item in chunks] == [0, 1024, 2048]
     assert not [item for item in chunks if item.get("stream_discontinuity")]
+
+
+def _inexact_rate(requests, refuse_first=None):
+    """A rate setter and readback that report a fraction of a hertz below the request.
+
+    Every request is added to `requests`. The first request for `refuse_first` is refused.
+    """
+    accepted = [15e3]
+
+    def set_rate(rate, _channel):
+        requests.append(rate)
+        if rate == refuse_first and requests.count(rate) == 1:
+            raise RuntimeError("rate refused")
+        accepted.append(rate)
+
+    return set_rate, lambda _channel: accepted[-1] - 0.0075
+
+
+def _run_with_updates(monkeypatch, updates, set_rate, get_rate, messages=None):
+    """Send one update before each of the first reads, then stop. Returns the stream commands."""
+    stopped = threading.Event()
+    configs, events = queue.Queue(), []
+    reads = 0
+
+    def receive(buffer, _metadata, _timeout):
+        nonlocal reads
+        reads += 1
+        if reads <= len(updates):
+            configs.put(dict(updates[reads - 1]))
+        elif reads == len(updates) + 2:
+            stopped.set()
+        buffer[:] = 0
+        return buffer.shape[-1]
+
+    _run_streaming_worker(
+        monkeypatch,
+        receive,
+        stopped,
+        configs=configs,
+        events=events,
+        messages=messages,
+        set_rx_rate=set_rate,
+        get_rx_rate=get_rate,
+    )
+    return [event for event in events if event in ("start", "stop")]
+
+
+@pytest.mark.parametrize(
+    "updates, expected_rates, expected_commands",
+    [
+        # Another setting changes and the rate is the one already requested.
+        ([{"gain": 30}], [15e3], ["start", "stop"]),
+        ([{"sample_rate": 15e3, "gain": 30}], [15e3], ["start", "stop"]),
+        # A real rate change is applied once, with the stream paused around it,
+        # and the new rate is the one remembered.
+        ([{"sample_rate": 30e3}], [15e3, 30e3], ["start", "stop", "start", "stop"]),
+        ([{"sample_rate": 30e3}, {"gain": 30}], [15e3, 30e3], ["start", "stop", "start", "stop"]),
+        # A reference change sets the rate itself, and it is not set a second time.
+        (
+            [{"sample_rate": 30e3, "sdr_settings": {"uhd": {"clockSource": "internal"}}}],
+            [15e3, 30e3],
+            ["start", "stop", "start", "stop"],
+        ),
+    ],
+)
+def test_stream_is_paused_only_for_a_new_sample_rate(
+    monkeypatch, updates, expected_rates, expected_commands
+):
+    rate_requests = []
+
+    commands = _run_with_updates(monkeypatch, updates, *_inexact_rate(rate_requests))
+
+    assert rate_requests == expected_rates
+    assert commands == expected_commands
+
+
+def test_a_refused_sample_rate_is_tried_again_when_it_is_sent_again(monkeypatch):
+    rate_requests = []
+    messages = queue.Queue()
+
+    _run_with_updates(
+        monkeypatch,
+        [{"sample_rate": 30e3}, {"sample_rate": 30e3}],
+        *_inexact_rate(rate_requests, refuse_first=30e3),
+        messages=messages,
+    )
+
+    assert rate_requests == [15e3, 30e3, 30e3]
+    assert [item["type"] for item in messages.queue].count("config-failed") == 1

@@ -22,6 +22,8 @@ def _run_remote_worker(
     on_activate=None,
     on_deactivate=None,
     on_close=None,
+    rate_error=0.0,
+    refuse_first_rate=None,
 ):
     """Run the remote worker against a fake device that streams a sample counter.
 
@@ -115,6 +117,8 @@ def _run_remote_worker(
 
     def set_rate(_direction, channel, rate):
         events.append(("rate", rate))
+        if rate == refuse_first_rate and events.count(("rate", rate)) == 1:
+            raise RuntimeError("rate refused")
         channel_state(channel)["sample_rate"] = rate
 
     def set_gain(_direction, channel, *args):
@@ -131,7 +135,10 @@ def _run_remote_worker(
         channel_state(channel)["ppm_error"] = value
 
     receiver.setSampleRate = set_rate
-    receiver.getSampleRate = lambda _direction, channel: channel_state(channel)["sample_rate"]
+    # `rate_error` models a device that reports a rate slightly off the request.
+    receiver.getSampleRate = (
+        lambda _direction, channel: channel_state(channel)["sample_rate"] - rate_error
+    )
     receiver.setFrequency = tune_device
     receiver.getFrequency = lambda _direction, channel: channel_state(channel)["frequency"]
     receiver.getDriverKey = lambda: "remote"
@@ -510,3 +517,60 @@ def test_failed_channel_tune_preserves_the_new_channels_measured_state(monkeypat
     assert last_capture["agc"] is False
     assert [item["type"] for item in messages].count("config-failed") == 1
     assert not [item for item in messages if item["type"] == "error"]
+
+
+def _rates_while_streaming(events):
+    """The rates requested after the stream first opened."""
+    first_open = next(index for index, event in enumerate(events) if event[0] == "open")
+    return [event[1] for event in events[first_open:] if event[0] == "rate"]
+
+
+@pytest.mark.parametrize(
+    "updates, rate_changes",
+    [
+        # Another setting changes and the rate is the one already requested.
+        ([{"gain": 30}], []),
+        ([{"sample_rate": 15e3, "gain": 30}], []),
+        # A real rate change is applied once, and the new rate is the one remembered.
+        ([{"sample_rate": 30e3}], [30e3]),
+        ([{"sample_rate": 30e3}, {"gain": 30}], [30e3]),
+    ],
+)
+def test_remote_worker_restarts_the_stream_only_for_a_new_sample_rate(
+    monkeypatch, updates, rate_changes
+):
+    pytest.importorskip("SoapySDR")
+
+    def on_read(count, configs, stopped):
+        # A chunk takes at least two reads. Updates sent on odd reads arrive one at a time.
+        if count % 2 == 1 and count // 2 < len(updates):
+            configs.put(dict(updates[count // 2]))
+        elif count == 2 * len(updates) + 4:
+            stopped.set()
+
+    # The fake reports a rate a fraction of a hertz below the one requested.
+    _chunks, messages, events = _run_remote_worker(monkeypatch, on_read, rate_error=0.0075)
+
+    assert _rates_while_streaming(events) == rate_changes
+    # The stream is opened, and the filter applied, when starting and once per rate change.
+    assert len([event for event in events if event[0] == "open"]) == 1 + len(rate_changes)
+    assert [item["type"] for item in messages].count("bandwidth") == 1 + len(rate_changes)
+    assert not [item for item in messages if item["type"] in ("error", "config-failed")]
+
+
+def test_remote_worker_tries_a_refused_sample_rate_again_when_it_is_sent_again(monkeypatch):
+    pytest.importorskip("SoapySDR")
+
+    def on_read(count, configs, stopped):
+        if count in (1, 3):
+            configs.put({"sample_rate": 30e3})
+        elif count == 8:
+            stopped.set()
+
+    chunks, messages, events = _run_remote_worker(
+        monkeypatch, on_read, rate_error=0.0075, refuse_first_rate=30e3
+    )
+
+    assert _rates_while_streaming(events) == [30e3, 30e3]
+    assert [item["type"] for item in messages].count("config-failed") == 1
+    assert chunks[-1]["sample_rate"] == 30e3 - 0.0075
