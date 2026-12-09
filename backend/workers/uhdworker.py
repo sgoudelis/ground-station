@@ -147,6 +147,7 @@ def uhd_worker_process(
 
         # Create UHD device
         stage = "opening device"
+        device_args = with_receive_buffer(device_args)
         UHD = uhd.usrp.MultiUSRP(device_args)
 
         # Get device info
@@ -732,6 +733,24 @@ def uhd_worker_process(
         )
 
         logger.info("UHD worker process terminated")
+
+
+# Receive buffer of the USB transport, in frames. The driver's default of 16
+# overflowed on a B210 at 10 MS/s; 128 did not.
+UHD_NUM_RECV_FRAMES = 128
+
+
+def with_receive_buffer(device_args):
+    """Add the receive buffer size to the arguments the device is opened with.
+
+    The B200 driver sizes its transport when the device is opened and reads
+    num_recv_frames from these arguments; as a stream argument it has no effect.
+    A value that is already present is kept.
+    """
+    parts = [part.strip() for part in (device_args or "").split(",") if part.strip()]
+    if any(part.split("=", 1)[0].strip() == "num_recv_frames" for part in parts):
+        return ",".join(parts)
+    return ",".join([*parts, f"num_recv_frames={UHD_NUM_RECV_FRAMES}"])
 
 
 # Target blocks per second for constant rate streaming
