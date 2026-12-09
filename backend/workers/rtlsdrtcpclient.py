@@ -3,7 +3,7 @@ import logging
 import socket
 import struct
 import time
-from typing import Optional
+from typing import Callable, Dict, Optional, Tuple
 
 import numpy as np
 
@@ -35,6 +35,21 @@ class RtlSdrTcpClient:
     # Tuner type mapping
     _TUNER_TYPES = {1: "E4000", 2: "FC0012", 3: "FC0013", 4: "FC2580", 5: "R820T", 6: "R828D"}
 
+    # Settings sent again after a reconnect, in this order: command code -> the
+    # attribute that mirrors it and how the sent value maps back to that attribute.
+    _RESTORED_SETTINGS: Dict[int, Tuple[str, Callable[[int], object]]] = {
+        _CMD_SET_SAMPLE_RATE: ("_sample_rate", float),
+        _CMD_SET_FREQ: ("_center_freq", float),
+        _CMD_SET_FREQ_CORRECTION: ("_freq_correction", int),
+        _CMD_SET_DIRECT_SAMPLING: ("_direct_sampling_mode", int),
+        _CMD_SET_OFFSET_TUNING: ("_offset_tuning_enabled", bool),
+        _CMD_SET_GAIN_MODE: ("_gain_mode_manual", bool),
+        _CMD_SET_AGC_MODE: ("_agc_mode_enabled", bool),
+        _CMD_SET_GAIN: ("_gain", lambda tenths: tenths / 10),
+        _CMD_SET_BIAS_TEE: ("_bias_tee_enabled", bool),
+        _CMD_SET_TUNER_AGC: ("_tuner_agc_enabled", bool),
+    }
+
     DEFAULT_PORT: int = 1234
     CONNECT_TIMEOUT: float = 5.0  # Seconds
     READ_TIMEOUT: float = 10.0  # Seconds for sample reads
@@ -61,6 +76,10 @@ class RtlSdrTcpClient:
             self._logger.setLevel(logging.DEBUG)
         else:
             self._logger.setLevel(logging.INFO)
+
+        # Last value sent for each command. It outlives the connection so the
+        # settings can be sent again after a reconnect.
+        self._sent_settings: Dict[int, int] = {}
 
         # Internal state for properties
         self._center_freq: Optional[float] = None
@@ -190,6 +209,21 @@ class RtlSdrTcpClient:
             self._logger.info("Not connected. Attempting to reconnect...")
             if not self.connect():
                 raise ConnectionError("Failed to establish connection with rtl_tcp server.")
+            self._restore_settings()
+
+    def _restore_settings(self) -> None:
+        """Send the remembered settings again after a reconnect.
+
+        A restarted server is back on its defaults, and nothing else would tell
+        it the frequency, sample rate or gain the caller had set.
+        """
+        for command, (attribute, to_state) in self._RESTORED_SETTINGS.items():
+            if command in self._sent_settings:
+                value = self._sent_settings[command]
+                self._send_command(command, value)
+                setattr(self, attribute, to_state(value))
+        if self._sent_settings:
+            self._logger.info("Restored %d settings after reconnecting", len(self._sent_settings))
 
     def _send_command(self, command: int, value: int) -> None:
         """
@@ -214,6 +248,7 @@ class RtlSdrTcpClient:
                 f"Sending command 0x{command:02X} with value {value} ({packed_cmd.hex()})"
             )
             self._sock.sendall(packed_cmd)
+            self._sent_settings[command] = value
 
         except (OSError, IOError) as e:
             self._logger.error(f"Failed to send command 0x{command:02X}: {e}")
