@@ -132,3 +132,147 @@ def test_local_worker_applies_configuration_while_every_read_fails(monkeypatch):
 
     applied = [item for item in messages.queue if item["type"] == "config-applied"]
     assert [item["config_revision"] for item in applied] == [1]
+
+
+def _run_local_worker(monkeypatch, on_read, initial=None, set_frequency=None):
+    """Run the local worker against a fake device that delivers full chunks.
+
+    `on_read(count, configs, stopped)` is called before each read. Returns the fake
+    device, the demodulator chunks, the worker's messages and the ordered event log.
+    """
+    worker = importlib.import_module("workers.soapysdrlocalworker")
+    stopped = threading.Event()
+    configs, messages, demod_queue = queue.Queue(), queue.Queue(), queue.Queue()
+    events, closed, reads = [], [], []
+
+    def setup_stream(_direction, _format, channels=(0,)):
+        stream = object()
+        events.append(("open", list(channels)))
+        return stream
+
+    def close_stream(stream):
+        closed.append(stream)
+        events.append(("close",))
+
+    def read(stream, buffers, count, **_kwargs):
+        reads.append(1)
+        on_read(len(reads), configs, stopped)
+        if len(reads) >= 50:
+            # Bound the test: a worker that keeps failing must fail, not hang.
+            stopped.set()
+        # Reading a closed stream is a use of a released native handle.
+        assert stream is not None and stream not in closed
+        buffers[0][:count] = 0
+        return SimpleNamespace(ret=count)
+
+    receiver = Mock()
+    receiver.rate = 15e3
+    receiver.frequency = 0.0
+    receiver.setSampleRate = lambda _direction, _channel, rate: setattr(receiver, "rate", rate)
+    receiver.getSampleRate = lambda *_args: receiver.rate
+    receiver.setFrequency = set_frequency or (
+        lambda _direction, _channel, value: setattr(receiver, "frequency", value)
+    )
+    receiver.getFrequency = lambda *_args: receiver.frequency
+    receiver.getDriverKey = lambda: "hackrf"
+    receiver.getHardwareKey = lambda: "HackRF One"
+    receiver.getSettingInfo = lambda: []
+    receiver.getGain = lambda *_args: 20
+    receiver.hasDCOffsetMode = lambda *_args: False
+    receiver.listBandwidths = lambda *_args: []
+    receiver.getBandwidth = lambda *_args: 0
+    receiver.setupStream = setup_stream
+    receiver.closeStream = close_stream
+    receiver.readStream = read
+    soapy = SimpleNamespace(Device=lambda _args: receiver, errToStr=lambda _code: "ERROR")
+    monkeypatch.setattr(worker, "SoapySDR", soapy)
+    monkeypatch.setattr(worker.time, "sleep", lambda seconds: events.append(("sleep", seconds)))
+    monkeypatch.setattr(worker, "get_supported_sample_rates", lambda *_args: [])
+    # 15 kS/s with a 1024-point FFT gives 1024-sample chunks.
+    configs.put(
+        {
+            "sdr_id": "radio",
+            "driver": "hackrf",
+            "sample_rate": 15e3,
+            "center_freq": 100e6,
+            "fft_size": 1024,
+            **(initial or {}),
+        }
+    )
+
+    worker.soapysdr_local_worker_process(configs, messages, stopped, None, demod_queue)
+
+    return receiver, list(demod_queue.queue), list(messages.queue), events
+
+
+@pytest.mark.parametrize(
+    "update, tuned_hz, chunk_field, chunk_value",
+    [
+        ({"center_freq": 200e6}, 200e6, "center_freq", 200e6),
+        ({"offset_freq": 5000}, 100e6 + 5000, "offset_freq_hz", 5000),
+    ],
+)
+def test_local_worker_reopens_the_stream_after_a_refused_retune_and_retries_it(
+    monkeypatch, update, tuned_hz, chunk_field, chunk_value
+):
+    pytest.importorskip("SoapySDR")
+    tune_requests = []
+
+    def tune(_direction, _channel, value):
+        tune_requests.append(value)
+        # The first retune is refused by the device; the startup tune and the retry work.
+        if len(tune_requests) == 2:
+            raise RuntimeError("tune refused")
+
+    def on_read(count, configs, stopped):
+        if count <= 2:
+            # The same request twice: refused before read 2, retried before read 3.
+            configs.put(dict(update))
+        elif count == 4:
+            stopped.set()
+
+    _receiver, chunks, messages, events = _run_local_worker(
+        monkeypatch, on_read, set_frequency=tune
+    )
+
+    assert tune_requests == [100e6, tuned_hz, tuned_hz]
+    # Each close is followed by an open, including the one around the refused tune;
+    # the final close is the shutdown. Reads of a closed stream fail in the fake.
+    stream_events = [event[0] for event in events if event[0] in ("open", "close")]
+    assert stream_events == ["open", "close", "open", "close", "open", "close"]
+    assert [item["type"] for item in messages].count("config-failed") == 1
+    assert not [item for item in messages if item["type"] == "error"]
+    # Chunks keep the old tuning after the refusal and carry the new one after the retry.
+    values = [chunk[chunk_field] for chunk in chunks]
+    assert len(values) == 4
+    assert values[1] != chunk_value
+    assert values[-1] == chunk_value
+
+
+def test_local_worker_streams_the_configured_channel(monkeypatch):
+    pytest.importorskip("SoapySDR")
+
+    def on_read(count, configs, stopped):
+        if count == 1:
+            configs.put({"channel": 0})
+        elif count == 3:
+            stopped.set()
+
+    _receiver, _chunks, messages, events = _run_local_worker(
+        monkeypatch, on_read, initial={"channel": 1}
+    )
+
+    # Opened on channel 1, then reopened on channel 0 when the channel changed.
+    assert [event for event in events if event[0] == "open"] == [("open", [1]), ("open", [0])]
+    assert not [item for item in messages if item["type"] in ("error", "config-failed")]
+
+
+def test_local_worker_closes_the_stream_before_the_shutdown_pause(monkeypatch):
+    pytest.importorskip("SoapySDR")
+
+    _receiver, _chunks, _messages, events = _run_local_worker(
+        monkeypatch, lambda _count, _configs, stopped: stopped.set()
+    )
+
+    # The device must not keep streaming, unread, through the pause.
+    assert events.index(("close",)) < events.index(("sleep", 0.5))
