@@ -267,6 +267,9 @@ def airspyhf_worker_process(
                     device.stop_rx()
                 if restart_stream:
                     device.set_samplerate(sample_rate)
+                    # Buffers captured at the old rate, queued or completed while the
+                    # stream stopped, must not go out labelled with the new rate.
+                    stats["dropped_samples"] += _discard_queued(sample_queue)
                     device.start_rx(callback_ref)
                     rx_started_at = time.time()
                     num_samples = calculate_samples_per_scan(sample_rate, fft_size)
@@ -474,6 +477,17 @@ def airspyhf_worker_process(
             }
         )
         logger.info("Native AirspyHF worker process terminated")
+
+
+def _discard_queued(sample_queue: queue.Queue) -> int:
+    """Empty the queue of device buffers and return the loss they reported."""
+    lost = 0
+    while True:
+        try:
+            _samples, dropped = sample_queue.get_nowait()
+        except queue.Empty:
+            return lost
+        lost += dropped
 
 
 def calculate_samples_per_scan(sample_rate, fft_size):

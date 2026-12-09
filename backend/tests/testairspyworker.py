@@ -45,9 +45,15 @@ class FakeDevice:
         self.delivered = 0
         self.closed = False
         self.burst = 1  # buffers handed over by the first deliver() call
+        self.rates = [RATE]
+        self.rate_changes = []  # (rate, buffers delivered before it was set)
+        self.in_flight_on_stop = False  # a transfer completes while the stream stops
 
     def get_samplerates(self):
-        return [RATE]
+        return self.rates
+
+    def set_samplerate(self, rate):
+        self.rate_changes.append((rate, self.delivered))
 
     def set_frequency(self, frequency_hz):
         # The real wrapper refuses what does not fit the library's 32-bit argument.
@@ -66,6 +72,8 @@ class FakeDevice:
         self.callback = callback
 
     def stop_rx(self):
+        if self.in_flight_on_stop and self.callback is not None:
+            self._deliver_one()
         self.callback = None
 
     def close(self):
@@ -124,11 +132,13 @@ class ChunkSink:
         self.on_chunk(len(self.chunks))
 
 
-def _run_worker(monkeypatch, hf, updates=None, dropped=None, chunks=4, burst=1):
+def _run_worker(monkeypatch, hf, updates=None, dropped=None, chunks=4, burst=1, setup=None):
     """Run a worker until `chunks` are out; `updates` maps a chunk count to a settings update."""
     module = airspyhfworker if hf else airspyworker
     device = FakeDevice(hf, dropped or {})
     device.burst = burst
+    if setup:
+        setup(device)
     device_class = "AirspyhfDevice" if hf else "AirspyDevice"
     monkeypatch.setattr(module, device_class, SimpleNamespace(open=lambda _serial: device))
     monkeypatch.setattr(module, "time", FakeClock())
@@ -179,6 +189,43 @@ def test_frequency_the_device_cannot_take_is_refused_and_streaming_continues(
     # Samples keep the frequency the device is really on until the next good retune.
     assert [chunk["center_freq"] for chunk in chunks] == [START_HZ, START_HZ, START_HZ, 145.8e6]
     assert [chunk["stream_start_sample"] for chunk in chunks] == [0, 1024, 2048, 3072]
+
+
+@pytest.mark.parametrize("hf", [False, True], ids=["airspy", "airspyhf"])
+def test_buffers_captured_at_the_old_rate_are_not_sent_with_the_new_one(monkeypatch, hf):
+    # Sample values are their index; keep them readable through the Airspy DC removal.
+    monkeypatch.setattr(airspyworker, "_remove_dc_offset", lambda samples: samples)
+    new_rate = 2 * RATE
+
+    def setup(device):
+        device.rates = [RATE, new_rate]
+        device.in_flight_on_stop = True
+
+    # Eight buffers arrive at once, so several are still queued when the rate changes.
+    # Buffer 5 is one of them and reports a loss.
+    chunks, messages, device = _run_worker(
+        monkeypatch,
+        hf,
+        updates={1: {"sample_rate": new_rate}},
+        dropped={5: 100},
+        chunks=3,
+        burst=8,
+        setup=setup,
+    )
+
+    # The first entry is the rate set when the device was opened.
+    assert [rate for rate, _delivered in device.rate_changes] == [RATE, new_rate]
+    delivered_before = device.rate_changes[1][1]
+    first = next(chunk for chunk in chunks if chunk["sample_rate"] == new_rate)
+    # The first chunk at the new rate holds only buffers delivered after the change.
+    start = delivered_before * BUFFER
+    np.testing.assert_array_equal(
+        first["samples"].real, np.arange(start, start + len(first["samples"]))
+    )
+    # The loss reported with a discarded buffer is counted, but not as the new chunk's.
+    assert first["dropped_samples"] == 0
+    stats = [message["stats"] for message in messages if message["type"] == "stats"]
+    assert stats[-1]["dropped_samples"] == 100
 
 
 @pytest.mark.parametrize("hf", [False, True], ids=["airspy", "airspyhf"])
