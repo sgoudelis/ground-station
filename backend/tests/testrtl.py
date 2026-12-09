@@ -546,3 +546,33 @@ def test_worker_reads_rtl_tcp_without_the_usb_reader(monkeypatch):
 
     assert reads == [2048]
     assert iq_queue.qsize() == 1
+
+
+@pytest.mark.parametrize(
+    "config, expected",
+    [
+        ({}, {}),
+        ({"serial_number": 0}, {}),
+        ({"serial_number": ""}, {}),
+        ({"serial_number": None}, {}),
+        ({"serial_number": "00000001"}, {"serial_number": "00000001"}),
+        ({"serial_number": 77}, {"serial_number": "77"}),
+    ],
+)
+def test_usb_device_without_a_serial_opens_the_first_dongle(monkeypatch, config, expected):
+    opened = []
+
+    def open_device(**kwargs):
+        # Stop once the way the device was opened has been recorded.
+        opened.append(kwargs)
+        raise RuntimeError("stop here")
+
+    monkeypatch.setattr(rtlsdrworker.rtlsdr, "RtlSdr", open_device)
+    monkeypatch.setattr(rtlsdrworker.time, "sleep", lambda _seconds: None)
+    config_queue = queue.Queue()
+    config_queue.put({"sdr_id": "rtl", "client_id": "viewer", "connection_type": "usb", **config})
+
+    rtlsdrworker.rtlsdr_worker_process(config_queue, queue.Queue(), threading.Event())
+
+    # A missing serial must not reach the library as the number 0, which it rejects.
+    assert opened == [expected]
