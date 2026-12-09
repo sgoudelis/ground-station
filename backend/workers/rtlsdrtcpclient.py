@@ -155,6 +155,10 @@ class RtlSdrTcpClient:
             self._offset_tuning_enabled = None
             self._bias_tee_enabled = None
 
+            # A restarted server is back on its defaults. Replaying here covers both the
+            # automatic reconnect and an explicit close() followed by connect().
+            self._restore_settings()
+
             return True
 
         except socket.timeout:
@@ -209,13 +213,13 @@ class RtlSdrTcpClient:
             self._logger.info("Not connected. Attempting to reconnect...")
             if not self.connect():
                 raise ConnectionError("Failed to establish connection with rtl_tcp server.")
-            self._restore_settings()
 
     def _restore_settings(self) -> None:
-        """Send the remembered settings again after a reconnect.
+        """Send the remembered settings again on a new connection.
 
         A restarted server is back on its defaults, and nothing else would tell
-        it the frequency, sample rate or gain the caller had set.
+        it the frequency, sample rate or gain the caller had set. Nothing is
+        remembered before the first connection, so that one sends nothing.
         """
         for command, (attribute, to_state) in self._RESTORED_SETTINGS.items():
             if command in self._sent_settings:

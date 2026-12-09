@@ -99,3 +99,19 @@ def test_first_connection_sends_nothing_by_itself(monkeypatch):
     client.read_samples(1024)
 
     assert first.sent == []
+
+
+def test_settings_are_sent_again_after_an_explicit_close_and_connect(monkeypatch):
+    first, second = FakeServerSocket(), FakeServerSocket()
+    client = _client_with_connections(monkeypatch, [first, second])
+    client.center_freq = 145.8e6
+    client.sample_rate = 1.024e6
+
+    client.close()
+    assert client.connect() is True
+
+    # No read or command was needed to trigger the replay.
+    assert first.closed
+    assert second.sent == [(0x02, 1024000), (0x01, 145800000)]
+    assert client.center_freq == 145.8e6
+    assert client.sample_rate == 1.024e6
