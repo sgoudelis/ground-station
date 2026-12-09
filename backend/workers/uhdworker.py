@@ -296,6 +296,15 @@ def uhd_worker_process(
             finally:
                 restart_stream()
 
+        # Revision of an applied configuration whose acknowledgement is held back
+        # until RX is running again.
+        unacknowledged_revision = None
+
+        def acknowledge_config(revision):
+            nonlocal unacknowledged_revision
+            data_queue.put({"type": "config-applied", "config_revision": revision})
+            unacknowledged_revision = None
+
         start_stream()
 
         # if we reached here, we can set the UI to streaming
@@ -386,6 +395,10 @@ def uhd_worker_process(
                     update = None
                 if update is not None:
                     new_config = {**old_config, **update}
+                    # old_config follows each accepted tune below, so the checks that
+                    # run after the tunes compare against this copy of what was in
+                    # force before the update.
+                    previous_config = old_config
                     next_settings = new_config.get("sdr_settings") or {}
                     sources_changed = any(
                         (next_settings.get("uhd") or {}).get(key)
@@ -526,7 +539,7 @@ def uhd_worker_process(
                         update_bandwidth(selection)
                         bandwidth_selection = next_bandwidth
                     if any(
-                        old_config.get(key) != new_config.get(key)
+                        previous_config.get(key) != new_config.get(key)
                         for key in (
                             "gain",
                             "sample_rate",
@@ -542,12 +555,13 @@ def uhd_worker_process(
                     old_config = new_config
                     # Acceptance is broadcast by the parent; this acknowledges
                     # hardware completion so decoders restart against settled IQ.
-                    data_queue.put(
-                        {
-                            "type": "config-applied",
-                            "config_revision": new_config.get("config_revision", 0),
-                        }
-                    )
+                    # With RX still stopped there is no IQ to restart against, so
+                    # the acknowledgement waits for the stream to come back.
+                    applied_revision = new_config.get("config_revision", 0)
+                    if stream_state["running"]:
+                        acknowledge_config(applied_revision)
+                    else:
+                        unacknowledged_revision = applied_revision
 
             except Exception as e:
                 error_msg = f"Error processing configuration: {str(e)}"
@@ -594,6 +608,9 @@ def uhd_worker_process(
                 if not restart_stream():
                     time.sleep(0.1)
                     continue
+                if unacknowledged_revision is not None:
+                    # RX is back: the held configuration is now really in effect.
+                    acknowledge_config(unacknowledged_revision)
 
             try:
                 # Receive straight into this chunk's own array. recv() releases the

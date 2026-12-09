@@ -196,6 +196,7 @@ def _run_streaming_worker(
     get_rx_freq=None,
     stream_command=None,
     allow_errors=False,
+    messages=None,
 ):
     """Run the worker against a minimal fake USRP; returns (fft queue, demod queue, messages).
 
@@ -251,7 +252,7 @@ def _run_streaming_worker(
     monkeypatch.setattr(uhdworker, "uhd", fake_uhd)
     monkeypatch.setattr(uhdworker.time, "sleep", lambda seconds: events.append(f"sleep {seconds}"))
     configs = queue.Queue() if configs is None else configs
-    messages = queue.Queue()
+    messages = queue.Queue() if messages is None else messages
     fft_queue, demod_queue = queue_factory(), queue_factory()
     # 15 kS/s with a 1024-point FFT gives 1024-sample chunks.
     configs.put({"sdr_id": "radio", "sample_rate": 15e3, "center_freq": 100e6, "fft_size": 1024})
@@ -463,6 +464,77 @@ def test_worker_stops_with_an_error_when_the_stream_cannot_be_restarted(monkeypa
     ]
     # One start at startup, then exactly three refused restarts after the pause.
     assert [event for event in events if event == "start"] == ["start"] * 4
+    # RX never came back, so the tune was never acknowledged as applied.
+    assert "config-applied" not in [item["type"] for item in messages.queue]
+
+
+def test_config_is_acknowledged_only_once_the_stream_is_running_again(monkeypatch):
+    stopped = threading.Event()
+    configs, messages = queue.Queue(), queue.Queue()
+    stream = RestartRefusingStream(refusals=1)
+    acknowledged_at_start = []
+    reads = 0
+
+    def stream_command(mode):
+        if mode == "start":
+            # How many acknowledgements the parent has seen when RX is asked to start.
+            types = [item["type"] for item in messages.queue]
+            acknowledged_at_start.append(types.count("config-applied"))
+        stream.command(mode)
+
+    def receive(buffer, _metadata, _timeout):
+        nonlocal reads
+        reads += 1
+        if reads == 1:
+            configs.put({"center_freq": 200e6, "config_revision": 7})
+        elif reads == 3:
+            stopped.set()
+        buffer[:] = 0
+        return buffer.shape[-1]
+
+    _run_streaming_worker(
+        monkeypatch,
+        receive,
+        stopped,
+        configs=configs,
+        stream_command=stream_command,
+        messages=messages,
+    )
+
+    # Startup, the refused restart, the retry that works: none had been acknowledged.
+    assert acknowledged_at_start == [0, 0, 0]
+    applied = [item for item in messages.queue if item["type"] == "config-applied"]
+    assert [item["config_revision"] for item in applied] == [7]
+
+
+@pytest.mark.parametrize(
+    "update",
+    [{"center_freq": 200e6}, {"offset_freq": 1e6}, {"ppm_error": 2.0}],
+    ids=["center", "offset", "ppm"],
+)
+def test_successful_retune_publishes_the_measured_receiver_status(monkeypatch, update):
+    stopped = threading.Event()
+    configs = queue.Queue()
+    reads = 0
+
+    def receive(buffer, _metadata, _timeout):
+        nonlocal reads
+        reads += 1
+        if reads == 1:
+            configs.put(update)
+        elif reads == 3:
+            stopped.set()
+        buffer[:] = 0
+        return buffer.shape[-1]
+
+    _fft_queue, _demod_queue, messages = _run_streaming_worker(
+        monkeypatch, receive, stopped, configs=configs
+    )
+
+    types = [item["type"] for item in messages.queue]
+    assert "config-failed" not in types
+    # One status at startup and one for the retune.
+    assert types.count("receiver") == 2
 
 
 def test_tuning_is_tracked_when_the_readback_after_an_accepted_tune_fails(monkeypatch):
