@@ -116,10 +116,13 @@ def test_playback_catches_up_after_a_short_delay(monkeypatch, tmp_path):
 
 def test_playback_does_not_burst_after_a_long_stall(monkeypatch, tmp_path):
     # One block stalls for two seconds, far more than playback may fall behind.
-    _chunks, clock, _started = _play(
+    chunks, _clock, _started = _play(
         monkeypatch, tmp_path, 10, lambda block: 2.0 if block == 3 else 0.0
     )
 
-    # The seven blocks after the stall are still spaced one block apart.
-    after_stall = clock.sleeps[-8:-1]
-    assert after_stall == pytest.approx([BLOCK_SECONDS] * 7)
+    published = [chunk["timestamp"] for chunk in chunks]
+    gaps = np.diff(published)
+    # The stalled block arrives late; every block after it, the first one included,
+    # is published one block duration after the one before.
+    assert gaps[1] == pytest.approx(BLOCK_SECONDS + 2.0)
+    assert gaps[2:] == pytest.approx([BLOCK_SECONDS] * 7)

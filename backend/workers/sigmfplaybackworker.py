@@ -467,13 +467,17 @@ def sigmf_playback_worker_process(
                 # Timing: pace against a running deadline to simulate real-time playback.
                 # Sleeping for the block's full duration after processing it added the
                 # processing time to every block, so playback ran slower than recorded.
-                next_block_due += samples_read / sample_rate
+                block_duration = samples_read / sample_rate
+                next_block_due += block_duration
                 delay = next_block_due - time.monotonic()
                 if delay > 0:
                     time.sleep(delay)
                 elif delay < -MAX_PLAYBACK_LAG_SECONDS:
-                    # Too far behind to catch up (a stall or a slow host).
-                    next_block_due = time.monotonic()
+                    # Too far behind to catch up (a stall or a slow host). Start pacing
+                    # again from now, and still give this block its full duration so the
+                    # next one is not published at the same moment.
+                    next_block_due = time.monotonic() + block_duration
+                    time.sleep(block_duration)
 
             except Exception as e:
                 logger.error(f"Error processing playback data: {str(e)}")
