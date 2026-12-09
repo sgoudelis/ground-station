@@ -488,9 +488,12 @@ it.each(['LIVE', 'Custom'])('pauses live updates with %s and resumes them with L
 it.each(['LIVE', '1h', '6h', '24h'])('stores %s in Redux and restores it when revisiting the map', (preset) => {
     // Pin the clock: the LIVE range follows the current time, so with a real clock the
     // displayed minute can change between the two renders that are compared here.
+    // The pinned day differs from the stored range's day, so a preset that left stale
+    // dates behind would show up, and the fixtures are rebuilt against the pinned time.
     vi.useFakeTimers();
     try {
-        vi.setSystemTime(new Date('2026-11-01T12:00:00Z'));
+        vi.setSystemTime(new Date('2026-11-02T12:00:00Z'));
+        recentFixtures();
         usePacketPositions.mockImplementation(() => ({...fixture, available_range: historyRange, loading: false}));
         const store = createStore(historyRange);
         const element = <Provider store={store}><ThemeProvider theme={createTheme()}><PacketMapLayout /></ThemeProvider></Provider>;
