@@ -268,7 +268,8 @@ class DeepgramTranscriptionWorker(TranscriptionWorker):
                         # Connection closed, exit loop
                         break
         except asyncio.CancelledError:
-            pass
+            # Let the task finish as cancelled; _disconnect() awaits it.
+            raise
         except Exception as e:
             logger.warning(f"Keepalive error: {e}")
 

@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import numpy as np
+import pytest
 
 from hardware import uhdprobe
 from workers import uhdworker
@@ -34,6 +35,28 @@ def test_probe_reports_discovered_serials_when_requested_one_is_missing(monkeypa
     assert reply["success"] is False
     assert "UHD selecting device failed (serial=ABC)" in reply["error"]
     assert "1 discovered device(s); available serials: ABCD" in reply["error"]
+
+
+def test_probe_lets_an_interrupt_through_the_serial_check(monkeypatch):
+    found = [SimpleNamespace(to_string=lambda: "type=b200,serial=ABC")]
+
+    def interrupted(_name, _board):
+        raise KeyboardInterrupt
+
+    usrp = SimpleNamespace(
+        get_pp_string=lambda: "serial=ABC",
+        get_mboard_name=lambda: "B200",
+        get_rx_subdev_name=lambda _channel: "A:A",
+        get_mboard_sensor=interrupted,
+    )
+    fake_uhd = SimpleNamespace(
+        find=lambda _args: found, usrp=SimpleNamespace(MultiUSRP=lambda _args: usrp)
+    )
+    monkeypatch.setattr(uhdprobe, "uhd", fake_uhd)
+
+    # Ctrl-C while reading the serial must stop the probe, not fall back to another method.
+    with pytest.raises(KeyboardInterrupt):
+        uhdprobe.probe_local_uhd_usrp({"serial": "ABC"})
 
 
 def test_worker_open_failure_keeps_native_exception(monkeypatch):
