@@ -32,6 +32,9 @@ from common.pathguard import (
 
 # Configure logging for the worker process
 logger = logging.getLogger("sigmf-playback")
+# Playback that has fallen further behind than this restarts its schedule instead of
+# sending the backlog in a burst.
+MAX_PLAYBACK_LAG_SECONDS = 0.5
 SUPPORTED_DATATYPES = {"cf32_le", "ci16_le", "ci16", "ci8", "ci8_le", "cu8", "cu8_le"}
 
 
@@ -202,6 +205,9 @@ def sigmf_playback_worker_process(
         cpu_check_interval = 0.5
 
         logger.info("Starting SigMF playback loop")
+
+        # When the next block is due. Each block moves it on by the block's duration.
+        next_block_due = time.monotonic()
 
         # Main playback loop
         while not stop_event.is_set():
@@ -481,10 +487,20 @@ def sigmf_playback_worker_process(
                     except Exception as e:
                         logger.debug(f"Could not queue IQ data: {str(e)}")
 
-                # Timing: sleep to simulate real-time playback
-                # Calculate time this block should take at the given sample rate
+                # Timing: pace against a running deadline to simulate real-time playback.
+                # Sleeping for the block's full duration after processing it added the
+                # processing time to every block, so playback ran slower than recorded.
                 block_duration = samples_read / sample_rate
-                time.sleep(block_duration)
+                next_block_due += block_duration
+                delay = next_block_due - time.monotonic()
+                if delay > 0:
+                    time.sleep(delay)
+                elif delay < -MAX_PLAYBACK_LAG_SECONDS:
+                    # Too far behind to catch up (a stall or a slow host). Start pacing
+                    # again from now, and still give this block its full duration so the
+                    # next one is not published at the same moment.
+                    next_block_due = time.monotonic() + block_duration
+                    time.sleep(block_duration)
 
             except Exception as e:
                 logger.error(f"Error processing playback data: {str(e)}")
