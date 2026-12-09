@@ -2,6 +2,7 @@
 
 import asyncio
 import hmac
+import inspect
 import logging
 from typing import Any, Dict, Optional, Set
 
@@ -19,25 +20,84 @@ SOCKET_JOIN_TIMEOUT_SECONDS = 10.0
 _join_checks: Set["asyncio.Task[None]"] = set()
 
 
-def close_sessions_that_never_join(sio: Any, timeout: float = SOCKET_JOIN_TIMEOUT_SECONDS) -> None:
-    """Close transport sessions that have not joined a namespace within `timeout` seconds.
+class _JoinTimeout:
+    """Closes transport sessions that join no namespace within `timeout` seconds."""
 
-    A transport (Engine.IO) session exists as soon as its handshake finishes, before
-    any login. One whose connect was refused, or that never sent one, would otherwise
-    stay open for as long as it answers pings, and the server buffers each frame sent
-    on it before dropping the frame.
-    """
-    # python-socketio has no hook of its own for this, so wrap its transport handler.
-    socketio_connect = sio.eio.handlers["connect"]
+    def __init__(self, sio: Any, timeout: float):
+        self.sio = sio
+        self.timeout = timeout
+        self.socketio_connect = sio.eio.handlers["connect"]
+        self.socketio_disconnect = sio.eio.handlers["disconnect"]
+        # Transport sessions with a connect that a connect handler accepted. Socket.IO
+        # registers the namespace before the handler decides, so that alone is no join.
+        self.accepted: Set[str] = set()
+        # Set once a connect handler has decided, keyed by transport session and
+        # namespace. Socket.IO refuses a second connect to a namespace while one runs.
+        self.deciding: Dict[tuple[str, str], asyncio.Event] = {}
+        self.checked_namespaces: Set[str] = set()
 
-    async def close_if_not_joined(eio_sid: str) -> None:
-        await asyncio.sleep(timeout)
-        joined = any(
-            sio.manager.sid_from_eio_sid(eio_sid, namespace)
-            for namespace in sio.manager.get_namespaces()
+    def install(self) -> None:
+        # python-socketio has no hook of its own for this, so wrap its handlers.
+        for namespace, handlers in self.sio.handlers.items():
+            if "connect" in handlers:
+                handlers["connect"] = self._note_decision(namespace, handlers["connect"])
+                self.checked_namespaces.add(namespace)
+        self.sio.eio.on("connect", self._on_transport_connect)
+        self.sio.eio.on("disconnect", self._on_transport_disconnect)
+
+    def _note_decision(self, namespace: str, handler: Any) -> Any:
+        async def connect(sid: str, environ: Any, *args: Any) -> Any:
+            eio_sid = self.sio.manager.eio_sid_from_sid(sid, namespace)
+            decided = self.deciding[(eio_sid, namespace)] = asyncio.Event()
+            try:
+                result = handler(sid, environ, *args)
+                if inspect.isawaitable(result):
+                    result = await result
+                # A client that left during its login has no transport left to keep.
+                # Engine.IO keeps a closed session in its table until a later cleanup.
+                transport = self.sio.eio.sockets.get(eio_sid)
+                still_open = transport is not None and not transport.closed
+                if result is not False and still_open:
+                    self.accepted.add(eio_sid)
+                return result
+            finally:
+                decided.set()
+                del self.deciding[(eio_sid, namespace)]
+
+        return connect
+
+    async def _on_transport_connect(self, eio_sid: str, environ: Any) -> Any:
+        result = await self.socketio_connect(eio_sid, environ)
+        check = asyncio.create_task(self._close_if_not_joined(eio_sid))
+        _join_checks.add(check)
+        check.add_done_callback(_join_checks.discard)
+        return result
+
+    async def _on_transport_disconnect(self, eio_sid: str, *args: Any) -> Any:
+        self.accepted.discard(eio_sid)
+        return await self.socketio_disconnect(eio_sid, *args)
+
+    def _joined(self, eio_sid: str) -> bool:
+        if eio_sid in self.accepted:
+            return True
+        # A namespace without a connect handler has no decision to wait for.
+        manager = self.sio.manager
+        return any(
+            manager.sid_from_eio_sid(eio_sid, namespace)
+            for namespace in manager.get_namespaces()
+            if namespace not in self.checked_namespaces
         )
-        transport = sio.eio.sockets.get(eio_sid)
-        if joined or transport is None:
+
+    async def _close_if_not_joined(self, eio_sid: str) -> None:
+        await asyncio.sleep(self.timeout)
+        # A login still being checked can be refused after the timeout.
+        while eio_sid not in self.accepted:
+            pending = [event for (sid, _), event in self.deciding.items() if sid == eio_sid]
+            if not pending:
+                break
+            await pending[0].wait()
+        transport = self.sio.eio.sockets.get(eio_sid)
+        if transport is None or self._joined(eio_sid):
             # Joined, or the client has already gone.
             return
         logger.warning("Closing transport session %s: it joined no namespace", eio_sid)
@@ -48,18 +108,24 @@ def close_sessions_that_never_join(sio: Any, timeout: float = SOCKET_JOIN_TIMEOU
             # The close packet only asks the client to go. The end marker makes the
             # WebSocket writer close the connection now, not at the ping timeout.
             await transport.queue.put(None)
-            sio.eio.sockets.pop(eio_sid, None)
+            self.sio.eio.sockets.pop(eio_sid, None)
         except Exception:
             logger.debug("Failed to close transport session %s", eio_sid, exc_info=True)
 
-    async def on_transport_connect(eio_sid: str, environ: Any) -> Any:
-        result = await socketio_connect(eio_sid, environ)
-        check = asyncio.create_task(close_if_not_joined(eio_sid))
-        _join_checks.add(check)
-        check.add_done_callback(_join_checks.discard)
-        return result
 
-    sio.eio.on("connect", on_transport_connect)
+def close_sessions_that_never_join(
+    sio: Any, timeout: float = SOCKET_JOIN_TIMEOUT_SECONDS
+) -> _JoinTimeout:
+    """Close transport sessions that have not joined a namespace within `timeout` seconds.
+
+    A transport (Engine.IO) session exists as soon as its handshake finishes, before
+    any login. One whose connect was refused, or that never sent one, would otherwise
+    stay open for as long as it answers pings, and the server buffers each frame sent
+    on it before dropping the frame. Call this after the connect handlers are registered.
+    """
+    watcher = _JoinTimeout(sio, timeout)
+    watcher.install()
+    return watcher
 
 
 async def _disconnect_sockets(sio: Any, sids: list[str], reason: str) -> list[str]:
