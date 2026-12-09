@@ -486,22 +486,30 @@ it.each(['LIVE', 'Custom'])('pauses live updates with %s and resumes them with L
 });
 
 it.each(['LIVE', '1h', '6h', '24h'])('stores %s in Redux and restores it when revisiting the map', (preset) => {
-    usePacketPositions.mockImplementation(() => ({...fixture, available_range: historyRange, loading: false}));
-    const store = createStore(historyRange);
-    const element = <Provider store={store}><ThemeProvider theme={createTheme()}><PacketMapLayout /></ThemeProvider></Provider>;
-    const {unmount} = render(element);
-    fireEvent.click(screen.getByRole('button', {name: preset, exact: true}));
-    const selectedRange = usePacketPositions.mock.lastCall[1];
-    expect(store.getState().packetMap.range).toEqual(selectedRange);
-    const from = screen.getByLabelText('From').value;
-    const to = screen.getByLabelText('To').value;
-    unmount();
-    render(element);
-    expect(usePacketPositions.mock.lastCall[1]).toEqual(selectedRange);
-    expect(screen.getByLabelText('From')).toHaveValue(from);
-    expect(screen.getByLabelText('To')).toHaveValue(to);
-    expect(screen.getByRole('button', {name: 'LIVE', exact: true})).toHaveAttribute('aria-pressed', String(preset === 'LIVE'));
-    expect(screen.getByLabelText('To').disabled).toBe(preset === 'LIVE');
+    // Pin the clock: the LIVE range follows the current time, so with a real clock the
+    // displayed minute can change between the two renders that are compared here.
+    vi.useFakeTimers();
+    try {
+        vi.setSystemTime(new Date('2026-11-01T12:00:00Z'));
+        usePacketPositions.mockImplementation(() => ({...fixture, available_range: historyRange, loading: false}));
+        const store = createStore(historyRange);
+        const element = <Provider store={store}><ThemeProvider theme={createTheme()}><PacketMapLayout /></ThemeProvider></Provider>;
+        const {unmount} = render(element);
+        fireEvent.click(screen.getByRole('button', {name: preset, exact: true}));
+        const selectedRange = usePacketPositions.mock.lastCall[1];
+        expect(store.getState().packetMap.range).toEqual(selectedRange);
+        const from = screen.getByLabelText('From').value;
+        const to = screen.getByLabelText('To').value;
+        unmount();
+        render(element);
+        expect(usePacketPositions.mock.lastCall[1]).toEqual(selectedRange);
+        expect(screen.getByLabelText('From')).toHaveValue(from);
+        expect(screen.getByLabelText('To')).toHaveValue(to);
+        expect(screen.getByRole('button', {name: 'LIVE', exact: true})).toHaveAttribute('aria-pressed', String(preset === 'LIVE'));
+        expect(screen.getByLabelText('To').disabled).toBe(preset === 'LIVE');
+    } finally {
+        vi.useRealTimers();
+    }
 });
 
 it('loads new defaults for the previous schema and saves grid edits with the current version', () => {
