@@ -10,7 +10,7 @@ import time
 import traceback
 from enum import Enum
 from types import SimpleNamespace
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, cast
 
 import numpy as np
 import psutil
@@ -612,8 +612,9 @@ class APRSDecoder(BaseDecoderProcess):
                             )
                             self._update_power_measurement(self._measure_signal_power(translated))
                             decimated = self._decimate_iq(translated)
-                            assert self.flowgraph is not None
-                            self.flowgraph.process_samples(decimated, vfo_center, vfo_bandwidth)
+                            # _initialize_dsp() above sets the flowgraph.
+                            flowgraph = cast(APRSFlowgraph, self.flowgraph)
+                            flowgraph.process_samples(decimated, vfo_center, vfo_bandwidth)
                             chunks_processed += 1
                             if chunks_processed % 50 == 0:
                                 self._send_status_update(
