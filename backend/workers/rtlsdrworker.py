@@ -46,6 +46,18 @@ if not rtlsdr.RTLSDR_CLIENT_MODE:
     from rtlsdr.librtlsdr import rtlsdr_read_async_cb_t
     from rtlsdr.rtlsdr import LibUSBError
 
+    class UsbRtlSdr(rtlsdr.RtlSdr):
+        defer_close = False
+
+        def close(self) -> None:
+            # pyrtlsdr calls close() before raising on some setting errors.
+            # Once the reader starts, only the worker may release the handle.
+            if not self.defer_close:
+                super().close()
+
+else:
+    UsbRtlSdr = None
+
 # Configure logging for the worker process
 logger = logging.getLogger("rtlsdr-worker")
 
@@ -321,10 +333,10 @@ def rtlsdr_worker_process(
                 # The library can only look up a serial given as text, so open the
                 # first dongle instead.
                 logger.info("Connecting to the first RTL-SDR over USB (no serial number set)...")
-                sdr = rtlsdr.RtlSdr()
+                sdr = UsbRtlSdr()
             else:
                 logger.info(f"Connecting to RTL-SDR with serial number {serial_number} over USB...")
-                sdr = rtlsdr.RtlSdr(serial_number=str(serial_number))
+                sdr = UsbRtlSdr(serial_number=str(serial_number))
 
         if sdr is None:
             raise RuntimeError("RTL-SDR device initialization failed")
@@ -353,6 +365,7 @@ def rtlsdr_worker_process(
         # USB devices stream on a reader thread; rtl_tcp is buffered by the socket.
         if config.get("connection_type") != "tcp":
             reader = UsbSampleReader(sdr)
+            sdr.defer_close = True
             reader.start()
 
         # if we reached here, we can set the UI to streaming
@@ -443,8 +456,8 @@ def rtlsdr_worker_process(
 
                     if "center_freq" in new_config:
                         if logical_center_freq != new_config["center_freq"]:
+                            sdr.center_freq = new_config["center_freq"] + offset_freq
                             logical_center_freq = new_config["center_freq"]
-                            sdr.center_freq = logical_center_freq + offset_freq
                             # Do not publish samples from the old tuning under the new one.
                             if reader is not None:
                                 reader.drain()
@@ -505,8 +518,8 @@ def rtlsdr_worker_process(
 
                     if "offset_freq" in new_config:
                         if old_config.get("offset_freq", 0) != new_config["offset_freq"]:
+                            sdr.center_freq = logical_center_freq + new_config["offset_freq"]
                             offset_freq = new_config["offset_freq"]
-                            sdr.center_freq = logical_center_freq + offset_freq
                             if reader is not None:
                                 reader.drain()
                             logger.info(
@@ -670,6 +683,8 @@ def rtlsdr_worker_process(
             )
         elif sdr:
             try:
+                if reader is not None:
+                    sdr.defer_close = False
                 sdr.close()
                 logger.info(f"RTL-SDR device with id {sdr_id} closed")
             except Exception as e:

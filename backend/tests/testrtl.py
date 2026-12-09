@@ -19,7 +19,7 @@ def test_worker_open_failure_keeps_native_error_and_device_context(monkeypatch, 
         def fail_open(**_kwargs):
             raise native_error
 
-        monkeypatch.setattr(rtlsdrworker.rtlsdr, "RtlSdr", fail_open)
+        monkeypatch.setattr(rtlsdrworker, "UsbRtlSdr", fail_open)
         config = {"connection_type": "usb", "serial_number": "00000001"}
         expected = "RTL-SDR USB opening device failed (serial=00000001)"
         native_text = "LIBUSB_ERROR_BUSY (-6): Resource busy"
@@ -63,7 +63,7 @@ def test_worker_read_failure_keeps_usb_code_and_serial(monkeypatch):
         def close(self):
             pass
 
-    monkeypatch.setattr(rtlsdrworker.rtlsdr, "RtlSdr", lambda **_kwargs: FailingDevice())
+    monkeypatch.setattr(rtlsdrworker, "UsbRtlSdr", lambda **_kwargs: FailingDevice())
     # The worker pauses after reporting a read failure; stop it there.
     monkeypatch.setattr(rtlsdrworker.time, "sleep", lambda _seconds: stop_event.set())
     config_queue = queue.Queue()
@@ -123,7 +123,9 @@ def buffer_resets(monkeypatch):
 @pytest.fixture(autouse=True)
 def usb_io(monkeypatch):
     monkeypatch.setattr(
-        rtlsdrworker, "read_usb_async", lambda sdr, callback, size: sdr.read_bytes_async(callback, size)
+        rtlsdrworker,
+        "read_usb_async",
+        lambda sdr, callback, size: sdr.read_bytes_async(callback, size),
     )
     monkeypatch.setattr(
         rtlsdrworker.rtlsdr.librtlsdr, "rtlsdr_cancel_async", lambda sdr: sdr.cancel_async()
@@ -402,7 +404,7 @@ def test_usb_reader_reports_a_stream_that_ended_on_its_own():
         reader.read(100, timeout=0.05)
 
 
-def _run_usb_worker(monkeypatch, device, chunks_wanted, events, on_chunk=None):
+def _run_usb_worker(monkeypatch, device, chunks_wanted, events, on_chunk=None, config_queue=None):
     """Run the worker on a fake USB device until it has published the wanted chunks.
 
     `on_chunk(count)` is called after each published chunk.
@@ -417,9 +419,10 @@ def _run_usb_worker(monkeypatch, device, chunks_wanted, events, on_chunk=None):
             if self.qsize() == chunks_wanted:
                 stop_event.set()
 
-    monkeypatch.setattr(rtlsdrworker.rtlsdr, "RtlSdr", lambda **_kwargs: device)
+    monkeypatch.setattr(rtlsdrworker, "UsbRtlSdr", lambda **_kwargs: device)
     monkeypatch.setattr(rtlsdrworker.time, "sleep", lambda _seconds: events.append("sleep"))
-    config_queue = queue.Queue()
+    if config_queue is None:
+        config_queue = queue.Queue()
     # 30 kS/s gives chunks of 2048 samples.
     config_queue.put(
         {
@@ -451,6 +454,69 @@ def test_worker_publishes_usb_samples_without_gaps(monkeypatch):
     published = np.concatenate([chunk["samples"] for chunk in chunks])
     assert np.array_equal(published, rtlsdrworker.bytes_to_iq(stream, len(stream)))
     assert not [message for message in messages if message["type"] == "error"]
+
+
+@pytest.mark.parametrize(
+    "change, error",
+    [
+        ({"sample_rate": 60000}, "Could not set sample rate"),
+        ({"center_freq": 200e6}, "Could not set center_freq"),
+        ({"offset_freq": 5000}, "Could not set center_freq"),
+        ({"tuner_agc": False, "gain": 30}, "Could not set gain"),
+    ],
+)
+def test_rejected_usb_setting_keeps_the_reader_and_last_accepted_configuration(
+    monkeypatch, change, error
+):
+    configs = queue.Queue()
+    events = []
+    block = _counter_bytes(4096)
+    native = rtlsdrworker.rtlsdr.librtlsdr
+
+    class DeviceWithNativeSettings(rtlsdrworker.UsbRtlSdr):
+        def __init__(self):
+            self.dev_p = FakeUsbDevice([block, block], events)
+            self.device_opened = True
+            self.gain_values = [254, 300]
+
+        def read_bytes_async(self, callback, size):
+            self.dev_p.read_bytes_async(callback, size)
+            events.append("reader returned")
+
+    # Exercise pyrtlsdr's real setting methods. Each rejected native call tries
+    # to close the device itself before raising LibUSBError.
+    def accept_only(accepted):
+        def set_value(_device, value):
+            return 0 if value == accepted else -2
+
+        return set_value
+
+    monkeypatch.setattr(native, "rtlsdr_set_sample_rate", accept_only(30000))
+    monkeypatch.setattr(native, "rtlsdr_get_sample_rate", lambda _device: 30000)
+    monkeypatch.setattr(native, "rtlsdr_set_center_freq", accept_only(100000000))
+    monkeypatch.setattr(native, "rtlsdr_get_center_freq", lambda _device: 100000000)
+    monkeypatch.setattr(native, "rtlsdr_set_tuner_gain_mode", lambda _device, _mode: 0)
+    monkeypatch.setattr(native, "rtlsdr_set_tuner_gain", accept_only(254))
+    monkeypatch.setattr(native, "rtlsdr_get_tuner_gain", lambda _device: 254)
+    monkeypatch.setattr(native, "rtlsdr_close", lambda _device: events.append("close"))
+
+    def update_after_first_chunk(count):
+        if count == 1:
+            configs.put(change)
+
+    device = DeviceWithNativeSettings()
+    chunks, messages = _run_usb_worker(
+        monkeypatch, device, 2, events, on_chunk=update_after_first_chunk, config_queue=configs
+    )
+
+    errors = [message["message"] for message in messages if message["type"] == "error"]
+    assert len(errors) == 1
+    assert error in errors[0]
+    assert events == ["cancel", "reader returned", "sleep", "close"]
+    assert [chunk["sample_rate"] for chunk in chunks] == [30000, 30000]
+    assert [chunk["center_freq"] for chunk in chunks] == [100e6, 100e6]
+    assert [chunk["offset_freq_hz"] for chunk in chunks] == [0, 0]
+    assert [chunk["stream_start_sample"] for chunk in chunks] == [0, 2048]
 
 
 def test_worker_leaves_a_hole_in_the_numbering_where_samples_were_dropped(monkeypatch):
@@ -567,7 +633,7 @@ def test_usb_device_without_a_serial_opens_the_first_dongle(monkeypatch, config,
         opened.append(kwargs)
         raise RuntimeError("stop here")
 
-    monkeypatch.setattr(rtlsdrworker.rtlsdr, "RtlSdr", open_device)
+    monkeypatch.setattr(rtlsdrworker, "UsbRtlSdr", open_device)
     monkeypatch.setattr(rtlsdrworker.time, "sleep", lambda _seconds: None)
     config_queue = queue.Queue()
     config_queue.put({"sdr_id": "rtl", "client_id": "viewer", "connection_type": "usb", **config})
