@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import numpy as np
+import pytest
 
 from hardware import uhdprobe
 from workers import uhdworker
@@ -302,3 +303,38 @@ def test_worker_queues_a_chunk_as_the_last_step_before_the_next_read(monkeypatch
         "queue",
         "queue",
     ]
+
+
+@pytest.mark.parametrize(
+    "device_args, expected",
+    [
+        ("", "num_recv_frames=128"),
+        (None, "num_recv_frames=128"),
+        ("type=b200,name=MyB210", "type=b200,name=MyB210,num_recv_frames=128"),
+        # A value that is already set is not replaced.
+        ("type=b200,num_recv_frames=64", "type=b200,num_recv_frames=64"),
+        ("type=b200, num_recv_frames = 256", "type=b200,num_recv_frames = 256"),
+    ],
+)
+def test_receive_buffer_is_added_to_the_device_arguments(device_args, expected):
+    assert uhdworker.with_receive_buffer(device_args) == expected
+
+
+def test_worker_opens_the_device_with_the_receive_buffer(monkeypatch):
+    opened = []
+
+    def open_device(args):
+        # Stop once the arguments the device was opened with are recorded.
+        opened.append(args)
+        raise RuntimeError("stop here")
+
+    monkeypatch.setattr(
+        uhdworker, "uhd", SimpleNamespace(usrp=SimpleNamespace(MultiUSRP=open_device))
+    )
+    monkeypatch.setattr(uhdworker.time, "sleep", lambda _seconds: None)
+    configs: queue.Queue = queue.Queue()
+    configs.put({"sdr_id": "radio", "sample_rate": 1e6, "center_freq": 100e6})
+
+    uhdworker.uhd_worker_process(configs, queue.Queue(), threading.Event())
+
+    assert opened == ["num_recv_frames=128"]
