@@ -1,4 +1,3 @@
-import ctypes
 import queue
 import struct
 import threading
@@ -121,6 +120,16 @@ def buffer_resets(monkeypatch):
     return resets
 
 
+@pytest.fixture(autouse=True)
+def usb_io(monkeypatch):
+    monkeypatch.setattr(
+        rtlsdrworker, "read_usb_async", lambda sdr, callback, size: sdr.read_bytes_async(callback, size)
+    )
+    monkeypatch.setattr(
+        rtlsdrworker.rtlsdr.librtlsdr, "rtlsdr_cancel_async", lambda sdr: sdr.cancel_async()
+    )
+
+
 def _counter_bytes(count, start=0):
     """Bytes counting up modulo 256, like the dongle's test mode."""
     return (np.arange(start, start + count) % 256).astype(np.uint8).tobytes()
@@ -130,6 +139,7 @@ class FakeUsbDevice:
     """Delivers the given blocks through the asynchronous reader, then idles until cancelled."""
 
     def __init__(self, blocks, events=None):
+        self.dev_p = self
         self.blocks = blocks
         self.events = events if events is not None else []
         self.cancelled = threading.Event()
@@ -139,13 +149,15 @@ class FakeUsbDevice:
 
     def read_bytes_async(self, callback, num_bytes):
         self.block_bytes = num_bytes
+        callback(b"\xff" * num_bytes)
         for block in self.blocks:
-            callback((ctypes.c_ubyte * len(block)).from_buffer_copy(block), self)
+            callback(block)
         self.cancelled.wait(5)
 
-    def cancel_read_async(self):
+    def cancel_async(self):
         self.events.append("cancel")
         self.cancelled.set()
+        return 0
 
     def close(self):
         self.events.append("close")
@@ -162,10 +174,11 @@ class StagedUsbDevice(FakeUsbDevice):
         self.releases[0].set()
 
     def read_bytes_async(self, callback, num_bytes):
+        callback(b"\xff" * num_bytes)
         for batch, release, delivered in zip(self.batches, self.releases, self.delivered):
             release.wait(5)
             for block in batch:
-                callback((ctypes.c_ubyte * len(block)).from_buffer_copy(block), self)
+                callback(block)
             delivered.set()
         self.cancelled.wait(5)
 
@@ -198,6 +211,17 @@ def test_usb_reader_joins_blocks_into_contiguous_chunks():
 
     assert device.block_bytes == rtlsdrworker.USB_BLOCK_BYTES
     assert np.array_equal(np.concatenate(chunks), rtlsdrworker.bytes_to_iq(stream, 1200))
+
+
+def test_usb_reader_starts_after_the_first_usb_block():
+    stream = _counter_bytes(400)
+    reader = _started_reader(FakeUsbDevice([stream]))
+    try:
+        assert np.array_equal(reader.read(200), rtlsdrworker.bytes_to_iq(stream, 400))
+        assert reader.take_gap() == 0
+        assert reader.lost_samples == 0
+    finally:
+        assert reader.stop()
 
 
 def test_usb_reader_returns_nothing_until_a_whole_chunk_has_arrived():
@@ -271,8 +295,9 @@ def test_usb_reader_stop_reports_a_thread_that_does_not_end(monkeypatch):
     monkeypatch.setattr(rtlsdrworker, "READER_STOP_TIMEOUT", 0.05)
 
     class StuckDevice(FakeUsbDevice):
-        def cancel_read_async(self):
+        def cancel_async(self):
             self.events.append("cancel")
+            return 0
 
     device = StuckDevice([_counter_bytes(400)])
     reader = _started_reader(device)
@@ -294,6 +319,76 @@ def test_usb_reader_drops_buffered_samples_when_drained():
 
     assert reader.read(100, timeout=0.05) is None
     reader.stop()
+
+
+def test_usb_reader_keeps_overflow_markers_and_discarded_samples_when_drained(monkeypatch):
+    monkeypatch.setattr(rtlsdrworker, "MAX_PENDING_BLOCKS", 2)
+    block = _counter_bytes(400)
+    device = StagedUsbDevice([[block] * 3, [block], [block]])
+    reader = _started_reader(device)
+    try:
+        assert device.delivered[0].wait(5)
+        assert len(reader.read(150)) == 150
+        device.deliver(1)
+
+        reader.drain()
+        device.deliver(2)
+
+        assert len(reader.read(200)) == 200
+        assert reader.take_gap() == 50 + 200 + 200 + 200
+        assert reader.lost_samples == 200
+    finally:
+        assert reader.stop()
+
+
+def test_usb_reader_shutdown_during_buffer_reset_does_not_cancel_or_start_a_read(monkeypatch):
+    reset_started = threading.Event()
+    finish_reset = threading.Event()
+
+    def slow_reset(_sdr):
+        reset_started.set()
+        finish_reset.wait(5)
+
+    monkeypatch.setattr(rtlsdrworker, "reset_usb_buffer", slow_reset)
+    monkeypatch.setattr(rtlsdrworker, "READER_STOP_TIMEOUT", 0.05)
+    device = FakeUsbDevice([])
+    reader = _started_reader(device)
+    try:
+        assert reset_started.wait(5)
+        assert reader.stop() is False
+    finally:
+        finish_reset.set()
+        reader._thread.join(5)
+
+    assert reader.stop()
+    assert not hasattr(device, "block_bytes")
+    assert device.events == []
+
+
+def test_usb_reader_retries_cancel_when_the_native_read_is_not_ready(monkeypatch):
+    monkeypatch.setattr(rtlsdrworker, "READER_STOP_TIMEOUT", 0.5)
+    read_entered = threading.Event()
+    attempts = []
+
+    class StartingDevice(FakeUsbDevice):
+        def read_bytes_async(self, _callback, _num_bytes):
+            read_entered.set()
+            self.cancelled.wait(5)
+
+        def cancel_async(self):
+            attempts.append(1)
+            if len(attempts) == 1:
+                return -2
+            return super().cancel_async()
+
+    device = StartingDevice([])
+    reader = _started_reader(device)
+    assert read_entered.wait(5)
+    try:
+        assert reader.stop()
+        assert len(attempts) == 2
+    finally:
+        device.cancelled.set()
 
 
 def test_usb_reader_reports_a_stream_that_ended_on_its_own():
@@ -394,8 +489,9 @@ def test_worker_does_not_close_the_device_while_the_reader_is_still_running(monk
     events: list = []
 
     class StuckDevice(FakeUsbDevice):
-        def cancel_read_async(self):
+        def cancel_async(self):
             self.events.append("cancel")
+            return 0
 
     device = StuckDevice([_counter_bytes(4096)], events)
 

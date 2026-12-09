@@ -19,6 +19,7 @@ import queue
 import threading
 import time
 import warnings
+from ctypes import string_at
 from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
@@ -40,6 +41,10 @@ warnings.filterwarnings(
 import rtlsdr  # noqa: E402 - import after warning filter by design
 
 from workers.rtlsdrtcpclient import RtlSdrTcpClient  # noqa: E402 - follows filtered import
+
+if not rtlsdr.RTLSDR_CLIENT_MODE:
+    from rtlsdr.librtlsdr import rtlsdr_read_async_cb_t
+    from rtlsdr.rtlsdr import LibUSBError
 
 # Configure logging for the worker process
 logger = logging.getLogger("rtlsdr-worker")
@@ -88,6 +93,18 @@ def reset_usb_buffer(sdr) -> None:
         raise IOError(f"Could not reset the RTL-SDR sample buffer (code {result})")
 
 
+def read_usb_async(sdr, on_block, block_bytes: int) -> None:
+    """Read without letting pyrtlsdr close the handle when a native call fails."""
+
+    @rtlsdr_read_async_cb_t
+    def receive(buffer, length, _context):
+        on_block(string_at(buffer, length))
+
+    result = rtlsdr.librtlsdr.rtlsdr_read_async(sdr.dev_p, receive, None, 0, block_bytes)
+    if result < 0:
+        raise LibUSBError(result, f"Could not read {block_bytes} bytes")
+
+
 class UsbSampleReader:
     """Keeps a USB RTL-SDR streaming on its own thread.
 
@@ -105,8 +122,9 @@ class UsbSampleReader:
         self._pending_bytes = 0
         self._thread: Optional[threading.Thread] = None
         self._error: Optional[BaseException] = None
-        self._streaming = threading.Event()
+        self._reading = threading.Event()
         self._stopping = False
+        self._discard_first_block = True
         # Samples discarded because the worker loop did not keep up. Counted separately
         # on the reader thread and on the worker's, so neither needs a lock.
         self._lost_on_arrival = 0
@@ -128,18 +146,28 @@ class UsbSampleReader:
         try:
             # Start from an empty buffer so the first chunk has no stale samples in it.
             reset_usb_buffer(self._sdr)
+            if self._stopping:
+                return
             # Blocks until the read is cancelled or the device fails.
-            self._sdr.read_bytes_async(self._on_block, USB_BLOCK_BYTES)
+            self._reading.set()
+            read_usb_async(self._sdr, self._on_block, USB_BLOCK_BYTES)
             if not self._stopping:
                 self._error = IOError("RTL-SDR stream ended unexpectedly")
         except Exception as e:
             self._error = e
+        finally:
+            self._reading.clear()
 
-    def _on_block(self, raw, _context) -> None:
-        # librtlsdr reuses the buffer, so keep a copy.
-        self._streaming.set()
+    def _on_block(self, raw: bytes) -> None:
+        if not raw or self._stopping:
+            return
+        if self._discard_first_block:
+            # A startup discontinuity can survive the reset in the first USB block.
+            # Start the published stream and its sample numbering with the next block.
+            self._discard_first_block = False
+            return
         try:
-            self._blocks.put_nowait((bytes(raw), self._dropped_since_block))
+            self._blocks.put_nowait((raw, self._dropped_since_block))
             self._dropped_since_block = 0
         except queue.Full:
             # Remember the hole so the next block that fits can say where it is.
@@ -162,7 +190,6 @@ class UsbSampleReader:
                 )
             except queue.Empty:
                 if self._thread is None or not self._thread.is_alive():
-                    # The stream is gone; pyrtlsdr has closed the device, so do not restart.
                     raise self._error or IOError("RTL-SDR stream is not running")
                 return None
             if dropped_before:
@@ -189,13 +216,17 @@ class UsbSampleReader:
 
     def drain(self) -> None:
         """Discard buffered samples, for example those captured before a retune."""
+        # Count the intentional discards in the stream index. Overflow drops in
+        # queued gap markers are already included in lost_samples.
+        self._gap_before_chunk += self._pending_bytes // 2
         self._pending = []
         self._pending_bytes = 0
-        while True:
+        for _ in range(self._blocks.qsize()):
             try:
-                self._blocks.get_nowait()
+                block, dropped_before = self._blocks.get_nowait()
             except queue.Empty:
                 return
+            self._gap_before_chunk += len(block) // 2 + dropped_before
 
     def stop(self) -> bool:
         """Cancel the read and wait for the reader thread; False if it is still running.
@@ -207,13 +238,18 @@ class UsbSampleReader:
         if thread is None or not thread.is_alive():
             return True
         self._stopping = True
-        # Cancelling before librtlsdr has started the read fails and closes the device.
-        self._streaming.wait(1.0)
-        try:
-            self._sdr.cancel_read_async()
-        except Exception as e:
-            logger.warning(f"Error cancelling the RTL-SDR read: {e}")
-        thread.join(READER_STOP_TIMEOUT)
+        deadline = time.monotonic() + READER_STOP_TIMEOUT
+        while thread.is_alive():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            if self._reading.is_set():
+                # The read thread may still be entering librtlsdr. A failed native
+                # cancel can be retried without pyrtlsdr closing the handle.
+                if rtlsdr.librtlsdr.rtlsdr_cancel_async(self._sdr.dev_p) == 0:
+                    thread.join(max(deadline - time.monotonic(), 0))
+                    break
+            thread.join(min(remaining, 0.05))
         return not thread.is_alive()
 
 
