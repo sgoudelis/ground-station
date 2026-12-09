@@ -106,17 +106,15 @@ def socket_state():
 
 
 @pytest.mark.asyncio
-async def test_setup_mode_sockets_are_disconnected_except_the_wizard(socket_state):
+async def test_setup_mode_sockets_are_disconnected_and_signed_in_ones_kept(socket_state):
     socketauth.SOCKET_AUTH.update({"wizard": {}, "bystander": {}, "user": {"user_id": "1"}})
     socketauth.SOCKET_TOKENS.update({"user": "token"})
     sio = SimpleNamespace(disconnect=AsyncMock())
 
-    assert await socketauth.disconnect_unauthenticated_sockets(sio, keep_sid="wizard") == [
-        "bystander"
-    ]
+    assert await socketauth.disconnect_unauthenticated_sockets(sio) == ["bystander", "wizard"]
 
-    sio.disconnect.assert_awaited_once_with("bystander")
-    assert set(socketauth.SOCKET_AUTH) == {"wizard", "user"}
+    assert [call.args for call in sio.disconnect.await_args_list] == [("bystander",), ("wizard",)]
+    assert set(socketauth.SOCKET_AUTH) == {"user"}
 
 
 @pytest.fixture
@@ -143,14 +141,14 @@ def finalize_job(monkeypatch):
     monkeypatch.setattr(setuphandler, "schedule_celestial_sync_warmup_job", Mock())
     monkeypatch.setattr(setuphandler, "disconnect_unauthenticated_sockets", sweep)
 
-    async def run():
+    async def run(sio=None):
         payload = {
             "location": {},
             "timezone": "UTC",
             "usage": None,
             "admin": {"username": "admin", "password": "12345678"},
         }
-        sio = SimpleNamespace(emit=AsyncMock())
+        sio = sio or SimpleNamespace(emit=AsyncMock())
         await setuphandler._run_finalize_job(sio, payload, Mock(), "wizard", "job")
         return sio
 
@@ -161,7 +159,36 @@ def finalize_job(monkeypatch):
 async def test_completed_setup_sweeps_setup_mode_sockets(finalize_job):
     sio = await finalize_job.run()
 
-    finalize_job.sweep.assert_awaited_once_with(sio, keep_sid="wizard")
+    finalize_job.sweep.assert_awaited_once_with(sio)
+
+
+@pytest.mark.asyncio
+async def test_wizard_gets_the_final_status_before_it_is_disconnected(
+    finalize_job, socket_state, monkeypatch
+):
+    # Use the real sweep here, with the wizard's socket registered as it is during setup.
+    monkeypatch.setattr(
+        setuphandler,
+        "disconnect_unauthenticated_sockets",
+        socketauth.disconnect_unauthenticated_sockets,
+    )
+    socketauth.SOCKET_AUTH.update({"wizard": {}})
+    events = []
+
+    async def emit(event, payload, to=None):
+        events.append((event, to, payload["state"]))
+
+    async def disconnect(sid):
+        events.append(("disconnect", sid, None))
+
+    await finalize_job.run(SimpleNamespace(emit=emit, disconnect=disconnect))
+
+    # The completed status is the last thing the wizard is sent, then its socket closes.
+    assert events[-2:] == [
+        (setuphandler.SOCKET_EVENT_SETUP_STATUS, "wizard", setuphandler.SETUP_STATE_COMPLETED),
+        ("disconnect", "wizard", None),
+    ]
+    assert "wizard" not in socketauth.SOCKET_AUTH
 
 
 @pytest.mark.asyncio
