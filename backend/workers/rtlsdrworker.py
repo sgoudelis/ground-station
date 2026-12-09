@@ -120,9 +120,16 @@ def rtlsdr_worker_process(
             sdr.connect()
 
         else:
-            serial_number = config.get("serial_number", 0)
-            logger.info(f"Connecting to RTL-SDR with serial number {serial_number} over USB...")
-            sdr = rtlsdr.RtlSdr(serial_number=serial_number)
+            serial_number = config.get("serial_number")
+            if serial_number in (None, "", 0):
+                # No serial is stored for this device, and callers pass 0 for that.
+                # The library can only look up a serial given as text, so open the
+                # first dongle instead.
+                logger.info("Connecting to the first RTL-SDR over USB (no serial number set)...")
+                sdr = rtlsdr.RtlSdr()
+            else:
+                logger.info(f"Connecting to RTL-SDR with serial number {serial_number} over USB...")
+                sdr = rtlsdr.RtlSdr(serial_number=str(serial_number))
 
         if sdr is None:
             raise RuntimeError("RTL-SDR device initialization failed")
