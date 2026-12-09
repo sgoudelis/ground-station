@@ -11,23 +11,35 @@ import pytest
 PIECE = 714
 
 
-def _run_remote_worker(monkeypatch, on_read, initial=None, set_frequency=None):
+def _run_remote_worker(
+    monkeypatch, on_read, initial=None, set_frequency=None, on_setup=None, on_activate=None
+):
     """Run the remote worker against a fake device that streams a sample counter.
 
     `on_read(count, configs, stopped)` is called before each read. `set_frequency(value)`
-    may raise to refuse a tune. Returns the demodulator chunks, the worker's messages and
-    the ordered event log.
+    may raise to refuse a tune. `on_setup(count)` may raise to refuse the count-th stream
+    setup, and `on_activate(count)` may raise or return an error code for the count-th
+    activation. Returns the demodulator chunks, the worker's messages and the ordered
+    event log.
     """
     worker = importlib.import_module("workers.soapysdrremoteworker")
     stopped = threading.Event()
     configs, messages, demod_queue = queue.Queue(), queue.Queue(), queue.Queue()
     events, closed, reads = [], [], []
     position = [0]
+    setups, activations = [], []
 
     def setup_stream(_direction, _format, channels, args):
+        setups.append(1)
+        if on_setup is not None:
+            on_setup(len(setups))
         stream = object()
         events.append(("open", list(channels), dict(args)))
         return stream
+
+    def activate_stream(_stream):
+        activations.append(1)
+        return on_activate(len(activations)) if on_activate is not None else 0
 
     def close_stream(stream):
         closed.append(stream)
@@ -69,6 +81,7 @@ def _run_remote_worker(monkeypatch, on_read, initial=None, set_frequency=None):
     receiver.getBandwidth = lambda *_args: 0
     receiver.getStreamMTU = lambda _stream: PIECE
     receiver.setupStream = setup_stream
+    receiver.activateStream = activate_stream
     receiver.closeStream = close_stream
     receiver.readStream = read
     soapy = SimpleNamespace(Device=lambda _args: receiver, errToStr=lambda _code: "ERROR")
@@ -153,6 +166,71 @@ def test_remote_worker_reopens_the_stream_after_a_refused_retune_and_retries_it(
     assert len(values) == 4
     assert values[1] != chunk_value
     assert values[-1] == chunk_value
+
+
+def _retune_then_change_gain(count, configs, stopped):
+    # Each chunk takes two reads. Retune during the first chunk, then send an
+    # unrelated change, which must not tune the device back.
+    if count == 1:
+        configs.put({"center_freq": 200e6})
+    elif count == 3:
+        configs.put({"gain": 30})
+    elif count == 8:
+        stopped.set()
+
+
+def test_remote_worker_keeps_an_accepted_tune_when_reopening_the_stream_fails(monkeypatch):
+    pytest.importorskip("SoapySDR")
+    tune_requests = []
+
+    def refuse_second_setup(count):
+        # The reopen right after the accepted tune fails; the next attempt works.
+        if count == 2:
+            raise RuntimeError("stream setup refused")
+
+    chunks, messages, events = _run_remote_worker(
+        monkeypatch,
+        _retune_then_change_gain,
+        set_frequency=tune_requests.append,
+        on_setup=refuse_second_setup,
+    )
+
+    assert tune_requests == [100e6, 200e6]
+    assert [item["type"] for item in messages].count("config-failed") == 1
+    assert not [item for item in messages if item["type"] == "error"]
+    # The device retuned, so the recovered stream is labelled with the new frequency.
+    assert [chunk["center_freq"] for chunk in chunks] == [100e6, 200e6, 200e6, 200e6]
+    assert [chunk["rf_center_freq_hz"] for chunk in chunks] == [100e6, 200e6, 200e6, 200e6]
+
+
+def _return_error_code(count):
+    return -1 if count == 2 else 0
+
+
+def _raise_error(count):
+    if count == 2:
+        raise RuntimeError("activation refused")
+    return 0
+
+
+@pytest.mark.parametrize("on_activate", [_return_error_code, _raise_error])
+def test_remote_worker_closes_a_stream_that_fails_to_activate_and_opens_another(
+    monkeypatch, on_activate
+):
+    pytest.importorskip("SoapySDR")
+
+    chunks, messages, events = _run_remote_worker(
+        monkeypatch, _retune_then_change_gain, on_activate=on_activate
+    )
+
+    # Startup, the pause for the tune, the stream that failed to activate and was
+    # closed again, the one that replaced it, and the shutdown. The fake refuses a
+    # read from a closed stream, so the failed one was never read.
+    stream_events = [event[0] for event in events if event[0] in ("open", "close")]
+    assert stream_events == ["open", "close", "open", "close", "open", "close"]
+    assert [item["type"] for item in messages].count("config-failed") == 1
+    assert not [item for item in messages if item["type"] == "error"]
+    assert [chunk["center_freq"] for chunk in chunks] == [100e6, 200e6, 200e6, 200e6]
 
 
 def test_remote_worker_streams_the_configured_channel(monkeypatch):

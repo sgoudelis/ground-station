@@ -367,7 +367,21 @@ def soapysdr_remote_worker_process(
         def open_stream():
             # Read from the configured channel; the default would always be channel 0.
             stream = sdr.setupStream(SOAPY_SDR_RX, SOAPY_SDR_CF32, [channel], stream_args)
-            sdr.activateStream(stream)
+            try:
+                # Activation reports a failure as a return code, not as an exception;
+                # ignoring it left the worker reading a stream that never started.
+                code = sdr.activateStream(stream)
+                if isinstance(code, int) and code != 0:
+                    raise RuntimeError(
+                        f"activateStream failed: {SoapySDR.errToStr(code)} (code {code})"
+                    )
+            except Exception:
+                # The handle was allocated; without this it would leak on every retry.
+                try:
+                    sdr.closeStream(stream)
+                except Exception as close_error:
+                    logger.debug(f"Could not close the stream that failed to start: {close_error}")
+                raise
             return stream
 
         @contextmanager
@@ -503,12 +517,14 @@ def soapysdr_remote_worker_process(
                             with reopened_stream():
                                 sdr.setSampleRate(SOAPY_SDR_RX, channel, new_config["sample_rate"])
                                 actual_sample_rate = sdr.getSampleRate(SOAPY_SDR_RX, channel)
+                                # Sized before the stream reopens: if that fails, the
+                                # chunks read after the recovery still use the new rate.
+                                num_samples = calculate_samples_per_scan(
+                                    actual_sample_rate, fft_size
+                                )
                                 if driver.lower() == "sdrplay":
                                     # This driver resets its filter when the rate changes.
                                     default_bandwidth = read_bandwidth(sdr, SOAPY_SDR_RX, channel)
-
-                            # Number of samples required for each iteration
-                            num_samples = calculate_samples_per_scan(actual_sample_rate, fft_size)
 
                             logger.info(f"Updated sample rate: {actual_sample_rate}")
 
@@ -516,14 +532,17 @@ def soapysdr_remote_worker_process(
                         if center_freq != new_config["center_freq"]:
                             # The tracked values change only once the device accepted
                             # the tune, so a failed request is retried when sent again.
+                            # They change before the stream reopens: if that fails, the
+                            # device is on the new frequency all the same.
                             requested_center = new_config["center_freq"]
                             with reopened_stream():
                                 sdr.setFrequency(
                                     SOAPY_SDR_RX, channel, requested_center + offset_freq
                                 )
+                                center_freq = requested_center
+                                logical_center_freq = center_freq
+                                old_config = {**old_config, "center_freq": requested_center}
                                 actual_freq = sdr.getFrequency(SOAPY_SDR_RX, channel)
-                            center_freq = requested_center
-                            logical_center_freq = center_freq
 
                             logger.info(
                                 f"Updated center frequency: logical={logical_center_freq}, rf={actual_freq}"
@@ -593,8 +612,12 @@ def soapysdr_remote_worker_process(
                                 sdr.setFrequency(
                                     SOAPY_SDR_RX, channel, center_freq + requested_offset
                                 )
+                                offset_freq = requested_offset
+                                old_config = {
+                                    **old_config,
+                                    "offset_freq": new_config["offset_freq"],
+                                }
                                 actual_freq = sdr.getFrequency(SOAPY_SDR_RX, channel)
-                            offset_freq = requested_offset
 
                             logger.info(
                                 f"Updated offset frequency: offset={offset_freq}, logical={logical_center_freq}, rf={actual_freq}"
