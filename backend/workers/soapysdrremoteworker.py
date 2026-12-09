@@ -490,6 +490,10 @@ def soapysdr_remote_worker_process(
                     update = None
                 if update is not None:
                     new_config = {**old_config, **update}
+                    # old_config follows each accepted change below, so the status
+                    # check after them compares against this copy of what was in
+                    # force before the update.
+                    previous_config = old_config
                     # Partial updates must not discard the chosen filter mode.
                     next_bandwidth = bandwidth_selection
                     if "sdr_settings" in new_config:
@@ -516,6 +520,12 @@ def soapysdr_remote_worker_process(
                             # The stream is closed while the sample rate changes.
                             with reopened_stream():
                                 sdr.setSampleRate(SOAPY_SDR_RX, channel, new_config["sample_rate"])
+                                # Tracked before the stream reopens: if that fails, a
+                                # later unrelated update must not set the old rate again.
+                                old_config = {
+                                    **old_config,
+                                    "sample_rate": new_config["sample_rate"],
+                                }
                                 actual_sample_rate = sdr.getSampleRate(SOAPY_SDR_RX, channel)
                                 # Sized before the stream reopens: if that fails, the
                                 # chunks read after the recovery still use the new rate.
@@ -657,7 +667,7 @@ def soapysdr_remote_worker_process(
                         bandwidth_selection = next_bandwidth
 
                     if any(
-                        old_config.get(key) != new_config.get(key)
+                        previous_config.get(key) != new_config.get(key)
                         for key in (
                             "gain",
                             "sample_rate",

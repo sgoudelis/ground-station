@@ -68,7 +68,11 @@ def _run_remote_worker(
             set_frequency(value)
         receiver.frequency = value
 
-    receiver.setSampleRate = lambda _direction, _channel, rate: setattr(receiver, "rate", rate)
+    def set_rate(_direction, _channel, rate):
+        events.append(("rate", rate))
+        receiver.rate = rate
+
+    receiver.setSampleRate = set_rate
     receiver.getSampleRate = lambda *_args: receiver.rate
     receiver.setFrequency = tune_device
     receiver.getFrequency = lambda *_args: receiver.frequency
@@ -201,6 +205,56 @@ def test_remote_worker_keeps_an_accepted_tune_when_reopening_the_stream_fails(mo
     # The device retuned, so the recovered stream is labelled with the new frequency.
     assert [chunk["center_freq"] for chunk in chunks] == [100e6, 200e6, 200e6, 200e6]
     assert [chunk["rf_center_freq_hz"] for chunk in chunks] == [100e6, 200e6, 200e6, 200e6]
+
+
+def test_remote_worker_keeps_an_accepted_rate_when_reopening_the_stream_fails(monkeypatch):
+    pytest.importorskip("SoapySDR")
+
+    def on_read(count, configs, stopped):
+        # Change the rate during the first chunk, then send an unrelated change,
+        # which must not set the device back to the old rate.
+        if count == 1:
+            configs.put({"sample_rate": 30e3})
+        elif count == 4:
+            configs.put({"gain": 30})
+        elif count == 12:
+            stopped.set()
+
+    def refuse_second_setup(count):
+        # The reopen right after the accepted rate change fails; the next attempt works.
+        if count == 2:
+            raise RuntimeError("stream setup refused")
+
+    chunks, messages, events = _run_remote_worker(
+        monkeypatch, on_read, on_setup=refuse_second_setup
+    )
+
+    # Once the change is made, nothing sets the old rate again.
+    rates = [event[1] for event in events if event[0] == "rate"]
+    assert rates[rates.index(30e3) :] == [30e3]
+    assert [item["type"] for item in messages].count("config-failed") == 1
+    assert not [item for item in messages if item["type"] == "error"]
+    assert chunks[-1]["sample_rate"] == 30e3
+
+
+@pytest.mark.parametrize(
+    "update", [{"center_freq": 200e6}, {"offset_freq": 5000}], ids=["center", "offset"]
+)
+def test_remote_worker_publishes_the_receiver_status_after_a_successful_retune(monkeypatch, update):
+    pytest.importorskip("SoapySDR")
+
+    def on_read(count, configs, stopped):
+        if count == 1:
+            configs.put(dict(update))
+        elif count == 6:
+            stopped.set()
+
+    _chunks, messages, _events = _run_remote_worker(monkeypatch, on_read)
+
+    types = [item["type"] for item in messages]
+    assert "config-failed" not in types
+    # One status at startup and one for the retune.
+    assert types.count("receiver") == 2
 
 
 def _return_error_code(count):
