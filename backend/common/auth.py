@@ -215,6 +215,14 @@ _login_password_executor = concurrent.futures.ThreadPoolExecutor(
 )
 
 
+# Sign-ins that may be waiting for, or running, a password check at once. Past this a
+# sign-in is refused straight away: with two workers the last one in still waits about
+# two seconds, and a flood cannot build an ever longer queue.
+LOGIN_PASSWORD_CHECK_LIMIT = 16
+LOGIN_BUSY_MESSAGE = "Too many sign-in attempts. Try again in a moment."
+_pending_login_checks = 0
+
+
 def _check_login_password(password: str, password_hash: Optional[str]) -> bool:
     """Blocking sign-in check; with no stored hash it checks the decoy instead."""
     if password_hash is None:
@@ -513,6 +521,25 @@ async def bootstrap_admin(
     raise RuntimeError("bootstrap_admin retry loop exhausted unexpectedly")
 
 
+async def _run_with_sqlite_lock_retry(operation_name: str, operation: Any) -> Any:
+    """Run `operation(session)` in its own session, again if SQLite reports a lock."""
+    max_attempts = len(_sqlite_lock_retry_delays_seconds) + 1
+    for attempt_index in range(max_attempts):
+        async with AsyncSessionLocal() as session:
+            try:
+                return await operation(session)
+            except OperationalError as exc:
+                await session.rollback()
+                locked = exc
+        # The session is closed here, so no connection is held during the wait.
+        if not await _retry_after_sqlite_lock(
+            locked, operation_name=operation_name, attempt_index=attempt_index
+        ):
+            raise locked
+
+    raise RuntimeError(f"{operation_name} retry loop exhausted unexpectedly")
+
+
 async def login(
     username: str,
     password: str,
@@ -520,90 +547,110 @@ async def login(
     user_agent: Optional[str] = None,
     keep_session_active: bool = False,
 ) -> Dict[str, Any]:
+    global _pending_login_checks
+
     if await is_setup_required():
         return {"success": False, "error": "Setup is required before login."}
 
     normalized_username = _normalize_username(username)
     if not normalized_username or not password:
         return {"success": False, "error": INVALID_LOGIN_MESSAGE}
-    max_attempts = len(_sqlite_lock_retry_delays_seconds) + 1
 
-    for attempt_index in range(max_attempts):
-        async with AsyncSessionLocal() as session:
-            try:
-                stmt = select(Users).where(Users.username_norm == normalized_username).limit(1)
-                user_row = (await session.execute(stmt)).scalar_one_or_none()
-                now = _utcnow()
+    # Refused before the user is looked up, so the reply says nothing about the username.
+    if _pending_login_checks >= LOGIN_PASSWORD_CHECK_LIMIT:
+        return {"success": False, "error": LOGIN_BUSY_MESSAGE, "busy": True}
 
-                # Check the password before anything is reported, and check one even when
-                # the user does not exist. Otherwise the reply, or how long it takes, tells
-                # an anonymous client which usernames are real.
-                checked_hash = user_row.password_hash if user_row is not None else None
-                password_matches = await _check_login_password_off_loop(password, checked_hash)
+    stmt = select(Users).where(Users.username_norm == normalized_username).limit(1)
 
-                if user_row is not None:
-                    # The check ran off the event loop, so the account may have changed
-                    # while it ran. Decide on its current state: a password reset during
-                    # the check must not let the old password in.
-                    await session.rollback()  # end the read that returned the old row
-                    user_row = (
-                        await session.execute(stmt.execution_options(populate_existing=True))
-                    ).scalar_one_or_none()
-                    if user_row is not None and user_row.password_hash != checked_hash:
-                        password_matches = False
-                    now = _utcnow()
+    async def read_account(session: Any) -> Optional[tuple[uuid.UUID, str]]:
+        user_row = (await session.execute(stmt)).scalar_one_or_none()
+        return (user_row.id, user_row.password_hash) if user_row is not None else None
 
-                if user_row is None:
-                    return {"success": False, "error": INVALID_LOGIN_MESSAGE}
+    _pending_login_checks += 1
+    try:
+        checked = await _run_with_sqlite_lock_retry("login", read_account)
+        # Check the password before anything is reported, and check one even when the
+        # user does not exist. Otherwise the reply, or how long it takes, tells an
+        # anonymous client which usernames are real. No database connection is held
+        # while the check waits for a worker and runs.
+        checked_hash = checked[1] if checked is not None else None
+        password_matches = await _check_login_password_off_loop(password, checked_hash)
+    finally:
+        _pending_login_checks -= 1
 
-                if user_row.locked_until and user_row.locked_until > now:
-                    # Same reply as a wrong password, even for the right one: saying
-                    # "locked" only then would confirm the guess during the lock.
-                    return {"success": False, "error": INVALID_LOGIN_MESSAGE}
-
-                if user_row.is_active and not password_matches:
-                    user_row.failed_login_count = int(user_row.failed_login_count or 0) + 1
-                    if user_row.failed_login_count >= _max_failed_logins:
-                        user_row.failed_login_count = 0
-                        user_row.locked_until = now + timedelta(minutes=_lock_minutes)
-                    user_row.updated_at = now
-                    await session.commit()
-                    return {"success": False, "error": INVALID_LOGIN_MESSAGE}
-
-                if not password_matches:
-                    return {"success": False, "error": INVALID_LOGIN_MESSAGE}
-
-                if not user_row.is_active:
-                    # Only someone who knows the password learns the account is disabled.
-                    return {"success": False, "error": "User is disabled."}
-
-                user_row.failed_login_count = 0
-                user_row.locked_until = None
-                user_row.last_login_at = now
-                user_row.updated_at = now
-
+    async def decide(session: Any) -> Dict[str, Any]:
+        now = _utcnow()
+        if password_matches and checked is not None:
+            # The account may have changed while the password was checked, and may
+            # still change now. This update applies only if the account is the one
+            # that was checked: same password hash, active, not locked. It takes the
+            # write lock, and the session row is added in the same transaction, so a
+            # password reset either lands first and stops the sign-in here, or lands
+            # after it and revokes the new session with the others.
+            claimed = await session.execute(
+                update(Users)
+                .where(
+                    and_(
+                        Users.id == checked[0],
+                        Users.password_hash == checked_hash,
+                        Users.is_active.is_(True),
+                        or_(Users.locked_until.is_(None), Users.locked_until <= now),
+                    )
+                )
+                .values(failed_login_count=0, locked_until=None, last_login_at=now, updated_at=now)
+                .execution_options(synchronize_session=False)
+            )
+            if claimed.rowcount == 1:
                 token, _ = await _create_session(
                     session,
-                    user_row.id,
+                    checked[0],
                     client_ip=client_ip,
                     user_agent=user_agent,
                     # Keep-auth checkbox extends token TTL to one year; otherwise 15 days.
                     session_ttl_days=_resolve_session_ttl_days(keep_session_active),
                 )
+                user_row = (
+                    await session.execute(select(Users).where(Users.id == checked[0]))
+                ).scalar_one()
                 await session.commit()
                 return {"success": True, "token": token, "user": _serialize_user(user_row)}
-            except OperationalError as exc:
-                await session.rollback()
-                should_retry = await _retry_after_sqlite_lock(
-                    exc,
-                    operation_name="login",
-                    attempt_index=attempt_index,
-                )
-                if should_retry:
-                    continue
-                raise
+            await session.rollback()
 
-    raise RuntimeError("login retry loop exhausted unexpectedly")
+        # Not signed in. Read the account as it is now to choose the reply.
+        user_row = (await session.execute(stmt)).scalar_one_or_none()
+        if user_row is None:
+            return {"success": False, "error": INVALID_LOGIN_MESSAGE}
+
+        # A password that matched a hash the account no longer has does not count.
+        still_matches = (
+            password_matches
+            and checked is not None
+            and user_row.id == checked[0]
+            and user_row.password_hash == checked_hash
+        )
+
+        if user_row.locked_until and user_row.locked_until > now:
+            # Same reply as a wrong password, even for the right one: saying
+            # "locked" only then would confirm the guess during the lock.
+            return {"success": False, "error": INVALID_LOGIN_MESSAGE}
+
+        if user_row.is_active and not still_matches:
+            user_row.failed_login_count = int(user_row.failed_login_count or 0) + 1
+            if user_row.failed_login_count >= _max_failed_logins:
+                user_row.failed_login_count = 0
+                user_row.locked_until = now + timedelta(minutes=_lock_minutes)
+            user_row.updated_at = now
+            await session.commit()
+            return {"success": False, "error": INVALID_LOGIN_MESSAGE}
+
+        if still_matches and not user_row.is_active:
+            # Only someone who knows the password learns the account is disabled.
+            return {"success": False, "error": "User is disabled."}
+
+        return {"success": False, "error": INVALID_LOGIN_MESSAGE}
+
+    result: Dict[str, Any] = await _run_with_sqlite_lock_retry("login", decide)
+    return result
 
 
 async def authenticate_token(

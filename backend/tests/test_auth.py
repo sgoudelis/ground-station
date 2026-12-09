@@ -20,12 +20,14 @@ import threading
 import time
 
 import pytest
+import pytest_asyncio
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from common import auth
 from crud import preferences as preferencescrud
-from db.models import Locations, Preferences, PreferenceScope
+from db import _create_engine
+from db.models import Base, Locations, Preferences, PreferenceScope
 
 
 @pytest.fixture
@@ -409,3 +411,116 @@ def test_extract_session_cookie_token_returns_none_when_missing():
 
 def test_extract_cookie_token_normalizes_blank_values():
     assert auth.extract_cookie_token("   ") is None
+
+
+@pytest_asyncio.fixture
+async def file_auth_db(tmp_path, monkeypatch):
+    """Auth on a database file, where every session has its own connection as in the app.
+
+    The in-memory test engine shares one connection, which hides what concurrent
+    sign-ins and resets do to each other.
+    """
+    engine = _create_engine(f"sqlite+aiosqlite:///{tmp_path / 'auth.db'}")
+    async with engine.begin() as connection:
+        await connection.run_sync(Base.metadata.create_all)
+    monkeypatch.setattr(
+        auth,
+        "AsyncSessionLocal",
+        async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False),
+    )
+    auth._set_setup_cache(True)
+    yield engine
+    await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_login_holds_no_database_connection_during_the_password_check(
+    file_auth_db, monkeypatch
+):
+    await auth.bootstrap_admin("admin", "password123")
+    verify = auth.verify_password
+    release = threading.Event()
+
+    def _held_verify(password, password_hash):
+        release.wait(5)
+        return verify(password, password_hash)
+
+    monkeypatch.setattr(auth, "verify_password", _held_verify)
+
+    attempts = [asyncio.create_task(auth.login("admin", "password123"))]
+    attempts += [asyncio.create_task(auth.login(f"nobody{i}", "password123")) for i in range(6)]
+    await asyncio.sleep(0.2)  # two are being checked and five wait for a worker
+    connections_in_use = file_auth_db.sync_engine.pool.checkedout()
+    release.set()
+    replies = await asyncio.gather(*attempts)
+
+    # Neither the sign-ins being checked nor the ones waiting their turn hold a connection.
+    assert connections_in_use == 0
+    assert replies[0]["success"] is True
+    assert all(reply["error"] == auth.INVALID_LOGIN_MESSAGE for reply in replies[1:])
+
+
+@pytest.mark.asyncio
+async def test_login_refuses_new_attempts_when_too_many_are_waiting(
+    patch_auth_session, monkeypatch
+):
+    await auth.bootstrap_admin("admin", "password123")
+    monkeypatch.setattr(auth, "LOGIN_PASSWORD_CHECK_LIMIT", 4)
+    release = threading.Event()
+    checks = []
+
+    def _held_verify(_password, _password_hash):
+        checks.append(1)
+        release.wait(5)
+        return False
+
+    monkeypatch.setattr(auth, "verify_password", _held_verify)
+
+    attempts = [asyncio.create_task(auth.login(f"nobody{i}", "password123")) for i in range(4)]
+    await asyncio.sleep(0.05)  # all four are now waiting for, or in, a password check
+    # The limit applies to any username, known or not, and before any lookup.
+    refused_known = await auth.login("admin", "password123")
+    refused_unknown = await auth.login("nobody", "password123")
+    release.set()
+    replies = await asyncio.gather(*attempts)
+    monkeypatch.setattr(auth, "verify_password", lambda _password, _hash: True)
+    afterwards = await auth.login("admin", "password123")
+
+    busy = {"success": False, "error": auth.LOGIN_BUSY_MESSAGE, "busy": True}
+    assert refused_known == refused_unknown == busy
+    assert all(reply["error"] == auth.INVALID_LOGIN_MESSAGE for reply in replies)
+    # The refused attempts cost no password check, and the slots are free again.
+    assert len(checks) == 4
+    assert afterwards["success"] is True
+
+
+@pytest.mark.asyncio
+async def test_password_reset_between_the_final_check_and_the_session_revokes_it(
+    file_auth_db, monkeypatch
+):
+    await auth.bootstrap_admin("admin", "password123")
+    created = await auth.create_user("operator1", "password456", "operator")
+    user_id = created["data"]["id"]
+    create_session = auth._create_session
+    resets = []
+
+    async def reset_then_create_session(*args, **kwargs):
+        # Sign-in has made its last check of the account and is about to add the
+        # session. Start a reset now and give it time to do all it can.
+        resets.append(asyncio.create_task(auth.reset_user_password(user_id, "new-password789")))
+        await asyncio.sleep(0.3)
+        return await create_session(*args, **kwargs)
+
+    monkeypatch.setattr(auth, "_create_session", reset_then_create_session)
+    in_progress = await auth.login("operator1", "password456")
+    reset_reply = await resets[0]
+    monkeypatch.setattr(auth, "_create_session", create_session)
+
+    assert reset_reply["success"] is True
+    # Whichever of the two finished first, the old password holds no session afterwards.
+    if in_progress["success"]:
+        assert await auth.authenticate_token(in_progress["token"]) is None
+    old_password = await auth.login("operator1", "password456")
+    new_password = await auth.login("operator1", "new-password789")
+    assert old_password == {"success": False, "error": auth.INVALID_LOGIN_MESSAGE}
+    assert new_password["success"] is True

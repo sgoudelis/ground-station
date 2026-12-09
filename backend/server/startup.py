@@ -688,7 +688,11 @@ async def auth_login(request: Request, response: Response):
         keep_session_active=keep_session_active,
     )
     if not result.get("success"):
-        raise HTTPException(status_code=401, detail=str(result.get("error") or "Login failed."))
+        # Too many sign-ins in progress is not a rejected credential.
+        status_code = 429 if result.get("busy") else 401
+        raise HTTPException(
+            status_code=status_code, detail=str(result.get("error") or "Login failed.")
+        )
 
     token = authsvc.extract_cookie_token(result.get("token"))
     if token:
