@@ -1003,52 +1003,58 @@ async def synchronize_satellite_data_internal(dbsession, logger, emit_callback):
             return False
 
         finally:
-            # Skip post-sync steps if the sync did not complete successfully.
-            if not sync_state.get("success"):
-                await dbsession.close()
-                return False
-            satellite_norad_ids = {
-                sat.get("norad_id") for sat in sync_state.get("modified", {}).get("satellites", [])
-            }
-            satellite_norad_ids.update(
-                {
-                    sat.get("norad_id")
-                    for sat in sync_state.get("newly_added", {}).get("satellites", [])
-                }
-            )
-            satellite_norad_ids = {nid for nid in satellite_norad_ids if nid}
-
-            transmitter_norad_ids = {
-                tx.get("norad_id") for tx in sync_state.get("modified", {}).get("transmitters", [])
-            }
-            transmitter_norad_ids.update(
-                {
-                    tx.get("norad_id")
-                    for tx in sync_state.get("newly_added", {}).get("transmitters", [])
-                }
-            )
-            transmitter_norad_ids.update(
-                {tx.get("norad_id") for tx in sync_state.get("removed", {}).get("transmitters", [])}
-            )
-            transmitter_norad_ids = {nid for nid in transmitter_norad_ids if nid}
-
-            transmitters_by_norad: Dict[int, List[Dict[str, Any]]] = {}
-            if transmitter_norad_ids:
-                for transmitter in transmitter_metadata_data:
-                    norad_id = transmitter.get("norad_cat_id")
-                    if norad_id in transmitter_norad_ids:
-                        normalized = dict(transmitter)
-                        if "id" not in normalized:
-                            normalized["id"] = normalized.get("uuid")
-                        transmitters_by_norad.setdefault(norad_id, []).append(normalized)
-
-            # Fire-and-forget notifications so cleanup doesn't block on tracker IPC.
-            if satellite_norad_ids or transmitter_norad_ids:
-                spawn(
-                    _notify_tracker_manager(
-                        satellite_norad_ids, transmitter_norad_ids, transmitters_by_norad
+            # No return in here: it would discard a cancellation or an error raised
+            # above, and the caller would see an ordinary failed sync instead.
+            try:
+                # Skip post-sync steps if the sync did not complete successfully.
+                if sync_state.get("success"):
+                    satellite_norad_ids = {
+                        sat.get("norad_id")
+                        for sat in sync_state.get("modified", {}).get("satellites", [])
+                    }
+                    satellite_norad_ids.update(
+                        {
+                            sat.get("norad_id")
+                            for sat in sync_state.get("newly_added", {}).get("satellites", [])
+                        }
                     )
-                )
-            # Always close the session when you're done
-            await dbsession.close()
-            return True
+                    satellite_norad_ids = {nid for nid in satellite_norad_ids if nid}
+
+                    transmitter_norad_ids = {
+                        tx.get("norad_id")
+                        for tx in sync_state.get("modified", {}).get("transmitters", [])
+                    }
+                    transmitter_norad_ids.update(
+                        {
+                            tx.get("norad_id")
+                            for tx in sync_state.get("newly_added", {}).get("transmitters", [])
+                        }
+                    )
+                    transmitter_norad_ids.update(
+                        {
+                            tx.get("norad_id")
+                            for tx in sync_state.get("removed", {}).get("transmitters", [])
+                        }
+                    )
+                    transmitter_norad_ids = {nid for nid in transmitter_norad_ids if nid}
+
+                    transmitters_by_norad: Dict[int, List[Dict[str, Any]]] = {}
+                    if transmitter_norad_ids:
+                        for transmitter in transmitter_metadata_data:
+                            norad_id = transmitter.get("norad_cat_id")
+                            if norad_id in transmitter_norad_ids:
+                                normalized = dict(transmitter)
+                                if "id" not in normalized:
+                                    normalized["id"] = normalized.get("uuid")
+                                transmitters_by_norad.setdefault(norad_id, []).append(normalized)
+
+                    # Fire-and-forget notifications so cleanup doesn't block on tracker IPC.
+                    if satellite_norad_ids or transmitter_norad_ids:
+                        spawn(
+                            _notify_tracker_manager(
+                                satellite_norad_ids, transmitter_norad_ids, transmitters_by_norad
+                            )
+                        )
+            finally:
+                # Always close the session when you're done
+                await dbsession.close()
