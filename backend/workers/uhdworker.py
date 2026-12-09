@@ -178,22 +178,22 @@ def uhd_worker_process(
         # UHD may also apply DSP shift; downstream must still anchor on logical center.
         logical_center_freq = corrected_center_freq
 
-        def _set_uhd_rx_freq(desired_center_hz: float, offset_hz: float) -> float:
+        def _set_uhd_rx_freq(desired_center_hz: float, offset_hz: float) -> None:
             """
             Tune UHD to hardware RF center with converter offset applied.
             This intentionally avoids DSP recentering to match Soapy/RTL behavior:
             changing offset moves received spectrum unless center/VFO is also adjusted.
 
-            Returns:
-                float: Frequency reported by UHD after tuning.
+            The frequency is read back by the caller: once this returns the device
+            has retuned, and that must be tracked even if the readback then fails.
             """
             UHD.set_rx_freq(uhd.types.TuneRequest(desired_center_hz + offset_hz), channel)
-            return UHD.get_rx_freq(channel)
 
         UHD.set_rx_rate(sample_rate, channel)
 
         # Apply center/offset tuning
-        actual_freq = _set_uhd_rx_freq(corrected_center_freq, offset_freq)
+        _set_uhd_rx_freq(corrected_center_freq, offset_freq)
+        actual_freq = UHD.get_rx_freq(channel)
         if offset_freq != 0.0:
             logger.info(f"Applied offset frequency: {offset_freq} Hz")
 
@@ -255,10 +255,30 @@ def uhd_worker_process(
         # Calculate the number of samples based on sample rate
         num_samples = calculate_samples_per_scan(actual_rate, fft_size)
 
+        # Whether RX is running, and how many restarts in a row have failed.
+        stream_state = {"running": False, "restart_failures": 0}
+
         def start_stream():
             command = uhd.types.StreamCMD(uhd.types.StreamMode.start_cont)
             command.stream_now = True
             streamer.issue_stream_cmd(command)
+            stream_state["running"] = True
+            stream_state["restart_failures"] = 0
+
+        def restart_stream():
+            """Start RX again; False if the device refused, which the read loop retries."""
+            try:
+                start_stream()
+            except Exception as e:
+                stream_state["restart_failures"] += 1
+                logger.warning(
+                    "Restarting the UHD RX stream failed (attempt %d of %d): %s",
+                    stream_state["restart_failures"],
+                    MAX_STREAM_RESTART_ATTEMPTS,
+                    e,
+                )
+                return False
+            return True
 
         @contextmanager
         def paused_stream():
@@ -266,12 +286,15 @@ def uhd_worker_process(
 
             The restart must not depend on the change succeeding: a setter that
             raised used to leave the stream stopped, and every read timed out.
+            A restart that fails is not raised here, so it cannot hide the
+            setter's own error; the read loop sees the stopped stream and retries.
             """
             streamer.issue_stream_cmd(uhd.types.StreamCMD(uhd.types.StreamMode.stop_cont))
+            stream_state["running"] = False
             try:
                 yield
             finally:
-                start_stream()
+                restart_stream()
 
         start_stream()
 
@@ -387,7 +410,8 @@ def uhd_worker_process(
                             UHD.set_rx_rate(new_config["sample_rate"], channel)
                             actual_rate = UHD.get_rx_rate(channel)
                             num_samples = calculate_samples_per_scan(actual_rate, fft_size)
-                            actual_freq = _set_uhd_rx_freq(corrected_center_freq, offset_freq)
+                            _set_uhd_rx_freq(corrected_center_freq, offset_freq)
+                            actual_freq = UHD.get_rx_freq(channel)
 
                     if "sample_rate" in new_config:
                         if actual_rate != new_config["sample_rate"]:
@@ -403,13 +427,17 @@ def uhd_worker_process(
                         if center_freq != new_config["center_freq"]:
                             # The tracked values change only once the device accepted
                             # the tune, so a failed request is retried when sent again.
+                            # They change before the readback: if that fails, the device
+                            # is on the new frequency all the same.
                             requested_center = new_config["center_freq"]
                             requested_corrected = requested_center * (1 + ppm_error * 1e-6)
                             with paused_stream():
-                                actual_freq = _set_uhd_rx_freq(requested_corrected, offset_freq)
-                            center_freq = requested_center
-                            corrected_center_freq = requested_corrected
-                            logical_center_freq = corrected_center_freq
+                                _set_uhd_rx_freq(requested_corrected, offset_freq)
+                                center_freq = requested_center
+                                corrected_center_freq = requested_corrected
+                                logical_center_freq = corrected_center_freq
+                                old_config = {**old_config, "center_freq": requested_center}
+                                actual_freq = UHD.get_rx_freq(channel)
 
                             logger.info(
                                 f"Updated center frequency: logical={logical_center_freq}, rf={actual_freq}"
@@ -419,10 +447,10 @@ def uhd_worker_process(
                         if offset_freq != new_config["offset_freq"]:
                             requested_offset = new_config["offset_freq"]
                             with paused_stream():
-                                actual_freq = _set_uhd_rx_freq(
-                                    corrected_center_freq, requested_offset
-                                )
-                            offset_freq = requested_offset
+                                _set_uhd_rx_freq(corrected_center_freq, requested_offset)
+                                offset_freq = requested_offset
+                                old_config = {**old_config, "offset_freq": requested_offset}
+                                actual_freq = UHD.get_rx_freq(channel)
                             if offset_freq != 0.0:
                                 logger.info(f"Updated offset frequency: {offset_freq}")
                             else:
@@ -433,10 +461,12 @@ def uhd_worker_process(
                         if ppm_error != new_ppm_error:
                             requested_corrected = center_freq * (1 + new_ppm_error * 1e-6)
                             with paused_stream():
-                                actual_freq = _set_uhd_rx_freq(requested_corrected, offset_freq)
-                            ppm_error = new_ppm_error
-                            corrected_center_freq = requested_corrected
-                            logical_center_freq = corrected_center_freq
+                                _set_uhd_rx_freq(requested_corrected, offset_freq)
+                                ppm_error = new_ppm_error
+                                corrected_center_freq = requested_corrected
+                                logical_center_freq = corrected_center_freq
+                                old_config = {**old_config, "ppm_error": new_config["ppm_error"]}
+                                actual_freq = UHD.get_rx_freq(channel)
 
                             logger.info(f"Updated frequency correction: {ppm_error} ppm")
 
@@ -526,16 +556,44 @@ def uhd_worker_process(
 
                 # A failed tune must reconcile the UI with measured hardware,
                 # but only if this request is still the latest one in the parent.
+                measured_status = read_uhd_receiver(UHD, channel, logger)
                 report_configuration_failure(
                     data_queue,
                     new_config,
-                    read_uhd_receiver(UHD, channel, logger),
+                    measured_status,
                     error_msg,
                     offset=offset_freq,
                     correction=1 + ppm_error * 1e-6,
                 )
                 # Nothing to roll back: center, offset and correction are only
-                # updated after the device accepted them.
+                # updated after the device accepted them. A readback that failed
+                # after an accepted tune left the RF label behind, so take it
+                # from the measurement just made.
+                if measured_status.get("frequency_hz") is not None:
+                    actual_freq = measured_status["frequency_hz"]
+
+            if not stream_state["running"]:
+                # A restart after a device change failed. Reading a stopped stream
+                # only times out, so retry first and give up with a clear error.
+                if stream_state["restart_failures"] >= MAX_STREAM_RESTART_ATTEMPTS:
+                    restart_msg = (
+                        "UHD RX stream could not be restarted after "
+                        f"{MAX_STREAM_RESTART_ATTEMPTS} attempts. Streaming has been stopped."
+                    )
+                    logger.error(restart_msg)
+                    data_queue.put(
+                        {
+                            "type": "error",
+                            "client_id": client_id,
+                            "message": restart_msg,
+                            "timestamp": time.time(),
+                        }
+                    )
+                    stop_event.set()
+                    break
+                if not restart_stream():
+                    time.sleep(0.1)
+                    continue
 
             try:
                 # Receive straight into this chunk's own array. recv() releases the
@@ -716,6 +774,9 @@ def uhd_worker_process(
 
         logger.info("UHD worker process terminated")
 
+
+# Restarts of the RX stream that may fail in a row before the worker gives up.
+MAX_STREAM_RESTART_ATTEMPTS = 3
 
 # Target blocks per second for constant rate streaming
 TARGET_BLOCKS_PER_SEC = 15

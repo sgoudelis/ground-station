@@ -193,14 +193,24 @@ def _run_streaming_worker(
     configs=None,
     set_rx_freq=None,
     events=None,
+    get_rx_freq=None,
+    stream_command=None,
+    allow_errors=False,
 ):
     """Run the worker against a minimal fake USRP; returns (fft queue, demod queue, messages).
 
-    `configs` lets a test feed updates while streaming, `set_rx_freq` replaces the
-    tuner, and `events` records stream commands and sleeps in the order they happen.
+    `configs` lets a test feed updates while streaming, `set_rx_freq` and `get_rx_freq`
+    replace the tuner and its readback, and `events` records stream commands and sleeps
+    in the order they happen. `stream_command(mode)` may raise to refuse a stream command.
     """
     events = [] if events is None else events
-    issue_stream_cmd = Mock(side_effect=lambda command: events.append(command.mode))
+
+    def record_stream_command(command):
+        events.append(command.mode)
+        if stream_command is not None:
+            stream_command(command.mode)
+
+    issue_stream_cmd = Mock(side_effect=record_stream_command)
     receiver = SimpleNamespace(
         get_pp_string=lambda: "B210",
         get_rx_stream=lambda _args: SimpleNamespace(
@@ -213,7 +223,7 @@ def _run_streaming_worker(
         set_rx_dc_offset=Mock(),
         set_rx_bandwidth=Mock(),
         get_rx_rate=lambda _channel: 15e3,
-        get_rx_freq=lambda _channel: 100e6,
+        get_rx_freq=get_rx_freq or (lambda _channel: 100e6),
         get_rx_gain=lambda _channel: 10,
         get_rx_antenna=lambda _channel: "RX2",
         get_rx_bandwidth=lambda _channel: 56e6,
@@ -246,7 +256,8 @@ def _run_streaming_worker(
     # 15 kS/s with a 1024-point FFT gives 1024-sample chunks.
     configs.put({"sdr_id": "radio", "sample_rate": 15e3, "center_freq": 100e6, "fft_size": 1024})
     uhdworker.uhd_worker_process(configs, messages, stopped, fft_queue, demod_queue)
-    assert not [item for item in messages.queue if item["type"] == "error"]
+    if not allow_errors:
+        assert not [item for item in messages.queue if item["type"] == "error"]
     return fft_queue, demod_queue, messages
 
 
@@ -369,6 +380,140 @@ def test_failed_retune_resumes_the_stream_and_is_retried_when_sent_again(
     assert values[1] != pytest.approx(chunk_value)
     assert values[-1] == pytest.approx(chunk_value)
     assert reads == 4
+
+
+class RestartRefusingStream:
+    """Tracks whether RX runs and refuses a number of restarts after the first pause."""
+
+    def __init__(self, refusals):
+        self.refusals = refusals
+        self.running = False
+        self.paused_once = False
+
+    def command(self, mode):
+        if mode == "stop":
+            self.running = False
+            self.paused_once = True
+        elif self.paused_once and self.refusals > 0:
+            self.refusals -= 1
+            raise RuntimeError("stream command refused")
+        else:
+            self.running = True
+
+
+def test_failed_stream_restart_is_retried_before_the_next_read(monkeypatch):
+    stopped = threading.Event()
+    configs, events = queue.Queue(), []
+    stream = RestartRefusingStream(refusals=1)
+    reads = 0
+
+    def receive(buffer, _metadata, _timeout):
+        nonlocal reads
+        # Reading a stopped stream only times out; the worker must not get here.
+        assert stream.running
+        reads += 1
+        if reads == 1:
+            configs.put({"center_freq": 200e6})
+        elif reads == 3:
+            stopped.set()
+        buffer[:] = 0
+        return buffer.shape[-1]
+
+    _fft_queue, demod_queue, messages = _run_streaming_worker(
+        monkeypatch, receive, stopped, configs=configs, events=events, stream_command=stream.command
+    )
+
+    # Startup, the pause, the refused restart, the retry that works, the shutdown.
+    commands = [event for event in events if event in ("start", "stop")]
+    assert commands == ["start", "stop", "start", "start", "stop"]
+    # The tune itself was accepted, and the stream carries it once it is back.
+    assert [item["type"] for item in messages.queue].count("config-applied") == 1
+    assert [item["center_freq"] for item in demod_queue.queue] == [100e6, 200e6, 200e6]
+
+
+def test_worker_stops_with_an_error_when_the_stream_cannot_be_restarted(monkeypatch):
+    stopped = threading.Event()
+    configs, events = queue.Queue(), []
+    stream = RestartRefusingStream(refusals=1000)
+    reads = 0
+
+    def receive(buffer, _metadata, _timeout):
+        nonlocal reads
+        assert stream.running
+        reads += 1
+        configs.put({"center_freq": 200e6})
+        buffer[:] = 0
+        return buffer.shape[-1]
+
+    _fft_queue, _demod_queue, messages = _run_streaming_worker(
+        monkeypatch,
+        receive,
+        stopped,
+        configs=configs,
+        events=events,
+        stream_command=stream.command,
+        allow_errors=True,
+    )
+
+    assert stopped.is_set()
+    assert reads == 1
+    errors = [item["message"] for item in messages.queue if item["type"] == "error"]
+    assert errors == [
+        "UHD RX stream could not be restarted after 3 attempts. Streaming has been stopped."
+    ]
+    # One start at startup, then exactly three refused restarts after the pause.
+    assert [event for event in events if event == "start"] == ["start"] * 4
+
+
+def test_tuning_is_tracked_when_the_readback_after_an_accepted_tune_fails(monkeypatch):
+    stopped = threading.Event()
+    configs, tune_requests = queue.Queue(), []
+    device = {"frequency": 100e6, "failing_readbacks": 0}
+    reads = 0
+
+    def tune(frequency, _channel):
+        tune_requests.append(frequency)
+        device["frequency"] = frequency
+        if len(tune_requests) == 2:
+            # The retune is accepted; only the readback straight after it fails.
+            device["failing_readbacks"] = 1
+
+    def read_frequency(_channel):
+        if device["failing_readbacks"]:
+            device["failing_readbacks"] -= 1
+            raise RuntimeError("readback failed")
+        return device["frequency"]
+
+    def receive(buffer, _metadata, _timeout):
+        nonlocal reads
+        reads += 1
+        if reads == 1:
+            configs.put({"center_freq": 200e6})
+        elif reads == 2:
+            # An unrelated change must not tune the device back to the old frequency.
+            configs.put({"fft_size": 1024, "gain": 20})
+        elif reads == 4:
+            stopped.set()
+        buffer[:] = 0
+        return buffer.shape[-1]
+
+    _fft_queue, demod_queue, messages = _run_streaming_worker(
+        monkeypatch,
+        receive,
+        stopped,
+        configs=configs,
+        set_rx_freq=tune,
+        get_rx_freq=read_frequency,
+    )
+
+    failures = [item for item in messages.queue if item["type"] == "config-failed"]
+    assert len(failures) == 1
+    assert failures[0]["measured_config"]["center_freq"] == 200e6
+    assert tune_requests == [100e6, 200e6]
+    # The samples after the tune are labelled with the frequency the device is on.
+    chunks = list(demod_queue.queue)
+    assert [item["center_freq"] for item in chunks] == [100e6, 200e6, 200e6, 200e6]
+    assert [item["rf_center_freq_hz"] for item in chunks] == [100e6, 200e6, 200e6, 200e6]
 
 
 def test_shutdown_stops_the_stream_before_waiting_for_the_parent(monkeypatch):
