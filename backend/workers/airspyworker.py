@@ -110,6 +110,7 @@ def airspy_worker_process(
         "queue_drops": 0,
         "callback_errors": 0,
         "callback_invocations": 0,
+        "dropped_samples": 0,
         "last_activity": None,
         "errors": 0,
         "cpu_percent": 0.0,
@@ -124,6 +125,8 @@ def airspy_worker_process(
     last_callback_warn_at = 0.0
     num_samples = 16384
     pending_samples = np.empty(0, dtype=np.complex64)
+    # Samples the device reported as lost since the last published chunk.
+    dropped_since_chunk = 0
 
     try:
         config = config_queue.get()
@@ -267,6 +270,7 @@ def airspy_worker_process(
                     pending_samples = np.empty(0, dtype=np.complex64)
                     logger.info("Updated Airspy sample rate: %s", sample_rate)
 
+                previous_tuning = (center_freq, offset_freq, ppm_error)
                 if "center_freq" in new_config:
                     center_freq = _coerce_float(new_config.get("center_freq"), center_freq)
                 if "offset_freq" in new_config:
@@ -281,7 +285,26 @@ def airspy_worker_process(
                     or "offset_freq" in new_config
                     or "ppm_error" in new_config
                 ):
-                    device.set_frequency(int(rf_center_freq))
+                    try:
+                        device.set_frequency(int(rf_center_freq))
+                    except AirspyNativeError as exc:
+                        # The device is still on the old frequency, so keep labelling
+                        # the samples with it and carry on streaming.
+                        center_freq, offset_freq, ppm_error = previous_tuning
+                        logical_center_freq, rf_center_freq = _compute_center_pair(
+                            center_freq, ppm_error, offset_freq
+                        )
+                        stats["errors"] += 1
+                        message = f"Error updating Airspy frequency: {exc}"
+                        logger.error(message)
+                        data_queue.put(
+                            {
+                                "type": "error",
+                                "client_id": client_id,
+                                "message": message,
+                                "timestamp": time.time(),
+                            }
+                        )
 
                 if "gain" in new_config:
                     gain = _coerce_int(new_config.get("gain"), gain)
@@ -339,6 +362,10 @@ def airspy_worker_process(
                     last_callback_warn_at = time.time()
                 continue
 
+            # Each buffer carries the loss since the one before it; add them all up.
+            dropped_since_chunk += dropped_samples
+            stats["dropped_samples"] += dropped_samples
+
             samples = require_complex64(samples, source="airspy-worker")
             if pending_samples.size == 0:
                 pending_samples = samples
@@ -356,6 +383,8 @@ def airspy_worker_process(
                 stream_chunk_id += 1
                 stream_sample_index += chunk_sample_count
                 timestamp = time.time()
+                chunk_dropped_samples = dropped_since_chunk
+                dropped_since_chunk = 0
 
                 if iq_queue_fft is not None:
                     try:
@@ -402,7 +431,7 @@ def airspy_worker_process(
                                     "stream_chunk_id": chunk_id,
                                     "stream_start_sample": chunk_start_sample,
                                     "stream_sample_count": chunk_sample_count,
-                                    "dropped_samples": dropped_samples,
+                                    "dropped_samples": chunk_dropped_samples,
                                 }
                             )
                     except Exception:
