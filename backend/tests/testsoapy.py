@@ -115,7 +115,11 @@ def test_local_worker_applies_configuration_while_every_read_fails(monkeypatch):
     receiver.getDriverKey = lambda: "rtlsdr"
     receiver.getHardwareKey = lambda: "R820T"
     receiver.getSettingInfo = lambda: []
-    receiver.getFrequency = lambda *_args: 1090e6
+    receiver.frequency = 1090e6
+    receiver.setFrequency = lambda _direction, _channel, value: setattr(
+        receiver, "frequency", value
+    )
+    receiver.getFrequency = lambda *_args: receiver.frequency
     receiver.getGain = lambda *_args: 20
     receiver.hasDCOffsetMode = lambda *_args: False
     receiver.listBandwidths = lambda *_args: []
@@ -142,10 +146,12 @@ def _run_local_worker(
     on_setup=None,
     on_activate=None,
     configure_receiver=None,
+    tuning_range=(0.0, 6e9),
 ):
     """Run the local worker against a fake device that delivers full chunks.
 
-    `on_read(count, configs, stopped)` is called before each read. `on_setup(count)` may
+    `on_read(count, configs, stopped)` is called before each read. `set_frequency(value)`
+    may raise to refuse a tune or return False to ignore it silently. `on_setup(count)` may
     raise to refuse the count-th stream setup, and `on_activate(count)` may raise or
     return an error code for the count-th activation. Returns the fake device, the
     demodulator chunks, the worker's messages and the ordered event log.
@@ -193,10 +199,18 @@ def _run_local_worker(
     receiver.frequency = 0.0
     receiver.setSampleRate = lambda _direction, _channel, rate: setattr(receiver, "rate", rate)
     receiver.getSampleRate = lambda *_args: receiver.rate
-    receiver.setFrequency = set_frequency or (
-        lambda _direction, _channel, value: setattr(receiver, "frequency", value)
-    )
+
+    def tune_device(_direction, _channel, value):
+        if set_frequency is None or set_frequency(value) is not False:
+            receiver.frequency = value
+
+    receiver.setFrequency = tune_device
     receiver.getFrequency = lambda *_args: receiver.frequency
+    ranges = []
+    if tuning_range is not None:
+        low, high = tuning_range
+        ranges = [SimpleNamespace(minimum=lambda: low, maximum=lambda: high)]
+    receiver.getFrequencyRange = lambda *_args: ranges
     receiver.getDriverKey = lambda: "hackrf"
     receiver.getHardwareKey = lambda: "HackRF One"
     receiver.getSettingInfo = lambda: []
@@ -245,7 +259,7 @@ def test_local_worker_reopens_the_stream_after_a_refused_retune_and_retries_it(
     pytest.importorskip("SoapySDR")
     tune_requests = []
 
-    def tune(_direction, _channel, value):
+    def tune(value):
         tune_requests.append(value)
         # The first retune is refused by the device; the startup tune and the retry work.
         if len(tune_requests) == 2:
@@ -602,3 +616,125 @@ def test_local_worker_closes_the_stream_before_the_shutdown_pause(monkeypatch):
 
     # The device must not keep streaming, unread, through the pause.
     assert events.index(("close",)) < events.index(("sleep", 0.5))
+
+
+@pytest.mark.parametrize(
+    "update, tuning_range",
+    [
+        ({"center_freq": 9e12}, (0.0, 6e9)),
+        ({"center_freq": -5e6}, (0.0, 6e9)),
+        ({"offset_freq": int(7e9)}, (0.0, 6e9)),
+        # Negative frequencies are refused even when the device reports no range.
+        ({"center_freq": -5e6}, None),
+    ],
+)
+def test_local_worker_rejects_a_frequency_outside_the_device_range(
+    monkeypatch, update, tuning_range
+):
+    pytest.importorskip("SoapySDR")
+    tune_requests = []
+
+    def on_read(count, configs, stopped):
+        if count == 1:
+            configs.put(dict(update))
+        elif count == 3:
+            stopped.set()
+
+    _receiver, chunks, messages, _events = _run_local_worker(
+        monkeypatch, on_read, set_frequency=tune_requests.append, tuning_range=tuning_range
+    )
+
+    # The device is never asked for the impossible frequency and the tuning is kept.
+    assert tune_requests == [100e6]
+    failures = [item for item in messages if item["type"] == "config-failed"]
+    assert len(failures) == 1
+    assert {(chunk["center_freq"], chunk["offset_freq_hz"]) for chunk in chunks} == {(100e6, 0)}
+
+
+def test_local_worker_tunes_below_the_reported_minimum(monkeypatch):
+    pytest.importorskip("SoapySDR")
+
+    def on_read(count, configs, stopped):
+        if count == 1:
+            configs.put({"center_freq": 7e6})
+        elif count == 3:
+            stopped.set()
+
+    receiver, chunks, messages, _events = _run_local_worker(
+        monkeypatch, on_read, tuning_range=(24e6, 1.7e9)
+    )
+
+    assert receiver.frequency == 7e6
+    assert chunks[-1]["center_freq"] == 7e6
+    assert not [item for item in messages if item["type"] in ("error", "config-failed")]
+
+
+def test_local_worker_rejects_a_tune_the_device_silently_ignored(monkeypatch):
+    pytest.importorskip("SoapySDR")
+    tune_requests = []
+
+    def tune(value):
+        tune_requests.append(value)
+        # The device keeps its old frequency for the second request without raising.
+        return len(tune_requests) != 2
+
+    def on_read(count, configs, stopped):
+        if count <= 2:
+            configs.put({"center_freq": 200e6})
+        elif count == 4:
+            stopped.set()
+
+    _receiver, chunks, messages, _events = _run_local_worker(
+        monkeypatch, on_read, set_frequency=tune
+    )
+
+    assert tune_requests == [100e6, 200e6, 200e6]
+    assert [item["type"] for item in messages].count("config-failed") == 1
+    # The old tuning is kept after the ignored request; the retry takes effect.
+    values = [chunk["center_freq"] for chunk in chunks]
+    assert values[1] == 100e6
+    assert values[-1] == 200e6
+
+
+@pytest.mark.parametrize("target", [9e12, 200e6], ids=["outside-range", "ignored"])
+def test_local_worker_keeps_the_previous_channel_when_the_destination_cannot_tune(
+    monkeypatch, target
+):
+    pytest.importorskip("SoapySDR")
+    tune_requests = []
+
+    def tune(value):
+        tune_requests.append(value)
+        # The device keeps its old frequency for 200 MHz without raising.
+        return value != 200e6
+
+    def on_read(count, configs, stopped):
+        if count == 1:
+            configs.put({"channel": 0, "center_freq": target})
+        elif count == 3:
+            stopped.set()
+
+    _receiver, chunks, messages, events = _run_local_worker(
+        monkeypatch, on_read, set_frequency=tune, initial={"channel": 1}
+    )
+
+    assert 9e12 not in tune_requests
+    assert [item["type"] for item in messages].count("config-failed") == 1
+    # The stream reopens on the previous channel, with the previous tuning.
+    assert [event for event in events if event[0] == "open"] == [("open", [1]), ("open", [1])]
+    assert {chunk["center_freq"] for chunk in chunks} == {100e6}
+
+
+def test_local_worker_fails_to_start_on_a_frequency_outside_the_device_range(monkeypatch):
+    pytest.importorskip("SoapySDR")
+
+    _receiver, chunks, messages, _events = _run_local_worker(
+        monkeypatch,
+        lambda _count, _configs, stopped: stopped.set(),
+        initial={"center_freq": 9e12},
+    )
+
+    assert not chunks
+    errors = [item["message"] for item in messages if item["type"] == "error"]
+    assert len(errors) == 1
+    assert "outside the device's tuning range" in errors[0]

@@ -114,6 +114,41 @@ def _apply_soapy_settings(
                 logger.debug(f"Failed to update gain element {name}: {e}")
 
 
+# A readback further than this from the request means the device did not take the tune.
+TUNE_TOLERANCE_HZ = 100e3
+
+
+def tune_receiver(sdr, channel: int, frequency: float) -> float:
+    """Tune the RX channel and return the frequency the device reports.
+
+    Several drivers neither raise nor tune when asked for a frequency they cannot reach,
+    so the request is checked against the device's range and against the readback.
+    """
+    try:
+        ranges = sdr.getFrequencyRange(SOAPY_SDR_RX, channel)
+        highest = max((tuning_range.maximum() for tuning_range in ranges), default=None)
+    except Exception as e:
+        # No usable range: rely on the readback alone.
+        logger.debug(f"Could not read the frequency range: {e}")
+        highest = None
+
+    # Only the upper limit is enforced: some drivers tune below the minimum they report
+    # (direct sampling, for example).
+    if frequency < 0 or (highest is not None and frequency > highest):
+        limit = "" if highest is None else f" (0 to {highest / 1e6:g} MHz)"
+        raise ValueError(
+            f"Frequency {frequency / 1e6:g} MHz is outside the device's tuning range{limit}"
+        )
+
+    sdr.setFrequency(SOAPY_SDR_RX, channel, frequency)
+    actual = float(sdr.getFrequency(SOAPY_SDR_RX, channel))
+    if abs(actual - frequency) > TUNE_TOLERANCE_HZ:
+        raise ValueError(
+            f"Device reports {actual / 1e6:g} MHz after a request for {frequency / 1e6:g} MHz"
+        )
+    return actual
+
+
 def soapysdr_local_worker_process(
     config_queue, data_queue, stop_event, iq_queue_fft=None, iq_queue_demod=None
 ):
@@ -254,8 +289,7 @@ def soapysdr_local_worker_process(
         logger.info(f"Sample rate set to {actual_sample_rate / 1e6} MHz")
 
         # Set center frequency
-        sdr.setFrequency(SOAPY_SDR_RX, channel, center_freq + offset_freq)
-        actual_freq = sdr.getFrequency(SOAPY_SDR_RX, channel)
+        actual_freq = tune_receiver(sdr, channel, center_freq + offset_freq)
         logger.info(
             f"Center frequency set: logical={logical_center_freq / 1e6} MHz, rf={actual_freq / 1e6} MHz"
         )
@@ -489,10 +523,9 @@ def soapysdr_local_worker_process(
                             next_agc = new_config.get("soapy_agc", False)
                             sdr.setSampleRate(SOAPY_SDR_RX, requested_channel, next_rate)
                             measured_rate = sdr.getSampleRate(SOAPY_SDR_RX, requested_channel)
-                            sdr.setFrequency(
-                                SOAPY_SDR_RX, requested_channel, next_center + next_offset
+                            measured_freq = tune_receiver(
+                                sdr, requested_channel, next_center + next_offset
                             )
-                            measured_freq = sdr.getFrequency(SOAPY_SDR_RX, requested_channel)
                             sdr.setGainMode(SOAPY_SDR_RX, requested_channel, next_agc)
                             if not next_agc:
                                 sdr.setGain(SOAPY_SDR_RX, requested_channel, next_gain)
@@ -586,13 +619,12 @@ def soapysdr_local_worker_process(
                             # device is on the new frequency all the same.
                             requested_center = new_config["center_freq"]
                             with reopened_stream():
-                                sdr.setFrequency(
-                                    SOAPY_SDR_RX, channel, requested_center + offset_freq
+                                actual_freq = tune_receiver(
+                                    sdr, channel, requested_center + offset_freq
                                 )
                                 center_freq = requested_center
                                 logical_center_freq = center_freq
                                 old_config = {**old_config, "center_freq": requested_center}
-                                actual_freq = sdr.getFrequency(SOAPY_SDR_RX, channel)
 
                             logger.info(
                                 f"Updated center frequency: logical={logical_center_freq}, rf={actual_freq}"
@@ -659,15 +691,14 @@ def soapysdr_local_worker_process(
                         if old_config.get("offset_freq", 0) != new_config["offset_freq"]:
                             requested_offset = int(new_config["offset_freq"])
                             with reopened_stream():
-                                sdr.setFrequency(
-                                    SOAPY_SDR_RX, channel, center_freq + requested_offset
+                                actual_freq = tune_receiver(
+                                    sdr, channel, center_freq + requested_offset
                                 )
                                 offset_freq = requested_offset
                                 old_config = {
                                     **old_config,
                                     "offset_freq": new_config["offset_freq"],
                                 }
-                                actual_freq = sdr.getFrequency(SOAPY_SDR_RX, channel)
 
                             logger.info(
                                 f"Updated offset frequency: offset={offset_freq}, logical={logical_center_freq}, rf={actual_freq}"

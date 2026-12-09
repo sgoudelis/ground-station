@@ -149,7 +149,8 @@ def test_worker_reapplies_bandwidth_after_sample_rate_reset(monkeypatch, kind, p
     receiver.getDriverKey = lambda: "sdrplay"
     receiver.getHardwareKey = lambda: "RSPduo"
     receiver.getSettingInfo = lambda: []
-    receiver.getFrequency = lambda *_args: 1090e6
+    receiver.frequency = 1090e6
+    receiver.getFrequency = lambda *_args: receiver.frequency
     receiver.getGain = lambda *_args: 48
     receiver.hasDCOffsetMode = lambda *_args: False
     receiver.setupStream = Mock(return_value=object())
@@ -163,6 +164,10 @@ def test_worker_reapplies_bandwidth_after_sample_rate_reset(monkeypatch, kind, p
         "closeStream",
     ):
         setattr(receiver, method, Mock())
+    # The device reads back the frequency it was last tuned to.
+    receiver.setFrequency.side_effect = lambda _direction, _channel, value: setattr(
+        receiver, "frequency", value
+    )
     monkeypatch.setattr(worker, "SoapySDR", SimpleNamespace(Device=lambda _args: receiver))
     monkeypatch.setattr(worker.time, "sleep", lambda _seconds: None)
     monkeypatch.setattr(worker, "get_supported_sample_rates", lambda *_args: [])
