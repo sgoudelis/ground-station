@@ -15,9 +15,11 @@
 
 
 import logging
+import queue
+import threading
 import time
 import warnings
-from typing import Any, Dict
+from typing import Any, Dict, List, Optional
 
 import numpy as np
 import psutil
@@ -59,6 +61,107 @@ def _format_worker_error(stage: str, error: Exception, config: Dict[str, Any]) -
     return str(format_device_error(backend, stage, error, **context))
 
 
+# librtlsdr hands USB samples over in blocks of this many bytes (32768 IQ samples).
+USB_BLOCK_BYTES = 65536
+# Blocks that may wait for the worker loop: about a second at the highest sample rate.
+MAX_PENDING_BLOCKS = 128
+
+
+def bytes_to_iq(raw: bytes, count: int) -> np.ndarray:
+    """Unpack interleaved unsigned 8-bit I/Q into complex64 in [-1, 1], scaled as pyrtlsdr does."""
+    values = np.frombuffer(raw, dtype=np.uint8, count=count).astype(np.float32)
+    values -= 127.5
+    values /= 127.5
+    return values.view(np.complex64)
+
+
+class UsbSampleReader:
+    """Keeps a USB RTL-SDR streaming on its own thread.
+
+    A synchronous read leaves nothing listening on USB between two calls, and the dongle
+    drops whatever arrives in that gap. librtlsdr's asynchronous reader keeps transfers
+    queued the whole time; its blocks are buffered here until the worker loop takes them.
+    """
+
+    def __init__(self, sdr):
+        self._sdr = sdr
+        self._blocks: "queue.Queue[bytes]" = queue.Queue(maxsize=MAX_PENDING_BLOCKS)
+        # Blocks already taken off the queue but not yet handed out as a chunk.
+        self._pending: List[bytes] = []
+        self._pending_bytes = 0
+        self._thread: Optional[threading.Thread] = None
+        self._error: Optional[BaseException] = None
+        self._streaming = threading.Event()
+        self._stopping = False
+        # Samples discarded because the worker loop did not keep up.
+        self.lost_samples = 0
+
+    def start(self) -> None:
+        self._thread = threading.Thread(target=self._run, name="rtlsdr-usb-reader", daemon=True)
+        self._thread.start()
+
+    def _run(self) -> None:
+        try:
+            # Blocks until the read is cancelled or the device fails.
+            self._sdr.read_bytes_async(self._on_block, USB_BLOCK_BYTES)
+            if not self._stopping:
+                self._error = IOError("RTL-SDR stream ended unexpectedly")
+        except Exception as e:
+            self._error = e
+
+    def _on_block(self, raw, _context) -> None:
+        # librtlsdr reuses the buffer, so keep a copy.
+        self._streaming.set()
+        try:
+            self._blocks.put_nowait(bytes(raw))
+        except queue.Full:
+            self.lost_samples += len(raw) // 2
+
+    def read(self, num_samples: int, timeout: float = 0.5) -> Optional[np.ndarray]:
+        """Return the next num_samples samples, or None if they have not arrived in time."""
+        needed = 2 * num_samples
+        deadline = time.monotonic() + timeout
+        while self._pending_bytes < needed:
+            try:
+                block = self._blocks.get(timeout=max(deadline - time.monotonic(), 0))
+            except queue.Empty:
+                if self._thread is None or not self._thread.is_alive():
+                    # The stream is gone; pyrtlsdr has closed the device, so do not restart.
+                    raise self._error or IOError("RTL-SDR stream is not running")
+                return None
+            self._pending.append(block)
+            self._pending_bytes += len(block)
+
+        data = self._pending[0] if len(self._pending) == 1 else b"".join(self._pending)
+        rest = data[needed:]
+        self._pending = [rest] if rest else []
+        self._pending_bytes = len(rest)
+        return bytes_to_iq(data, needed)
+
+    def drain(self) -> None:
+        """Discard buffered samples, for example those captured before a retune."""
+        self._pending = []
+        self._pending_bytes = 0
+        while True:
+            try:
+                self._blocks.get_nowait()
+            except queue.Empty:
+                return
+
+    def stop(self) -> None:
+        thread = self._thread
+        if thread is None or not thread.is_alive():
+            return
+        self._stopping = True
+        # Cancelling before librtlsdr has started the read fails and closes the device.
+        self._streaming.wait(1.0)
+        try:
+            self._sdr.cancel_read_async()
+        except Exception as e:
+            logger.warning(f"Error cancelling the RTL-SDR read: {e}")
+        thread.join(2.0)
+
+
 def rtlsdr_worker_process(
     config_queue, data_queue, stop_event, iq_queue_fft=None, iq_queue_demod=None
 ):
@@ -79,6 +182,7 @@ def rtlsdr_worker_process(
 
     # Default configuration
     sdr = None
+    reader: Optional[UsbSampleReader] = None
     sdr_id = None
     client_id = None
     config: Dict[str, Any] = {}
@@ -148,6 +252,11 @@ def rtlsdr_worker_process(
         # Calculate the number of samples based on sample rate
         num_samples = calculate_samples_per_scan(sdr.sample_rate, fft_size)
 
+        # USB devices stream on a reader thread; rtl_tcp is buffered by the socket.
+        if config.get("connection_type") != "tcp":
+            reader = UsbSampleReader(sdr)
+            reader.start()
+
         # if we reached here, we can set the UI to streaming
         data_queue.put(
             {
@@ -165,6 +274,7 @@ def rtlsdr_worker_process(
             "iq_chunks_out": 0,
             "read_errors": 0,
             "queue_drops": 0,
+            "lost_samples": 0,
             "last_activity": None,
             "errors": 0,
             "cpu_percent": 0.0,
@@ -200,6 +310,12 @@ def rtlsdr_worker_process(
 
             # Send stats periodically via data_queue
             if current_time - last_stats_send >= stats_send_interval:
+                if reader is not None and reader.lost_samples != stats["lost_samples"]:
+                    logger.warning(
+                        "RTL-SDR worker fell behind: "
+                        f"{reader.lost_samples - stats['lost_samples']} samples discarded"
+                    )
+                    stats["lost_samples"] = reader.lost_samples
                 data_queue.put(
                     {
                         "type": "stats",
@@ -221,6 +337,9 @@ def rtlsdr_worker_process(
 
                             # Calculate the number of samples based on sample rate
                             num_samples = calculate_samples_per_scan(sdr.sample_rate, fft_size)
+                            # Samples buffered so far were taken at the old rate.
+                            if reader is not None:
+                                reader.drain()
 
                             logger.info(f"Updated sample rate: {sdr.sample_rate}")
 
@@ -228,6 +347,9 @@ def rtlsdr_worker_process(
                         if logical_center_freq != new_config["center_freq"]:
                             logical_center_freq = new_config["center_freq"]
                             sdr.center_freq = logical_center_freq + offset_freq
+                            # Do not publish samples from the old tuning under the new one.
+                            if reader is not None:
+                                reader.drain()
                             logger.info(
                                 f"Updated center frequency: logical={logical_center_freq}, rf={sdr.center_freq}"
                             )
@@ -287,6 +409,8 @@ def rtlsdr_worker_process(
                         if old_config.get("offset_freq", 0) != new_config["offset_freq"]:
                             offset_freq = new_config["offset_freq"]
                             sdr.center_freq = logical_center_freq + offset_freq
+                            if reader is not None:
+                                reader.drain()
                             logger.info(
                                 f"Updated offset frequency: offset={offset_freq}, logical={logical_center_freq}, rf={sdr.center_freq}"
                             )
@@ -311,7 +435,13 @@ def rtlsdr_worker_process(
             try:
 
                 # Read samples
-                samples = sdr.read_samples(num_samples)
+                if reader is not None:
+                    samples = reader.read(num_samples)
+                    if samples is None:
+                        # Nothing yet; go round again so stop and config stay responsive.
+                        continue
+                else:
+                    samples = sdr.read_samples(num_samples)
                 stats["samples_read"] += len(samples)
                 stats["last_activity"] = time.time()
 
@@ -422,6 +552,10 @@ def rtlsdr_worker_process(
         )
 
     finally:
+        # Stop streaming first so the device is not left running during the pause below.
+        if reader is not None:
+            reader.stop()
+
         # Sleep for 1 second to allow the main process to read the data queue messages
         time.sleep(1)
 

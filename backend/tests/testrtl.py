@@ -1,7 +1,9 @@
+import ctypes
 import queue
 import struct
 import threading
 
+import numpy as np
 import pytest
 
 from workers import rtlsdrworker
@@ -56,15 +58,15 @@ def test_worker_read_failure_keeps_usb_code_and_serial(monkeypatch):
     stop_event = threading.Event()
 
     class FailingDevice:
-        def read_samples(self, _count):
-            stop_event.set()
+        def read_bytes_async(self, _callback, _num_bytes):
             raise LibUSBError(-4, "Could not read samples")
 
         def close(self):
             pass
 
     monkeypatch.setattr(rtlsdrworker.rtlsdr, "RtlSdr", lambda **_kwargs: FailingDevice())
-    monkeypatch.setattr(rtlsdrworker.time, "sleep", lambda _seconds: None)
+    # The worker pauses after reporting a read failure; stop it there.
+    monkeypatch.setattr(rtlsdrworker.time, "sleep", lambda _seconds: stop_event.set())
     config_queue = queue.Queue()
     config_queue.put(
         {
@@ -109,3 +111,193 @@ def test_tcp_client_rejects_wrong_protocol_header(monkeypatch):
         client.connect()
 
     assert socket.closed
+
+
+def _counter_bytes(count, start=0):
+    """Bytes counting up modulo 256, like the dongle's test mode."""
+    return (np.arange(start, start + count) % 256).astype(np.uint8).tobytes()
+
+
+class FakeUsbDevice:
+    """Delivers the given blocks through the asynchronous reader, then idles until cancelled."""
+
+    def __init__(self, blocks, events=None):
+        self.blocks = blocks
+        self.events = events if events is not None else []
+        self.cancelled = threading.Event()
+        self.sample_rate = 0.0
+        self.center_freq = 0.0
+        self.gain = 0.0
+
+    def read_bytes_async(self, callback, num_bytes):
+        self.block_bytes = num_bytes
+        for block in self.blocks:
+            callback((ctypes.c_ubyte * len(block)).from_buffer_copy(block), self)
+        self.cancelled.wait(5)
+
+    def cancel_read_async(self):
+        self.events.append("cancel")
+        self.cancelled.set()
+
+    def close(self):
+        self.events.append("close")
+
+
+def _started_reader(device):
+    reader = rtlsdrworker.UsbSampleReader(device)
+    reader.start()
+    return reader
+
+
+def test_bytes_to_iq_scales_like_the_library():
+    iq = rtlsdrworker.bytes_to_iq(bytes([0, 255, 255, 0]), 4)
+
+    assert iq.dtype == np.complex64
+    assert iq.tolist() == [complex(-1, 1), complex(1, -1)]
+
+
+def test_usb_reader_joins_blocks_into_contiguous_chunks():
+    stream = _counter_bytes(1200)
+    device = FakeUsbDevice([stream[:500], stream[500:1000], stream[1000:]])
+    reader = _started_reader(device)
+
+    # Chunk boundaries do not line up with block boundaries.
+    chunks = [reader.read(200), reader.read(200), reader.read(200)]
+    reader.stop()
+
+    assert device.block_bytes == rtlsdrworker.USB_BLOCK_BYTES
+    assert np.array_equal(np.concatenate(chunks), rtlsdrworker.bytes_to_iq(stream, 1200))
+
+
+def test_usb_reader_returns_nothing_until_a_whole_chunk_has_arrived():
+    device = FakeUsbDevice([_counter_bytes(100)])
+    reader = _started_reader(device)
+
+    assert reader.read(200, timeout=0.05) is None
+    reader.stop()
+
+
+def test_usb_reader_counts_the_samples_it_has_to_discard(monkeypatch):
+    monkeypatch.setattr(rtlsdrworker, "MAX_PENDING_BLOCKS", 2)
+    device = FakeUsbDevice([_counter_bytes(100)] * 5)
+    reader = _started_reader(device)
+
+    # Nothing takes the blocks, so only the first two fit.
+    assert reader.read(1000, timeout=0.2) is None
+    reader.stop()
+
+    assert reader.lost_samples == 150
+
+
+def test_usb_reader_drops_buffered_samples_when_drained():
+    device = FakeUsbDevice([_counter_bytes(600)])
+    reader = _started_reader(device)
+
+    assert len(reader.read(100)) == 100
+    reader.drain()
+
+    assert reader.read(100, timeout=0.05) is None
+    reader.stop()
+
+
+def test_usb_reader_reports_a_stream_that_ended_on_its_own():
+    class EndedDevice(FakeUsbDevice):
+        def read_bytes_async(self, _callback, _num_bytes):
+            return
+
+    reader = _started_reader(EndedDevice([]))
+
+    with pytest.raises(IOError, match="ended unexpectedly"):
+        reader.read(100, timeout=0.05)
+
+
+def _run_usb_worker(monkeypatch, device, chunks_wanted, events):
+    """Run the worker on a fake USB device until it has published the wanted chunks."""
+    stop_event = threading.Event()
+
+    class StoppingQueue(queue.Queue):
+        def put_nowait(self, item):
+            super().put_nowait(item)
+            if self.qsize() == chunks_wanted:
+                stop_event.set()
+
+    monkeypatch.setattr(rtlsdrworker.rtlsdr, "RtlSdr", lambda **_kwargs: device)
+    monkeypatch.setattr(rtlsdrworker.time, "sleep", lambda _seconds: events.append("sleep"))
+    config_queue = queue.Queue()
+    # 30 kS/s gives chunks of 2048 samples.
+    config_queue.put(
+        {
+            "sdr_id": "rtl",
+            "client_id": "viewer",
+            "connection_type": "usb",
+            "serial_number": "00000001",
+            "sample_rate": 30000,
+            "fft_size": 1024,
+        }
+    )
+    data_queue: queue.Queue = queue.Queue()
+    iq_queue = StoppingQueue()
+
+    rtlsdrworker.rtlsdr_worker_process(config_queue, data_queue, stop_event, iq_queue)
+
+    return list(iq_queue.queue), list(data_queue.queue)
+
+
+def test_worker_publishes_usb_samples_without_gaps(monkeypatch):
+    stream = _counter_bytes(3 * 4096)
+    blocks = [stream[start : start + 3000] for start in range(0, len(stream), 3000)]
+    device = FakeUsbDevice(blocks)
+    monkeypatch.setattr(rtlsdrworker, "remove_dc_offset", lambda samples: samples)
+
+    chunks, messages = _run_usb_worker(monkeypatch, device, 3, [])
+
+    assert [chunk["stream_start_sample"] for chunk in chunks] == [0, 2048, 4096]
+    published = np.concatenate([chunk["samples"] for chunk in chunks])
+    assert np.array_equal(published, rtlsdrworker.bytes_to_iq(stream, len(stream)))
+    assert not [message for message in messages if message["type"] == "error"]
+
+
+def test_worker_stops_the_usb_stream_before_the_shutdown_pause(monkeypatch):
+    events: list = []
+    device = FakeUsbDevice([_counter_bytes(4096)], events)
+
+    _run_usb_worker(monkeypatch, device, 1, events)
+
+    assert events == ["cancel", "sleep", "close"]
+
+
+def test_worker_reads_rtl_tcp_without_the_usb_reader(monkeypatch):
+    stop_event = threading.Event()
+    reads = []
+
+    class TcpDevice:
+        sample_rate = 0.0
+        center_freq = 0.0
+        gain = 0.0
+
+        def __init__(self, **_kwargs):
+            pass
+
+        def connect(self):
+            return True
+
+        def read_samples(self, count):
+            reads.append(count)
+            stop_event.set()
+            return np.zeros(count, dtype=np.complex64)
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(rtlsdrworker, "RtlSdrTcpClient", TcpDevice)
+    monkeypatch.setattr(rtlsdrworker.time, "sleep", lambda _seconds: None)
+    config_queue = queue.Queue()
+    config_queue.put(
+        {"sdr_id": "rtl", "connection_type": "tcp", "sample_rate": 30000, "fft_size": 1024}
+    )
+    iq_queue: queue.Queue = queue.Queue()
+
+    rtlsdrworker.rtlsdr_worker_process(config_queue, queue.Queue(), stop_event, iq_queue)
+
+    assert reads == [2048]
+    assert iq_queue.qsize() == 1
