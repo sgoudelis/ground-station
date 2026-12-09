@@ -142,6 +142,11 @@ def sigmf_playback_worker_process(
             f"Playback configured: rate={sample_rate/1e6:.2f} MS/s, block_size={num_samples}"
         )
 
+        # Position in the published stream. Unlike the file position it never goes
+        # back, so it keeps counting through loops and seeks.
+        stream_chunk_id = 0
+        stream_sample_index = 0
+
         # Track current capture segment
         total_samples_read = 0
         current_capture_idx, current_freq = resolve_capture_segment(
@@ -348,7 +353,17 @@ def sigmf_playback_worker_process(
                 samples = parse_iq_samples(data, datatype)
                 samples = require_complex64(samples, source="sigmf-playback-worker")
                 samples_read = len(samples)
+                # Where this block starts in the file. It goes back on a seek or a loop,
+                # which is what the waterfall needs to follow the playback position.
+                file_start_sample = total_samples_read
                 total_samples_read += samples_read
+
+                # Number every block read, queued or not, so that consumers can tell
+                # when one was dropped because a queue was full.
+                chunk_id = stream_chunk_id
+                chunk_start_sample = stream_sample_index
+                stream_chunk_id += 1
+                stream_sample_index += samples_read
                 stats["samples_read"] += samples_read
                 stats["last_activity"] = time.time()
 
@@ -397,6 +412,11 @@ def sigmf_playback_worker_process(
                                         "center_freq": current_freq,
                                         "sample_rate": sample_rate,
                                         "timestamp": timestamp,
+                                        "stream_chunk_id": chunk_id,
+                                        # File offset here; the demodulator message
+                                        # below carries the running stream offset.
+                                        "stream_start_sample": file_start_sample,
+                                        "stream_sample_count": samples_read,
                                         "config": {
                                             "fft_size": fft_size,
                                             "fft_window": fft_window,
@@ -434,6 +454,9 @@ def sigmf_playback_worker_process(
                                         "center_freq": current_freq,
                                         "sample_rate": sample_rate,
                                         "timestamp": timestamp,
+                                        "stream_chunk_id": chunk_id,
+                                        "stream_start_sample": chunk_start_sample,
+                                        "stream_sample_count": samples_read,
                                     }
                                     # Add playback timing info (only for playback mode)
                                     if recording_datetime is not None:
