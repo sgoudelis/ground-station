@@ -98,6 +98,8 @@ def airspy_worker_process(
     callback_ref = None
     queue_drops = 0
     callback_errors = 0
+    # Loss reported by the device that has not reached the sample queue yet.
+    unreported_loss = 0
     callback_error_logs = 0
     callback_samples = 0
     callback_invocations = 0
@@ -157,7 +159,7 @@ def airspy_worker_process(
         logical_center_freq, rf_center_freq = _compute_center_pair(
             center_freq, ppm_error, offset_freq
         )
-        device.set_frequency(int(rf_center_freq))
+        device.set_frequency(rf_center_freq)
 
         gain = _coerce_int(config.get("gain", gain), gain)
         tuner_agc = bool(config.get("tuner_agc", False))
@@ -177,8 +179,11 @@ def airspy_worker_process(
 
         def _airspy_callback(transfer_ptr):
             nonlocal queue_drops, callback_errors, callback_error_logs, callback_samples
-            nonlocal callback_invocations, last_callback_at
+            nonlocal callback_invocations, last_callback_at, unreported_loss
             transfer = transfer_ptr.contents
+            # Count the device's loss before anything can fail: if this buffer cannot be
+            # queued, the loss is carried over and reported with the next one that is.
+            unreported_loss += int(transfer.dropped_samples)
             sample_count = int(transfer.sample_count)
             if sample_count <= 0 or not transfer.samples:
                 return 0
@@ -191,7 +196,8 @@ def airspy_worker_process(
                 complex_samples = (samples_view[:, 0] + 1j * samples_view[:, 1]).astype(
                     np.complex64, copy=False
                 )
-                sample_queue.put_nowait((complex_samples.copy(), int(transfer.dropped_samples)))
+                sample_queue.put_nowait((complex_samples.copy(), unreported_loss))
+                unreported_loss = 0
                 callback_invocations += 1
                 callback_samples += sample_count
                 last_callback_at = time.time()
@@ -286,7 +292,7 @@ def airspy_worker_process(
                     or "ppm_error" in new_config
                 ):
                     try:
-                        device.set_frequency(int(rf_center_freq))
+                        device.set_frequency(rf_center_freq)
                     except AirspyNativeError as exc:
                         # The device is still on the old frequency, so keep labelling
                         # the samples with it and carry on streaming.

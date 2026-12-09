@@ -44,6 +44,7 @@ class FakeDevice:
         self.callback = None
         self.delivered = 0
         self.closed = False
+        self.burst = 1  # buffers handed over by the first deliver() call
 
     def get_samplerates(self):
         return [RATE]
@@ -73,6 +74,10 @@ class FakeDevice:
     def deliver(self):
         if self.callback is None:
             return
+        for _ in range(self.burst if self.delivered == 0 else 1):
+            self._deliver_one()
+
+    def _deliver_one(self):
         values = np.arange(self.delivered * BUFFER, (self.delivered + 1) * BUFFER)
         floats = np.column_stack((values, -values)).astype(np.float32).ravel()
         dropped = self.dropped.get(self.delivered, 0)
@@ -119,10 +124,11 @@ class ChunkSink:
         self.on_chunk(len(self.chunks))
 
 
-def _run_worker(monkeypatch, hf, updates=None, dropped=None, chunks=4):
+def _run_worker(monkeypatch, hf, updates=None, dropped=None, chunks=4, burst=1):
     """Run a worker until `chunks` are out; `updates` maps a chunk count to a settings update."""
     module = airspyhfworker if hf else airspyworker
     device = FakeDevice(hf, dropped or {})
+    device.burst = burst
     device_class = "AirspyhfDevice" if hf else "AirspyDevice"
     monkeypatch.setattr(module, device_class, SimpleNamespace(open=lambda _serial: device))
     monkeypatch.setattr(module, "time", FakeClock())
@@ -186,6 +192,55 @@ def test_loss_reported_by_the_device_is_counted_for_every_buffer(monkeypatch, hf
     assert [chunk["dropped_samples"] for chunk in chunks] == [768, 1024, 0]
     stats = [message["stats"] for message in messages if message["type"] == "stats"]
     assert stats[-1]["dropped_samples"] == 1792
+
+
+@pytest.mark.parametrize("hf", [False, True], ids=["airspy", "airspyhf"])
+def test_loss_reported_with_a_buffer_the_queue_refused_is_still_counted(monkeypatch, hf):
+    # Thirteen buffers arrive before the worker reads any; its queue holds twelve, so
+    # the thirteenth is refused, and that is the one the device reports a loss with.
+    chunks, messages, _device = _run_worker(monkeypatch, hf, dropped={12: 512}, burst=13)
+
+    # The loss shows up with the next buffer that is queued, in the fourth chunk.
+    assert [chunk["dropped_samples"] for chunk in chunks] == [0, 0, 0, 512]
+    stats = [message["stats"] for message in messages if message["type"] == "stats"]
+    assert stats[-1]["dropped_samples"] == 512
+    assert stats[-1]["queue_drops"] == 1
+
+
+@pytest.mark.parametrize("hf", [False, True], ids=["airspy", "airspyhf"])
+@pytest.mark.parametrize("frequency", [float("nan"), float("inf"), float("-inf")])
+def test_frequency_that_is_not_a_number_is_refused_and_streaming_continues(
+    monkeypatch, hf, frequency
+):
+    chunks, messages, device = _run_worker(
+        monkeypatch, hf, updates={1: {"center_freq": frequency}, 3: {"center_freq": 145.8e6}}
+    )
+
+    assert device.tuned == [START_HZ, 145_800_000]
+    errors = [message["message"] for message in messages if message["type"] == "error"]
+    assert len(errors) == 1 and "is not a frequency" in errors[0]
+    assert [chunk["center_freq"] for chunk in chunks] == [START_HZ, START_HZ, START_HZ, 145.8e6]
+
+
+@pytest.mark.parametrize("device_class", [airspynative.AirspyDevice, airspynative.AirspyhfDevice])
+@pytest.mark.parametrize("frequency", [float("nan"), float("inf"), float("-inf")])
+def test_native_device_refuses_a_frequency_that_is_not_a_number(
+    monkeypatch, device_class, frequency
+):
+    calls = []
+    library = SimpleNamespace(
+        airspy_set_freq=lambda *args: calls.append(args) or 0,
+        airspyhf_set_freq=lambda *args: calls.append(args) or 0,
+    )
+    monkeypatch.setattr(airspynative, "_get_airspy_lib", lambda: library)
+    monkeypatch.setattr(airspynative, "_get_airspyhf_lib", lambda: library)
+
+    device = device_class(ctypes.c_void_p(1))
+
+    with pytest.raises(AirspyNativeError, match="is not a frequency"):
+        device.set_frequency(frequency)
+
+    assert calls == []
 
 
 @pytest.mark.parametrize("device_class", [airspynative.AirspyDevice, airspynative.AirspyhfDevice])
