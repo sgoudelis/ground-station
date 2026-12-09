@@ -19,7 +19,7 @@ import queue
 import threading
 import time
 import warnings
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 import psutil
@@ -65,6 +65,8 @@ def _format_worker_error(stage: str, error: Exception, config: Dict[str, Any]) -
 USB_BLOCK_BYTES = 65536
 # Blocks that may wait for the worker loop: about a second at the highest sample rate.
 MAX_PENDING_BLOCKS = 128
+# How long shutdown waits for the reader thread to leave librtlsdr after a cancel.
+READER_STOP_TIMEOUT = 5.0
 
 
 def bytes_to_iq(raw: bytes, count: int) -> np.ndarray:
@@ -73,6 +75,17 @@ def bytes_to_iq(raw: bytes, count: int) -> np.ndarray:
     values -= 127.5
     values /= 127.5
     return values.view(np.complex64)
+
+
+def reset_usb_buffer(sdr) -> None:
+    """Empty the dongle's sample buffer, as librtlsdr requires before a read starts.
+
+    pyrtlsdr does this once when the device is opened. The dongle fills its buffer from
+    then on, so a stream started later began with stale samples followed by a jump.
+    """
+    result = rtlsdr.librtlsdr.rtlsdr_reset_buffer(sdr.dev_p)
+    if result < 0:
+        raise IOError(f"Could not reset the RTL-SDR sample buffer (code {result})")
 
 
 class UsbSampleReader:
@@ -85,7 +98,8 @@ class UsbSampleReader:
 
     def __init__(self, sdr):
         self._sdr = sdr
-        self._blocks: "queue.Queue[bytes]" = queue.Queue(maxsize=MAX_PENDING_BLOCKS)
+        # Each block comes with the number of samples dropped just before it.
+        self._blocks: "queue.Queue[Tuple[bytes, int]]" = queue.Queue(maxsize=MAX_PENDING_BLOCKS)
         # Blocks already taken off the queue but not yet handed out as a chunk.
         self._pending: List[bytes] = []
         self._pending_bytes = 0
@@ -93,8 +107,18 @@ class UsbSampleReader:
         self._error: Optional[BaseException] = None
         self._streaming = threading.Event()
         self._stopping = False
-        # Samples discarded because the worker loop did not keep up.
-        self.lost_samples = 0
+        # Samples discarded because the worker loop did not keep up. Counted separately
+        # on the reader thread and on the worker's, so neither needs a lock.
+        self._lost_on_arrival = 0
+        self._lost_on_read = 0
+        # Reader thread: samples dropped since the last block that was queued.
+        self._dropped_since_block = 0
+        # Worker thread: samples missing just before the next chunk.
+        self._gap_before_chunk = 0
+
+    @property
+    def lost_samples(self) -> int:
+        return self._lost_on_arrival + self._lost_on_read
 
     def start(self) -> None:
         self._thread = threading.Thread(target=self._run, name="rtlsdr-usb-reader", daemon=True)
@@ -102,6 +126,8 @@ class UsbSampleReader:
 
     def _run(self) -> None:
         try:
+            # Start from an empty buffer so the first chunk has no stale samples in it.
+            reset_usb_buffer(self._sdr)
             # Blocks until the read is cancelled or the device fails.
             self._sdr.read_bytes_async(self._on_block, USB_BLOCK_BYTES)
             if not self._stopping:
@@ -113,22 +139,40 @@ class UsbSampleReader:
         # librtlsdr reuses the buffer, so keep a copy.
         self._streaming.set()
         try:
-            self._blocks.put_nowait(bytes(raw))
+            self._blocks.put_nowait((bytes(raw), self._dropped_since_block))
+            self._dropped_since_block = 0
         except queue.Full:
-            self.lost_samples += len(raw) // 2
+            # Remember the hole so the next block that fits can say where it is.
+            dropped = len(raw) // 2
+            self._dropped_since_block += dropped
+            self._lost_on_arrival += dropped
 
     def read(self, num_samples: int, timeout: float = 0.5) -> Optional[np.ndarray]:
-        """Return the next num_samples samples, or None if they have not arrived in time."""
+        """Return the next num_samples samples, or None if they have not arrived in time.
+
+        A chunk never spans a hole in the stream; take_gap() tells how many samples are
+        missing just before the chunk returned here.
+        """
         needed = 2 * num_samples
         deadline = time.monotonic() + timeout
         while self._pending_bytes < needed:
             try:
-                block = self._blocks.get(timeout=max(deadline - time.monotonic(), 0))
+                block, dropped_before = self._blocks.get(
+                    timeout=max(deadline - time.monotonic(), 0)
+                )
             except queue.Empty:
                 if self._thread is None or not self._thread.is_alive():
                     # The stream is gone; pyrtlsdr has closed the device, so do not restart.
                     raise self._error or IOError("RTL-SDR stream is not running")
                 return None
+            if dropped_before:
+                # The samples held so far end at the hole and cannot fill a chunk, so
+                # they are given up too and the chunk starts after the hole.
+                partial = self._pending_bytes // 2
+                self._lost_on_read += partial
+                self._gap_before_chunk += partial + dropped_before
+                self._pending = []
+                self._pending_bytes = 0
             self._pending.append(block)
             self._pending_bytes += len(block)
 
@@ -137,6 +181,11 @@ class UsbSampleReader:
         self._pending = [rest] if rest else []
         self._pending_bytes = len(rest)
         return bytes_to_iq(data, needed)
+
+    def take_gap(self) -> int:
+        """Samples missing between the chunk read() last returned and the one before it."""
+        gap, self._gap_before_chunk = self._gap_before_chunk, 0
+        return gap
 
     def drain(self) -> None:
         """Discard buffered samples, for example those captured before a retune."""
@@ -148,10 +197,15 @@ class UsbSampleReader:
             except queue.Empty:
                 return
 
-    def stop(self) -> None:
+    def stop(self) -> bool:
+        """Cancel the read and wait for the reader thread; False if it is still running.
+
+        The thread is inside librtlsdr until the read returns, so the device must not
+        be closed while this reports False.
+        """
         thread = self._thread
         if thread is None or not thread.is_alive():
-            return
+            return True
         self._stopping = True
         # Cancelling before librtlsdr has started the read fails and closes the device.
         self._streaming.wait(1.0)
@@ -159,7 +213,8 @@ class UsbSampleReader:
             self._sdr.cancel_read_async()
         except Exception as e:
             logger.warning(f"Error cancelling the RTL-SDR read: {e}")
-        thread.join(2.0)
+        thread.join(READER_STOP_TIMEOUT)
+        return not thread.is_alive()
 
 
 def rtlsdr_worker_process(
@@ -451,6 +506,10 @@ def rtlsdr_worker_process(
                 # Remove DC offset
                 samples = remove_dc_offset(samples)
                 chunk_sample_count = len(samples)
+                if reader is not None:
+                    # Samples dropped before this chunk leave a hole in the numbering,
+                    # which is how the recorder and the decoders notice the loss.
+                    stream_sample_index += reader.take_gap()
                 chunk_id = stream_chunk_id
                 chunk_start_sample = stream_sample_index
                 stream_chunk_id += 1
@@ -553,15 +612,20 @@ def rtlsdr_worker_process(
 
     finally:
         # Stop streaming first so the device is not left running during the pause below.
-        if reader is not None:
-            reader.stop()
+        reader_stopped = reader.stop() if reader is not None else True
 
         # Sleep for 1 second to allow the main process to read the data queue messages
         time.sleep(1)
 
         # Clean up resources
         logger.info(f"Cleaning up resources for SDR {sdr_id}...")
-        if sdr:
+        if sdr and not reader_stopped:
+            # The reader thread is still inside librtlsdr. Closing now would free the
+            # USB handle under it; the handle is released when this process exits.
+            logger.error(
+                f"RTL-SDR reader for {sdr_id} did not stop; leaving the device open until exit"
+            )
+        elif sdr:
             try:
                 sdr.close()
                 logger.info(f"RTL-SDR device with id {sdr_id} closed")
