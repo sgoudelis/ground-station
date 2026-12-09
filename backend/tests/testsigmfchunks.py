@@ -32,7 +32,20 @@ class ChunkSink:
         self.chunks.append(chunk)
 
 
-def _play(monkeypatch, tmp_path, recorded_blocks, played_blocks, loop, full_for=()):
+class FftSink:
+    """FFT queue that takes every block."""
+
+    def __init__(self):
+        self.chunks = []
+
+    def full(self):
+        return False
+
+    def put_nowait(self, chunk):
+        self.chunks.append(chunk)
+
+
+def _play(monkeypatch, tmp_path, recorded_blocks, played_blocks, loop, full_for=(), fft=None):
     """Play a recording and return the chunks that reached the demodulator queue."""
     samples = np.arange(recorded_blocks * BLOCK, dtype=np.float32).astype(np.complex64)
     samples.tofile(tmp_path / "pass.sigmf-data")
@@ -70,7 +83,7 @@ def _play(monkeypatch, tmp_path, recorded_blocks, played_blocks, loop, full_for=
     stop_event = threading.Event()
     sink = ChunkSink(stop_event, played_blocks, full_for)
 
-    worker.sigmf_playback_worker_process(configs, messages, stop_event, None, sink)
+    worker.sigmf_playback_worker_process(configs, messages, stop_event, fft, sink)
 
     assert not [item for item in messages.queue if item["type"] == "error"]
     return sink.chunks
@@ -101,3 +114,15 @@ def test_numbering_carries_on_when_the_recording_loops(monkeypatch, tmp_path):
     assert [chunk["stream_start_sample"] for chunk in chunks] == [0, 1024, 2048, 3072, 4096]
     # The samples themselves start again from the top of the file.
     assert [int(chunk["samples"][0].real) for chunk in chunks] == [0, 1024, 0, 1024, 0]
+
+
+def test_fft_message_keeps_the_file_offset_when_the_recording_loops(monkeypatch, tmp_path):
+    fft = FftSink()
+    chunks = _play(monkeypatch, tmp_path, recorded_blocks=2, played_blocks=5, loop=True, fft=fft)
+
+    # Both queues see the same chunk numbers.
+    assert [chunk["stream_chunk_id"] for chunk in fft.chunks] == [0, 1, 2, 3, 4]
+    # The waterfall follows the position in the file, which starts again on a loop.
+    assert [chunk["stream_start_sample"] for chunk in fft.chunks] == [0, 1024, 0, 1024, 0]
+    # The demodulators get an offset that only ever grows.
+    assert [chunk["stream_start_sample"] for chunk in chunks] == [0, 1024, 2048, 3072, 4096]

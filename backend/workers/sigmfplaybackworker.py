@@ -353,6 +353,9 @@ def sigmf_playback_worker_process(
                 samples = parse_iq_samples(data, datatype)
                 samples = require_complex64(samples, source="sigmf-playback-worker")
                 samples_read = len(samples)
+                # Where this block starts in the file. It goes back on a seek or a loop,
+                # which is what the waterfall needs to follow the playback position.
+                file_start_sample = total_samples_read
                 total_samples_read += samples_read
 
                 # Number every block read, queued or not, so that consumers can tell
@@ -410,7 +413,9 @@ def sigmf_playback_worker_process(
                                         "sample_rate": sample_rate,
                                         "timestamp": timestamp,
                                         "stream_chunk_id": chunk_id,
-                                        "stream_start_sample": chunk_start_sample,
+                                        # File offset here; the demodulator message
+                                        # below carries the running stream offset.
+                                        "stream_start_sample": file_start_sample,
                                         "stream_sample_count": samples_read,
                                         "config": {
                                             "fft_size": fft_size,
