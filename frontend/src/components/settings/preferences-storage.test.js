@@ -18,9 +18,15 @@
  */
 
 import { describe, expect, test, vi } from 'vitest';
-import { clearAuthState, logoutUser } from '../auth/auth-slice.jsx';
+import { clearAuthState, loadAuthStatus, logoutUser } from '../auth/auth-slice.jsx';
 import { persistor, store } from '../common/store.jsx';
-import { setPreference } from './preferences-slice.jsx';
+import {
+    fetchPreferences,
+    fetchSystemPreferences,
+    setPreference,
+    updatePreferences,
+    updateSystemPreferences,
+} from './preferences-slice.jsx';
 
 const API_KEY_NAMES = [
     'stadia_maps_api_key',
@@ -78,6 +84,8 @@ describe('preferences after sign-out', () => {
         ['sign-out', () => ({ type: logoutUser.fulfilled.type })],
         ['sign-out that failed on the server', () => ({ type: logoutUser.rejected.type })],
         ['a dropped session', () => clearAuthState()],
+        ['a status reply for an expired session', () => loadAuthStatus.fulfilled({ authenticated: false }, 'status')],
+        ['a status request that failed', () => loadAuthStatus.rejected(null, 'status')],
     ])('%s blanks the API keys and keeps display settings', (_label, action) => {
         setApiKeys();
         store.dispatch(setPreference({ name: 'theme', value: 'light' }));
@@ -91,5 +99,80 @@ describe('preferences after sign-out', () => {
         expect(valueOf('language')).toBe('el_GR');
         // Idle, so the next sign-in fetches that user's values.
         expect(store.getState().preferences.status).toBe('idle');
+    });
+});
+
+describe('a session that is still valid', () => {
+    test('a status reply for a signed-in user keeps the API keys', () => {
+        setApiKeys();
+
+        store.dispatch(loadAuthStatus.fulfilled({ authenticated: true, user: { id: 1 } }, 'status'));
+
+        API_KEY_NAMES.forEach((name) => expect(valueOf(name)).toBe(`secret-${name}`));
+    });
+});
+
+describe('preference replies from a session that has ended', () => {
+    // A socket whose replies are held back until the test releases them.
+    const heldSocket = () => {
+        const replies = [];
+        return {
+            emit: (_event, _message, reply) => replies.push(reply),
+            release: (data) => replies.splice(0).forEach((reply) => reply({ success: true, data })),
+        };
+    };
+
+    const previousUserReply = [
+        { id: 7, name: 'gemini_api_key', value: 'secret-previous-user' },
+        { id: 8, name: 'language', value: 'fr_FR' },
+    ];
+
+    test.each([
+        ['fetch', fetchPreferences],
+        ['save', updatePreferences],
+        ['system fetch', fetchSystemPreferences],
+        ['system save', updateSystemPreferences],
+    ])('a pending %s cannot restore the keys after sign-out', async (_label, thunk) => {
+        const socket = heldSocket();
+        setApiKeys();
+        const pending = store.dispatch(thunk({ socket }));
+
+        store.dispatch({ type: logoutUser.fulfilled.type });
+        socket.release(previousUserReply);
+        await pending;
+
+        expect(JSON.stringify(store.getState().preferences)).not.toContain('secret-');
+        expect(store.getState().preferences.status).toBe('idle');
+        expect(store.getState().preferences.systemStatus).toBe('idle');
+    });
+
+    test('a late reply does not overwrite the next user\'s preferences', async () => {
+        const previous = heldSocket();
+        const pending = store.dispatch(fetchPreferences({ socket: previous }));
+        store.dispatch({ type: logoutUser.fulfilled.type });
+
+        // The next user signs in and their preferences load.
+        const next = heldSocket();
+        const loading = store.dispatch(fetchPreferences({ socket: next }));
+        next.release([{ id: 21, name: 'language', value: 'el_GR' }]);
+        await loading;
+
+        previous.release(previousUserReply);
+        await pending;
+
+        expect(valueOf('language')).toBe('el_GR');
+        expect(JSON.stringify(store.getState().preferences)).not.toContain('secret-');
+        expect(store.getState().preferences.status).toBe('succeeded');
+    });
+
+    test('a reply within the same session is still applied', async () => {
+        const socket = heldSocket();
+        const pending = store.dispatch(fetchPreferences({ socket }));
+        socket.release([{ id: 30, name: 'language', value: 'de_DE' }]);
+        await pending;
+
+        expect(valueOf('language')).toBe('de_DE');
+        expect(store.getState().preferences.activeRequestIds).toEqual([]);
+        expect(store.getState().preferences.abandonedRequestIds).toEqual([]);
     });
 });
