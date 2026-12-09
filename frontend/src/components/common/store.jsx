@@ -154,12 +154,16 @@ const preferencesStateReconciler = (inboundState, originalState) => {
         return originalState;
     }
 
-    // Merge: use original state but update theme value from localStorage
+    // Merge: use original state but update theme value from localStorage.
+    // The combined list is rebuilt from the user list whenever a preference changes
+    // or a session ends, so the theme goes into both or the rebuild resets it.
+    const withPersistedTheme = (preferences) => (preferences || []).map(pref =>
+        pref.name === 'theme' ? { ...pref, value: persistedTheme.value } : pref
+    );
     return {
         ...originalState,
-        preferences: originalState.preferences.map(pref =>
-            pref.name === 'theme' ? { ...pref, value: persistedTheme.value } : pref
-        )
+        userPreferences: withPersistedTheme(originalState.userPreferences),
+        preferences: withPersistedTheme(originalState.preferences)
     };
 };
 

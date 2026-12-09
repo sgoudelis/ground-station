@@ -18,7 +18,7 @@
  */
 
 import { describe, expect, test, vi } from 'vitest';
-import { clearAuthState, loadAuthStatus, logoutUser } from '../auth/auth-slice.jsx';
+import { clearAuthState, loadAuthStatus, loginUser, logoutUser } from '../auth/auth-slice.jsx';
 import { persistor, store } from '../common/store.jsx';
 import {
     fetchPreferences,
@@ -76,6 +76,28 @@ describe('preferences stored by an older build', () => {
         expect(localStorage.getItem('persist:preferences')).not.toContain('secret-');
         const theme = fresh.store.getState().preferences.preferences.find((pref) => pref.name === 'theme');
         expect(theme.value).toBe('light');
+    });
+});
+
+describe('a reload while signed out', () => {
+    test('the restored theme survives the auth status check', async () => {
+        localStorage.setItem('persist:preferences', JSON.stringify({
+            preferences: JSON.stringify([{ id: null, name: 'theme', value: 'light' }]),
+            _persist: JSON.stringify({ version: -1, rehydrated: true }),
+        }));
+
+        // A fresh copy of the store and slices, as on a page load.
+        vi.resetModules();
+        const fresh = await import('../common/store.jsx');
+        const freshAuth = await import('../auth/auth-slice.jsx');
+        await vi.waitFor(() => expect(fresh.persistor.getState().bootstrapped).toBe(true));
+        const theme = () => fresh.store.getState().preferences.preferences
+            .find((pref) => pref.name === 'theme').value;
+        expect(theme()).toBe('light');
+
+        fresh.store.dispatch(freshAuth.loadAuthStatus.fulfilled({ authenticated: false }, 'status'));
+
+        expect(theme()).toBe('light');
     });
 });
 
@@ -174,5 +196,61 @@ describe('preference replies from a session that has ended', () => {
         expect(valueOf('language')).toBe('de_DE');
         expect(store.getState().preferences.activeRequestIds).toEqual([]);
         expect(store.getState().preferences.abandonedRequestIds).toEqual([]);
+    });
+});
+
+describe('a signed-in account that changes without a sign-out', () => {
+    const heldSocket = () => {
+        const replies = [];
+        return {
+            emit: (_event, _message, reply) => replies.push(reply),
+            release: (data) => replies.splice(0).forEach((reply) => reply({ success: true, data })),
+        };
+    };
+    const statusFor = (id) => loadAuthStatus.fulfilled({ authenticated: true, user: { id } }, 'status');
+    const signedInAs = (id) => {
+        store.dispatch({ type: logoutUser.fulfilled.type });
+        store.dispatch(statusFor(id));
+    };
+
+    test.each([
+        ['an auth refresh', () => statusFor('second')],
+        ['a sign-in', () => loginUser.fulfilled({ user: { id: 'second' } }, 'login', {})],
+    ])('%s for another account drops the previous keys and pending replies', async (_label, action) => {
+        signedInAs('first');
+        setApiKeys();
+        const previous = heldSocket();
+        const pending = store.dispatch(fetchPreferences({ socket: previous }));
+
+        store.dispatch(action());
+        expect(JSON.stringify(store.getState().preferences)).not.toContain('secret-');
+
+        // The new account's preferences load, then the old account's reply arrives.
+        const next = heldSocket();
+        const loading = store.dispatch(fetchPreferences({ socket: next }));
+        next.release([{ id: 41, name: 'language', value: 'el_GR' }]);
+        await loading;
+        previous.release([
+            { id: 7, name: 'gemini_api_key', value: 'secret-previous-user' },
+            { id: 8, name: 'language', value: 'fr_FR' },
+        ]);
+        await pending;
+
+        expect(valueOf('language')).toBe('el_GR');
+        expect(JSON.stringify(store.getState().preferences)).not.toContain('secret-');
+    });
+
+    test('an auth refresh for the same account keeps the keys and pending replies', async () => {
+        signedInAs('first');
+        setApiKeys();
+        const socket = heldSocket();
+        const pending = store.dispatch(fetchPreferences({ socket }));
+
+        store.dispatch(statusFor('first'));
+        API_KEY_NAMES.forEach((name) => expect(valueOf(name)).toBe(`secret-${name}`));
+
+        socket.release([{ id: 50, name: 'language', value: 'it_IT' }]);
+        await pending;
+        expect(valueOf('language')).toBe('it_IT');
     });
 });

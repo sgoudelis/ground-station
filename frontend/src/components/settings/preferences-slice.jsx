@@ -18,7 +18,7 @@
  */
 
 import { createAsyncThunk, createSlice } from '@reduxjs/toolkit';
-import { clearAuthState, loadAuthStatus, logoutUser } from '../auth/auth-slice.jsx';
+import { clearAuthState, loadAuthStatus, loginUser, logoutUser, setupAdmin } from '../auth/auth-slice.jsx';
 
 const USER_DEFAULT_PREFERENCES = [
     { id: null, name: 'language', value: 'en_US' },
@@ -190,6 +190,21 @@ const forgetSecretPreferences = (state) => {
     // would put its values back, possibly into the next user's session.
     state.abandonedRequestIds = [...state.abandonedRequestIds, ...state.activeRequestIds];
     state.activeRequestIds = [];
+    state.sessionUser = null;
+};
+
+// Record who is signed in. A different account than before means the session changed
+// without a sign-out in between (signed in again in another tab, for example), so
+// the previous account's keys and its pending requests are dropped here too.
+const noteSignedInUser = (state, user) => {
+    const account = String(user?.id ?? user?.username ?? '');
+    if (!account) {
+        return;
+    }
+    if (state.sessionUser !== null && state.sessionUser !== account) {
+        forgetSecretPreferences(state);
+    }
+    state.sessionUser = account;
 };
 
 const trackRequest = (state, action) => {
@@ -224,6 +239,8 @@ const preferencesSlice = createSlice({
         // Preference requests waiting for a reply, and those a sign-out left behind.
         activeRequestIds: [],
         abandonedRequestIds: [],
+        // The account the loaded preferences belong to; null while signed out.
+        sessionUser: null,
     },
     reducers: {
         setPreference: (state, action) => {
@@ -255,7 +272,15 @@ const preferencesSlice = createSlice({
             .addCase(loadAuthStatus.fulfilled, (state, action) => {
                 if (!action.payload?.authenticated) {
                     forgetSecretPreferences(state);
+                    return;
                 }
+                noteSignedInUser(state, action.payload.user);
+            })
+            .addCase(loginUser.fulfilled, (state, action) => {
+                noteSignedInUser(state, action.payload?.user);
+            })
+            .addCase(setupAdmin.fulfilled, (state, action) => {
+                noteSignedInUser(state, action.payload?.user);
             })
             .addCase(loadAuthStatus.rejected, forgetSecretPreferences)
             .addCase(fetchPreferences.pending, (state, action) => {
