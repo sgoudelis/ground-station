@@ -259,6 +259,18 @@ def uhd_worker_process(
         # Whether RX is running, and how many restarts in a row have failed.
         stream_state = {"running": False, "restart_failures": 0}
 
+        # Where the next sample is expected on the device clock, in samples, and
+        # whether an overflow was reported since the last good read. Together they
+        # give the number of samples an overflow dropped.
+        device_clock = {"expected": None, "overflowed": False}
+
+        def device_sample_position(metadata, rate):
+            """Device-clock position of a read's first sample, or None without a timestamp."""
+            if not getattr(metadata, "has_time_spec", False):
+                return None
+            time_spec = metadata.time_spec
+            return time_spec.get_full_secs() * rate + time_spec.get_frac_secs() * rate
+
         def start_stream():
             command = uhd.types.StreamCMD(uhd.types.StreamMode.start_cont)
             command.stream_now = True
@@ -295,6 +307,9 @@ def uhd_worker_process(
             try:
                 yield
             finally:
+                # A deliberate pause is not an overflow: forget the expected position.
+                device_clock["expected"] = None
+                device_clock["overflowed"] = False
                 restart_stream()
 
         # Revision of an applied configuration whose acknowledgement is held back
@@ -325,6 +340,8 @@ def uhd_worker_process(
             "iq_chunks_out": 0,
             "read_errors": 0,
             "queue_drops": 0,
+            "overflows": 0,
+            "lost_samples": 0,
             "last_activity": None,
             "errors": 0,
             "cpu_percent": 0.0,
@@ -336,6 +353,13 @@ def uhd_worker_process(
         usb_overflow_reported = False
         stream_chunk_id = 0
         stream_sample_index = 0
+        # Overflows are summarised in one log line per interval, not one line each.
+        last_overflow_log = time.time()
+        overflows_logged = 0
+        # Samples lost just before the first sample of the chunk now being read.
+        lost_before_chunk = 0
+        # An overflow happened before the chunk now being read, whatever its size.
+        gap_before_chunk = False
 
         # CPU and memory monitoring
         process = psutil.Process()
@@ -620,6 +644,9 @@ def uhd_worker_process(
                 # for the GIL, which overflowed it at high sample rates.
                 samples_buffer = np.zeros((1, num_samples), dtype=np.complex64)
                 buffer_position = 0
+                # Set when an overflow ends this chunk early. Every chunk is then
+                # continuous: a loss always sits between two chunks, never inside one.
+                chunk_cut = False
 
                 # Queue the previous chunk only now, as the last step before recv().
                 # The queue feeder threads hold the GIL while they serialize it, so
@@ -660,7 +687,12 @@ def uhd_worker_process(
                             f"UHD receiver: {metadata.strerror()} (code {metadata.error_code})"
                         )
                         if metadata.error_code == uhd.types.RXMetadataErrorCode.overflow:
-                            logger.warning("Receiver overflow - skipping frame")
+                            stats["overflows"] += 1
+                            device_clock["overflowed"] = True
+                            if buffer_position > 0:
+                                # Deliver what was read before the loss as its own chunk.
+                                chunk_cut = True
+                                break
                             continue
                         logger.warning(f"Receiver error: {metadata.strerror()} - skipping frame")
                         buffer_position = 0
@@ -670,13 +702,41 @@ def uhd_worker_process(
                         continue
                     stats.pop("last_read_error", None)
 
+                    # Measure what an overflow dropped from the device timestamps.
+                    position = device_sample_position(metadata, actual_rate)
+                    if device_clock["overflowed"]:
+                        # Nothing of this chunk is stored yet, or the cut would have
+                        # ended it: the loss sits just before its first sample.
+                        lost = 0
+                        if position is not None and device_clock["expected"] is not None:
+                            lost = max(0, int(round(position - device_clock["expected"])))
+                        stats["lost_samples"] += lost
+                        lost_before_chunk += lost
+                        gap_before_chunk = True
+                        device_clock["overflowed"] = False
+                    device_clock["expected"] = (
+                        position + num_rx_samples if position is not None else None
+                    )
+
                     # The samples are already in place; a short read just advances.
                     buffer_position += num_rx_samples
 
                     stats["samples_read"] += num_rx_samples
                     stats["last_activity"] = time.time()
 
-                if buffer_position < num_samples:
+                now = time.time()
+                if now - last_overflow_log >= OVERFLOW_LOG_INTERVAL:
+                    if stats["overflows"] > overflows_logged:
+                        logger.warning(
+                            f"Receiver overflows: {stats['overflows'] - overflows_logged} in the "
+                            f"last {OVERFLOW_LOG_INTERVAL:.0f} s, {stats['overflows']} in total, "
+                            f"{stats['lost_samples']} samples lost in total"
+                        )
+                        overflows_logged = stats["overflows"]
+                    last_overflow_log = now
+
+                if buffer_position < num_samples and not chunk_cut:
+                    # Nothing is delivered; a measured loss stays with the next chunk.
                     logger.warning(
                         f"Not enough samples accumulated: {buffer_position}/{num_samples}"
                     )
@@ -687,9 +747,12 @@ def uhd_worker_process(
                 samples = require_complex64(samples, source="uhd-worker")
                 chunk_sample_count = len(samples)
                 chunk_id = stream_chunk_id
-                chunk_start_sample = stream_sample_index
+                # A loss before this chunk moves its start, so consumers see the jump.
+                chunk_lost_before, lost_before_chunk = lost_before_chunk, 0
+                chunk_follows_gap, gap_before_chunk = gap_before_chunk, False
+                chunk_start_sample = stream_sample_index + chunk_lost_before
                 stream_chunk_id += 1
-                stream_sample_index += chunk_sample_count
+                stream_sample_index = chunk_start_sample + chunk_sample_count
 
                 # Stream IQ data to consumers (FFT processor, demodulators, etc.)
                 # Broadcast to both queues so FFT and demodulation can work independently
@@ -712,6 +775,11 @@ def uhd_worker_process(
                         "stream_start_sample": chunk_start_sample,
                         "stream_sample_count": chunk_sample_count,
                     }
+                    if chunk_follows_gap:
+                        # Samples are missing just before this chunk. The count is 0
+                        # when the device gave no timestamps to measure the loss with.
+                        demod_message["stream_discontinuity"] = True
+                        demod_message["stream_lost_samples"] = chunk_lost_before
                     if iq_queue_fft is not None:
                         # The FFT queue (waterfall display) also carries the FFT settings.
                         iq_message = {
@@ -792,6 +860,9 @@ def uhd_worker_process(
 
         logger.info("UHD worker process terminated")
 
+
+# Seconds between the log lines that summarise receiver overflows.
+OVERFLOW_LOG_INTERVAL = 10.0
 
 # Restarts of the RX stream that may fail in a row before the worker gives up.
 MAX_STREAM_RESTART_ATTEMPTS = 3
