@@ -47,7 +47,7 @@ from handlers.entities import (
     vfo,
 )
 from handlers.routing import dispatch_request, handler_registry
-from handlers.socketauth import SOCKET_AUTH, SOCKET_TOKENS
+from handlers.socketauth import SOCKET_AUTH, SOCKET_TOKENS, get_setup_socket_generation
 from server import runtimestate
 from session.service import session_service
 from session.socketregistry import SESSIONS
@@ -119,16 +119,22 @@ def register_socketio_handlers(sio):
 
         logger.info(f"Client {sid} from {client_ip} connected")
 
-        setup_required = await authsvc.is_setup_required()
+        setup_generation = get_setup_socket_generation()
         token = authsvc.extract_socket_token(auth)
         if not token:
             # Browser clients now rely on HttpOnly auth cookies and cannot pass session tokens via JS.
             token = authsvc.extract_session_cookie_token(environ.get("HTTP_COOKIE"))
         auth_context = await authsvc.authenticate_token(token)
-        if not setup_required and auth_context is None:
-            logger.warning(f"Rejecting unauthenticated socket connection sid={sid}")
-            return False
+        if auth_context is None:
+            # Authorization may have overlapped setup completion. Read fresh state,
+            # and reject even a stale DB result if cleanup ran while we were waiting.
+            setup_required = await authsvc.is_setup_required(force_refresh=True)
+            if not setup_required or setup_generation != get_setup_socket_generation():
+                logger.warning(f"Rejecting unauthenticated socket connection sid={sid}")
+                return False
 
+        # No await between the setup gate and registration: a later cleanup sweep
+        # must see this socket, or its generation change above must reject it.
         if auth_context:
             # Keep token cache only for sessions that have been successfully authenticated.
             # Setup-mode sockets can arrive with stale cookies from deleted users; retaining

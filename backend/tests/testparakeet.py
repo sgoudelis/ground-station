@@ -199,6 +199,32 @@ def test_manager_starts_keyless_parakeet_worker(monkeypatch, tmp_path):
     assert worker.kwargs["service_url"] == "https://example.test/parakeet"
 
 
+@pytest.mark.parametrize(
+    "provider, worker_class",
+    [("gemini", "GeminiTranscriptionWorker"), ("deepgram", "DeepgramTranscriptionWorker")],
+)
+def test_manager_passes_the_configured_key_to_the_worker(monkeypatch, provider, worker_class):
+    class Broadcaster:
+        def subscribe(self, _key, maxsize):
+            return queue.Queue()
+
+    class Worker:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+
+        def start(self):
+            return None
+
+    monkeypatch.setattr(managermodule, worker_class, Worker)
+    processes = {"sdr": {"broadcasters": {"audio_session_vfo1": Broadcaster()}}}
+    manager = managermodule.TranscriptionManager(processes, None, None)
+    getattr(manager, f"set_{provider}_api_key")(f"{provider}-key")
+
+    assert manager.start_transcription("sdr", "session", 1, provider=provider)
+    worker = processes["sdr"]["transcription_consumers"]["session"][1]["instance"]
+    assert worker.kwargs["api_key"] == f"{provider}-key"
+
+
 @pytest.mark.unit
 def test_manager_rejects_parakeet_without_configured_url(monkeypatch):
     monkeypatch.setattr(managermodule.arguments, "parakeet_url", "")

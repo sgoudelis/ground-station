@@ -50,10 +50,11 @@ from tracker.runner import (
     get_all_tracker_managers,
     get_existing_tracker_manager,
     get_tracker_instances_payload,
-    get_tracker_manager,
 )
 
 logger = logging.getLogger("hardware-handler")
+
+TRACKER_NOT_AVAILABLE_MESSAGE = "The selected tracker is not available"
 
 # Eleven USB factories finish within the former 35s scan budget even if each
 # stalls. Separate processes also bound hangs while opening a discovered radio.
@@ -639,7 +640,16 @@ async def nudge_rotator(sio: Any, data: Optional[Dict], logger: Any, sid: str) -
             "message": "tracker_id is required",
             "data": None,
         }
-    manager = get_tracker_manager(tracker_id)
+    # Look up only: creating a manager here would start a tracker process for
+    # any id a client makes up.
+    manager = get_existing_tracker_manager(tracker_id)
+    if manager is None:
+        return {
+            "success": False,
+            "error": "tracker_not_available",
+            "message": TRACKER_NOT_AVAILABLE_MESSAGE,
+            "data": None,
+        }
     manager.send_command(cmd, data=None)
     return {"success": True, "data": None}
 
@@ -702,7 +712,7 @@ async def _move_rotator(sio: Any, data: Optional[Dict], logger: Any, sid: str) -
         return {
             "success": False,
             "error": "tracker_not_available",
-            "message": "The selected tracker is not available",
+            "message": TRACKER_NOT_AVAILABLE_MESSAGE,
             "data": None,
         }
     tracker_instances = get_tracker_instances_payload().get("instances", [])
@@ -833,7 +843,7 @@ async def _stop_rotator(sio: Any, data: Optional[Dict], logger: Any, sid: str) -
         return {
             "success": False,
             "error": "tracker_not_available",
-            "message": "The selected tracker is not available",
+            "message": TRACKER_NOT_AVAILABLE_MESSAGE,
             "data": None,
         }
     tracker_instances = get_tracker_instances_payload().get("instances", [])

@@ -394,14 +394,20 @@ def test_retunes_and_queue_gaps_reset_receiver_before_changing_metadata(
     assert decoder.active_type == (None if family == "auto" else family)
     assert len(starts) == 2
     assert decoder.stats["iq_discontinuities"] == 1
+    # Samples dropped before the broadcaster leave the sequence whole but are flagged.
+    decoder._process_iq({**message, "iq_sequence": 5, "discontinuity": True})
+    assert len(starts) == 3
+    assert decoder.stats["iq_discontinuities"] == 2
+    decoder._process_iq({**message, "iq_sequence": 6})
+    assert len(starts) == 3
     decoder._process_iq(
         {
             **message,
-            "iq_sequence": 5,
+            "iq_sequence": 7,
             "vfo_states": {1: {**message["vfo_states"][1], "center_freq": 403_010_000}},
         }
     )
-    assert len(starts) == 3
+    assert len(starts) == 4
     assert starts[-1]["center_freq"] == 403_010_000
 
 

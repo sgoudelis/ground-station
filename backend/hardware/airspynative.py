@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import ctypes
 import ctypes.util
+import math
 from dataclasses import dataclass
 from typing import Callable, Iterable, List, Optional
 
@@ -92,6 +93,23 @@ class AirspyhfTransfer(ctypes.Structure):
 
 
 AirspyhfCallback = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.POINTER(AirspyhfTransfer))
+
+
+# Both libraries take the frequency as an unsigned 32-bit number of hertz.
+MAX_FREQUENCY_HZ = 0xFFFFFFFF
+
+
+def _frequency_argument(frequency_hz: float, context: str) -> ctypes.c_uint32:
+    """Refuse a frequency that does not fit, which ctypes would wrap without an error."""
+    # NaN and infinity cannot be converted at all; refuse them the same way.
+    if not math.isfinite(frequency_hz):
+        raise AirspyNativeError(f"{context} failed: {frequency_hz} is not a frequency")
+    value = int(frequency_hz)
+    if not 0 <= value <= MAX_FREQUENCY_HZ:
+        raise AirspyNativeError(
+            f"{context} failed: {value} Hz is outside 0 to {MAX_FREQUENCY_HZ} Hz"
+        )
+    return ctypes.c_uint32(value)
 
 
 def _raise_if_error(code: int, context: str) -> None:
@@ -308,12 +326,10 @@ class AirspyDevice:
             "set Airspy samplerate",
         )
 
-    def set_frequency(self, frequency_hz: int) -> None:
+    def set_frequency(self, frequency_hz: float) -> None:
+        frequency = _frequency_argument(frequency_hz, "set Airspy frequency")
         lib = _get_airspy_lib()
-        _raise_if_not_success(
-            lib.airspy_set_freq(self.handle, ctypes.c_uint32(int(frequency_hz))),
-            "set Airspy frequency",
-        )
+        _raise_if_not_success(lib.airspy_set_freq(self.handle, frequency), "set Airspy frequency")
 
     def set_sensitivity_gain(self, value: int) -> None:
         lib = _get_airspy_lib()
@@ -432,11 +448,11 @@ class AirspyhfDevice:
             "set AirspyHF samplerate",
         )
 
-    def set_frequency(self, frequency_hz: int) -> None:
+    def set_frequency(self, frequency_hz: float) -> None:
+        frequency = _frequency_argument(frequency_hz, "set AirspyHF frequency")
         lib = _get_airspyhf_lib()
         _raise_if_not_success(
-            lib.airspyhf_set_freq(self.handle, ctypes.c_uint32(int(frequency_hz))),
-            "set AirspyHF frequency",
+            lib.airspyhf_set_freq(self.handle, frequency), "set AirspyHF frequency"
         )
 
     def set_hf_agc(self, enabled: bool) -> None:

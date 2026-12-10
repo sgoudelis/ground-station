@@ -452,7 +452,8 @@ async def delete_satellite_tle_sources(
     transmitters, and orbits are deleted only if no remaining source lists them.
     """
     try:
-        assert isinstance(satellite_tle_source_ids, list), "TLE source list must be a list"
+        if not isinstance(satellite_tle_source_ids, list):
+            raise ValueError("TLE source list must be a list")
 
         source_ids = convert_strings_to_uuids(satellite_tle_source_ids)
 

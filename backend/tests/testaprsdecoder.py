@@ -6,6 +6,7 @@ from pathlib import Path
 
 import numpy as np
 
+from demodulators import aprsdecoder
 from demodulators.aprsdecoder import APRSDecoder, APRSFlowgraph, DecoderStatus
 from pipeline.config.decoderconfig import DecoderConfig
 from pipeline.registries.decoderregistry import DecoderRegistry
@@ -138,6 +139,54 @@ def test_chunked_sdr_translation_and_decimation_preserve_aprs_frame(tmp_path):
 
     assert len(packets) == 1
     assert b"GROUND-STATION-RAW-IQ" in packets[0][0]
+
+
+class _StopWhenEmpty(queue.Queue):
+    """Hands out the queued IQ messages, then stops the decoder that reads them."""
+
+    running = None
+
+    def get(self, block=True, timeout=None):
+        if self.empty():
+            self.running.value = 0
+        return super().get(block, timeout)
+
+
+def test_frame_arriving_through_the_iq_queue_is_decoded(tmp_path, monkeypatch):
+    monkeypatch.setattr(aprsdecoder, "HAS_SETPROCTITLE", False)
+    sdr_sample_rate = 240_000
+    sdr_center = 145_800_000
+    offset = 43_210
+    baseband = _aprs_iq(sdr_sample_rate)
+    sample_indices = np.arange(len(baseband))
+    offset_iq = baseband * np.exp(2j * np.pi * offset * sample_indices / sdr_sample_rate)
+    vfo_state = {"active": True, "center_freq": sdr_center + offset, "bandwidth": 12_500}
+    iq_queue, data_queue = _StopWhenEmpty(), queue.Queue()
+    for start in range(0, len(offset_iq), 16_384):
+        iq_queue.put(
+            {
+                "samples": offset_iq[start : start + 16_384],
+                "center_freq": sdr_center,
+                "sample_rate": sdr_sample_rate,
+                "vfo_states": {1: vfo_state},
+            }
+        )
+    decoder = APRSDecoder(
+        iq_queue,
+        data_queue,
+        "test-session",
+        DecoderConfig(baudrate=1200, framing="aprs", config_source="test"),
+        output_dir=str(tmp_path),
+        vfo=1,
+    )
+    iq_queue.running = decoder.running
+
+    decoder.run()
+
+    messages = [data_queue.get_nowait() for _ in range(data_queue.qsize())]
+    outputs = [message for message in messages if message["type"] == "decoder-output"]
+    assert len(outputs) == 1
+    assert b"GROUND-STATION-RAW-IQ" in Path(outputs[0]["output"]["filepath"]).read_bytes()
 
 
 def test_aprs_registry_uses_raw_iq_without_internal_audio_demodulator():

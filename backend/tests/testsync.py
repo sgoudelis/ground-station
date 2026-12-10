@@ -7,6 +7,7 @@
 
 """Unit tests for the orbital synchronization control flow."""
 
+import asyncio
 import copy
 import logging
 import uuid
@@ -166,3 +167,107 @@ async def test_sync_imports_orbit_and_completes_with_metadata_unavailable(db_ses
     assert state.last_http_status == 200
     assert emitted[-1]["success"] is True
     assert emitted[-1]["stats"]["satellites_processed"] == 1
+
+
+def _ignore_state(_state):
+    """Progress callback for tests that do not look at the reported state."""
+
+
+async def _prepare_single_source_sync(db_session, monkeypatch, transmitter_import):
+    """Set up a sync of one source with one new satellite; returns the session's close calls."""
+    source = OrbitalSources(
+        id=uuid.uuid4(),
+        name="Cancel source",
+        identifier="cancel-source",
+        url="https://example.test/orbits",
+        format="3le",
+        provider="generic_http",
+        adapter="http_3le",
+        enabled=True,
+    )
+    await db_session.merge(source)
+    await db_session.commit()
+
+    async def fetch_sources(_session):
+        return {"success": True, "data": [_source_payload(source)]}
+
+    async def fetch_orbits(_source, _pool):
+        return [
+            {
+                "norad_id": 44002,
+                "name": "Second test satellite",
+                "line1": "1 44002U 00000A   26001.00000000  .00000000  00000-0  00000-0 0  9991",
+                "line2": "2 44002  51.0000 000.0000 0000000   0.0000   0.0000 15.00000000000001",
+                "model_kind": "tle",
+                "source_id": str(source.id),
+            }
+        ]
+
+    async def fetch_metadata(_url, _pool):
+        return _Response("[]")
+
+    async def no_removed_items(**_kwargs):
+        return {"satellites": [], "transmitters": []}
+
+    async def no_tinygs_transmitters(_pool):
+        return []
+
+    closes = []
+
+    async def record_close():
+        # The fixture owns the session, so only note that the sync released it.
+        closes.append(True)
+
+    monkeypatch.setattr(logic, "fetch_orbital_source", fetch_sources)
+    monkeypatch.setattr(logic, "async_fetch_source_orbit_records", fetch_orbits)
+    monkeypatch.setattr(logic, "async_fetch", fetch_metadata)
+    monkeypatch.setattr(logic, "update_satellite_group_with_removal_detection", no_removed_items)
+    monkeypatch.setattr(logic, "import_gr_satellites_transmitters", transmitter_import)
+    monkeypatch.setattr(logic, "import_satdump_transmitters", transmitter_import)
+    monkeypatch.setattr(logic, "fetch_tinygs_transmitters", no_tinygs_transmitters)
+    monkeypatch.setattr(logic, "get_all_tracker_managers", lambda: {})
+    monkeypatch.setattr(db_session, "close", record_close)
+    return closes
+
+
+@pytest.mark.asyncio
+async def test_sync_cancelled_while_saving_stays_cancelled(db_session, monkeypatch):
+    async def cancelled_import(**_kwargs):
+        # The task is cancelled part-way through the database work, as at shutdown.
+        raise asyncio.CancelledError()
+
+    closes = await _prepare_single_source_sync(db_session, monkeypatch, cancelled_import)
+    notified = []
+    monkeypatch.setattr(logic, "spawn", notified.append)
+
+    sync_logger = logging.getLogger(__name__)
+
+    # The cancellation must reach the caller and not turn into a failed-sync result.
+    with pytest.raises(asyncio.CancelledError):
+        await logic.synchronize_satellite_data_internal(db_session, sync_logger, _ignore_state)
+
+    assert closes == [True]
+    assert notified == []
+
+
+@pytest.mark.asyncio
+async def test_completed_sync_notifies_trackers_and_closes_the_session(db_session, monkeypatch):
+    async def no_transmitter_import(**_kwargs):
+        return {"success": True}
+
+    closes = await _prepare_single_source_sync(db_session, monkeypatch, no_transmitter_import)
+    notified = []
+
+    def record_spawn(coroutine):
+        notified.append(coroutine)
+        coroutine.close()
+
+    monkeypatch.setattr(logic, "spawn", record_spawn)
+
+    result = await logic.synchronize_satellite_data_internal(
+        db_session, logging.getLogger(__name__), lambda _state: None
+    )
+
+    assert result is True
+    assert len(notified) == 1
+    assert closes == [True]
