@@ -26,13 +26,13 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, AsyncIterator, Dict, Optional, Set
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 import socketio
 from engineio.payload import Payload
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.security import HTTPBearer
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import func, select
@@ -43,6 +43,7 @@ from calendars.external import external_events
 from celestial.syncstate import hydrate_celestial_sync_state
 from common import apitokens
 from common import auth as authsvc
+from common import oidc
 from common.arguments import arguments
 from common.audio_queue_config import get_audio_queue_config
 from common.events import Subscription, public_events, rig_status, rotator_status
@@ -132,6 +133,11 @@ FULL_RESTORE_MAX_FILE_SIZE_BYTES = 1024 * 1024 * 1024  # 1GB
 AUTH_REQUEST_MAX_BODY_BYTES = 64 * 1024
 AUTH_COOKIE_MAX_AGE_DEFAULT_SECONDS = 15 * 24 * 60 * 60
 AUTH_COOKIE_MAX_AGE_KEEP_ACTIVE_SECONDS = 365 * 24 * 60 * 60
+AUTH_COOKIE_MAX_AGE_OIDC_SECONDS = authsvc.OIDC_SESSION_TTL_DAYS * 24 * 60 * 60
+# Short-lived cookie binding a provider redirect to the browser that started it.
+OIDC_FLOW_COOKIE_NAME = "gs_oidc_flow"
+OIDC_FLOW_COOKIE_PATH = "/api/auth/oidc"
+OIDC_CALLBACK_PATH = "/api/auth/oidc/callback"
 EVENT_STREAM_CHECK_INTERVAL_SECONDS = 15
 
 # At the top of the file, add a global to track background tasks
@@ -642,12 +648,17 @@ async def auth_status(request: Request):
         allow_cookie_token=True,
         touch_last_seen=False,
     )
+    user = dict(auth_context) if auth_context else None
+    if user:
+        user.update(await authsvc.get_sign_in_methods(user.get("user_id")))
     return {
         "setup_required": setup_required,
         "setup_mode": setup_mode,
         "authenticated": bool(auth_context),
-        "user": auth_context,
+        "user": user,
         "station": station_identity,
+        # Only whether the button should show: never the issuer or client details.
+        "oidc_enabled": oidc.is_configured(oidc.current_config()),
     }
 
 
@@ -777,7 +788,153 @@ async def auth_logout(request: Request, response: Response):
 async def auth_me(request: Request):
     """Return the current user's session context. Requires a valid browser login."""
     auth_context = await _require_request_auth(request, require_auth=True, require_admin=False)
-    return {"success": True, "data": auth_context}
+    data = dict(auth_context or {})
+    data.update(await authsvc.get_sign_in_methods(data.get("user_id")))
+    return {"success": True, "data": data}
+
+
+# --- Sign-in through an OpenID Connect provider ------------------------------------------
+
+
+def _oidc_redirect_uri(request: Request) -> str:
+    # Always a fixed in-app path; only the scheme and host can vary.
+    base_url = oidc.redirect_base_url() or str(request.base_url).rstrip("/")
+    return f"{base_url}{OIDC_CALLBACK_PATH}"
+
+
+def _clear_oidc_flow_cookie(response: Response, request: Request) -> None:
+    response.delete_cookie(
+        key=OIDC_FLOW_COOKIE_NAME,
+        path=OIDC_FLOW_COOKIE_PATH,
+        samesite="lax",
+        secure=_auth_cookie_secure(request),
+    )
+
+
+def _oidc_failure_status(code: str) -> int:
+    if code == authsvc.OIDC_ERROR_SESSION_REQUIRED:
+        return 401
+    if code == oidc.ERROR_DISABLED:
+        return 404
+    if code == oidc.ERROR_PROVIDER:
+        return 502
+    if code == oidc.ERROR_BUSY:
+        return 429
+    return 400
+
+
+@app.post(
+    "/api/auth/oidc/start", summary="Start sign-in through the provider", include_in_schema=False
+)
+async def auth_oidc_start(request: Request, response: Response):
+    """Send `intent` (`signin`, `link` or `reauth`) as JSON; returns the provider URL to open."""
+    payload = await _read_auth_payload(request)
+    intent = str(payload.get("intent") or oidc.INTENT_SIGNIN)
+    config = oidc.current_config()
+
+    if not oidc.is_configured(config):
+        raise HTTPException(status_code=404, detail=oidc.ERROR_DISABLED)
+    if await authsvc.is_setup_required():
+        raise HTTPException(status_code=400, detail=authsvc.OIDC_ERROR_SETUP_REQUIRED)
+
+    user_id = session_id = None
+    if intent in (oidc.INTENT_LINK, oidc.INTENT_REAUTH):
+        # The session cookie will not come back with the provider's redirect
+        # (SameSite=Strict), so remember who asked now.
+        auth_context = await _require_request_auth(
+            request, require_auth=False, touch_last_seen=False
+        )
+        if not auth_context:
+            raise HTTPException(status_code=401, detail=authsvc.OIDC_ERROR_SESSION_REQUIRED)
+        user_id = auth_context.get("user_id")
+        session_id = auth_context.get("session_id")
+
+    try:
+        flow_id, authorization_url = await oidc.begin(
+            config,
+            intent,
+            _oidc_redirect_uri(request),
+            user_id=user_id,
+            session_id=session_id,
+            client=_client_ip_from_request(request) or "",
+        )
+    except oidc.OidcError as exc:
+        logger.warning("Provider sign-in could not start: %s (%s)", exc.code, exc.reason)
+        raise HTTPException(status_code=_oidc_failure_status(exc.code), detail=exc.code) from None
+
+    response.set_cookie(
+        key=OIDC_FLOW_COOKIE_NAME,
+        value=flow_id,
+        max_age=oidc.FLOW_LIFETIME_SECONDS,
+        httponly=True,
+        # Lax, unlike the session cookie: it must come back on the provider's redirect.
+        samesite="lax",
+        secure=_auth_cookie_secure(request),
+        path=OIDC_FLOW_COOKIE_PATH,
+    )
+    return {"authorization_url": authorization_url}
+
+
+async def _finish_oidc_flow(request: Request) -> Dict[str, Any]:
+    """Validate the provider's answer and run the flow's intent. Never raises OidcError."""
+    flow_id = request.cookies.get(OIDC_FLOW_COOKIE_NAME)
+    params = request.query_params
+    try:
+        # Taken out first: a flow is single use whatever happens next.
+        flow = oidc.pop_flow(flow_id)
+        if params.get("error"):
+            # The person cancelled at the provider, or the provider refused the request.
+            if params.get("error") == "access_denied":
+                return {"success": False, "error_code": oidc.ERROR_CANCELLED}
+            raise oidc.OidcError(oidc.ERROR_PROVIDER, "authorization_error")
+        config = oidc.current_config()
+        identity = await oidc.complete(config, flow, params.get("code"), params.get("state"))
+    except oidc.OidcError as exc:
+        logger.warning("Provider sign-in refused: %s (%s)", exc.code, exc.reason)
+        return {"success": False, "error_code": exc.code}
+
+    client_ip = _client_ip_from_request(request)
+    user_agent = request.headers.get("user-agent")
+    if flow.intent == oidc.INTENT_LINK:
+        result = await authsvc.oidc_link_identity(flow.user_id, flow.session_id, identity)
+    elif flow.intent == oidc.INTENT_REAUTH:
+        result = await authsvc.oidc_reauthenticate(
+            flow.user_id, flow.session_id, identity, client_ip=client_ip, user_agent=user_agent
+        )
+    else:
+        result = await authsvc.oidc_sign_in(
+            identity,
+            oidc.resolve_role(config, identity.groups),
+            client_ip=client_ip,
+            user_agent=user_agent,
+        )
+    if not result.get("success"):
+        logger.warning("Provider sign-in refused: %s", result.get("error_code"))
+    result["intent"] = flow.intent
+    return result
+
+
+@app.get(OIDC_CALLBACK_PATH, summary="Return from the provider", include_in_schema=False)
+async def auth_oidc_callback(request: Request):
+    """The provider sends the browser here; it always ends with a redirect into the app."""
+    result = await _finish_oidc_flow(request)
+    if result.get("success"):
+        query = {"oidc": result["intent"]}
+    else:
+        # Only a short code: the sign-in screen turns it into a translated message.
+        query = {"oidc_error": str(result.get("error_code") or oidc.ERROR_PROVIDER)}
+
+    response = RedirectResponse(url=f"/?{urlencode(query)}", status_code=303)
+    _clear_oidc_flow_cookie(response, request)
+    token = authsvc.extract_cookie_token(result.get("token"))
+    if result.get("success") and token:
+        _set_auth_session_cookie(
+            response=response,
+            request=request,
+            token=token,
+            max_age_seconds=AUTH_COOKIE_MAX_AGE_OIDC_SECONDS,
+        )
+    return response
 
 
 @app.get(

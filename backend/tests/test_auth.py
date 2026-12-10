@@ -18,18 +18,20 @@
 import asyncio
 import threading
 import time
+import uuid
 from datetime import timedelta
 
 import pytest
 import pytest_asyncio
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from common import auth
 from common.loginthrottle import LOGIN_ATTEMPT_LIMIT, LOGIN_ATTEMPT_WINDOW_SECONDS
 from crud import preferences as preferencescrud
 from db import _create_engine
-from db.models import Base, Locations, Preferences, PreferenceScope
+from db.models import Base, Locations, Preferences, PreferenceScope, UserIdentities
 
 
 @pytest.fixture
@@ -505,6 +507,8 @@ def test_operator_cannot_run_admin_only_commands():
     assert auth.is_command_allowed_for_role("update-preferences", "operator") is True
     assert auth.is_command_allowed_for_role("update-system-preferences", "operator") is False
     assert auth.is_command_allowed_for_role("update-app-config", "operator") is False
+    assert auth.is_command_allowed_for_role("test-oidc-connection", "operator") is False
+    assert auth.is_command_allowed_for_role("test-oidc-connection", "admin") is True
     assert auth.is_command_allowed_for_role("probe-sdr", "operator") is False
     assert auth.is_command_allowed_for_role("probe-sdr", "admin") is True
     assert auth.is_command_allowed_for_role("query-soapy-server", "operator") is False
@@ -648,3 +652,52 @@ async def test_password_reset_between_the_final_check_and_the_session_revokes_it
     new_password = await auth.login("operator1", "new-password789")
     assert old_password == {"success": False, "error": auth.INVALID_LOGIN_MESSAGE}
     assert new_password["success"] is True
+
+
+async def _add_identity(maker, user_id, issuer="https://idp.example", subject="sub-1"):
+    async with maker() as session:
+        session.add(UserIdentities(user_id=uuid.UUID(user_id), issuer=issuer, subject=subject))
+        await session.commit()
+
+
+@pytest.mark.asyncio
+async def test_delete_user_removes_identity_rows(patch_auth_session):
+    admin = await auth.bootstrap_admin("admin", "password123")
+    created = await auth.create_user("operator1", "password123", "operator")
+    assert created["success"] is True
+    await _add_identity(patch_auth_session, created["data"]["id"])
+
+    reply = await auth.delete_user(created["data"]["id"], actor_user_id=admin["user"]["id"])
+    assert reply["success"] is True
+
+    # Foreign keys are off in SQLite, so only the explicit delete keeps this table clean.
+    async with patch_auth_session() as session:
+        remaining = (await session.execute(select(UserIdentities))).scalars().all()
+    assert remaining == []
+
+
+@pytest.mark.asyncio
+async def test_identity_is_unique_per_issuer_and_subject(patch_auth_session):
+    await auth.bootstrap_admin("admin", "password123")
+    first = await auth.create_user("operator1", "password123", "operator")
+    second = await auth.create_user("operator2", "password123", "operator")
+    await _add_identity(patch_auth_session, first["data"]["id"])
+
+    # The same provider account cannot point at a second local user.
+    with pytest.raises(IntegrityError):
+        await _add_identity(patch_auth_session, second["data"]["id"])
+
+
+@pytest.mark.asyncio
+async def test_user_has_at_most_one_identity_per_issuer(patch_auth_session):
+    await auth.bootstrap_admin("admin", "password123")
+    created = await auth.create_user("operator1", "password123", "operator")
+    await _add_identity(patch_auth_session, created["data"]["id"], subject="sub-1")
+
+    with pytest.raises(IntegrityError):
+        await _add_identity(patch_auth_session, created["data"]["id"], subject="sub-2")
+
+    # A different provider is allowed.
+    await _add_identity(
+        patch_auth_session, created["data"]["id"], issuer="https://other.example", subject="sub-1"
+    )

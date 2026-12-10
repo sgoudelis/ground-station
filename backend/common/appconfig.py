@@ -48,7 +48,27 @@ DEFAULT_APP_CONFIG: Dict[str, Any] = {
     "celestial_periodic_sync_enabled": True,
     "celestial_periodic_sync_interval_minutes": 60,
     "celestial_sync_past_hours": 1,
+    # Optional sign-in through one OpenID Connect provider. Off by default.
+    "oidc_enabled": False,
+    "oidc_issuer_url": "",
+    "oidc_client_id": "",
+    "oidc_client_secret": "",
+    "oidc_admin_group": "",
+    "oidc_operator_group": "",
+    # Public address of this app, only needed when it cannot be derived from requests.
+    "oidc_redirect_base_url": "",
 }
+
+# Sign-in provider settings, read from the file only (no command-line flags).
+OIDC_CONFIG_KEYS = (
+    "oidc_enabled",
+    "oidc_issuer_url",
+    "oidc_client_id",
+    "oidc_client_secret",
+    "oidc_admin_group",
+    "oidc_operator_group",
+    "oidc_redirect_base_url",
+)
 
 
 def load_app_config(config_path: Path) -> Dict[str, Any]:

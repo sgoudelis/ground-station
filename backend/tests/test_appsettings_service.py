@@ -1,11 +1,13 @@
 # Copyright (c) 2026 Efstratios Goudelis
 
 import json
+from argparse import Namespace
 
 import pytest
 
 from common import appconfig, appsettings
 from common import arguments as arguments_module
+from handlers.entities import appsettings as appsettings_handlers
 
 
 def _write_json(path, payload):
@@ -262,3 +264,174 @@ def test_default_sync_urls_use_https(key):
     for defaults in (appconfig.DEFAULT_APP_CONFIG, vars(arguments_module.arguments)):
         assert defaults[key]
         assert all(url.startswith("https://") for url in defaults[key])
+
+
+# --- Sign-in provider settings ------------------------------------------------------------
+
+OIDC_SECRET_VALUE = "provider-client-secret-value"
+
+
+@pytest.fixture
+def oidc_runtime(monkeypatch):
+    """Restore the hot-applied provider settings after each test."""
+    for key in appconfig.OIDC_CONFIG_KEYS:
+        monkeypatch.setattr(
+            appsettings.arguments, key, appconfig.DEFAULT_APP_CONFIG[key], raising=False
+        )
+    monkeypatch.setattr(appsettings, "app_config_cli_overrides", set())
+
+
+def _enable_values(**overrides):
+    values = {
+        "oidc_enabled": True,
+        "oidc_issuer_url": "https://idp.example/application/o/gs/",
+        "oidc_client_id": "ground-station",
+        "oidc_client_secret": OIDC_SECRET_VALUE,
+        "oidc_operator_group": "gs-operators",
+    }
+    values.update(overrides)
+    return values
+
+
+def test_startup_log_text_leaves_secrets_out():
+    text = appsettings.describe_arguments(
+        Namespace(port=7000, oidc_client_secret=OIDC_SECRET_VALUE, secret_key="legacy-value")
+    )
+
+    assert OIDC_SECRET_VALUE not in text
+    assert "legacy-value" not in text
+    assert "port=7000" in text
+    assert "oidc_client_secret='***'" in text
+    assert "oidc_client_secret=''" in appsettings.describe_arguments(
+        Namespace(oidc_client_secret="")
+    )
+
+
+def test_client_secret_is_never_returned(tmp_path, oidc_runtime):
+    service = _build_service(tmp_path)
+    result = service.update(_enable_values())
+    assert result["success"] is True
+    assert OIDC_SECRET_VALUE not in json.dumps(result)
+
+    payload = service.get_payload()
+    assert payload["values"]["oidc_client_secret"] == ""
+    assert payload["secret_set"]["oidc_client_secret"] is True
+    assert OIDC_SECRET_VALUE not in json.dumps(payload)
+    # It is stored and applied, just never sent back.
+    assert _read_json(service.config_path)["oidc_client_secret"] == OIDC_SECRET_VALUE
+    assert appsettings.arguments.oidc_client_secret == OIDC_SECRET_VALUE
+
+
+def test_empty_secret_keeps_the_stored_one(tmp_path, oidc_runtime):
+    service = _build_service(tmp_path)
+    service.update(_enable_values())
+    result = service.update({"oidc_client_secret": "", "oidc_admin_group": "gs-admins"})
+    assert result["success"] is True
+    assert _read_json(service.config_path)["oidc_client_secret"] == OIDC_SECRET_VALUE
+
+
+def test_secret_is_cleared_only_explicitly(tmp_path, oidc_runtime):
+    service = _build_service(tmp_path)
+    service.update(_enable_values())
+    result = service.update({}, clear_secrets=["oidc_client_secret"])
+    assert result["success"] is True
+    assert _read_json(service.config_path)["oidc_client_secret"] == ""
+    assert service.get_payload()["secret_set"]["oidc_client_secret"] is False
+    # Only sensitive fields can be cleared this way.
+    assert service.update({}, clear_secrets=["oidc_client_id"])["success"] is False
+
+
+@pytest.mark.parametrize(
+    ("values", "field"),
+    [
+        (_enable_values(oidc_issuer_url=""), "oidc_issuer_url"),
+        (_enable_values(oidc_client_id=""), "oidc_client_id"),
+        (_enable_values(oidc_operator_group=""), "oidc_admin_group"),
+        (_enable_values(oidc_issuer_url="http://idp.example/"), "oidc_issuer_url"),
+        (_enable_values(oidc_issuer_url="https://u:p@idp.example/"), "oidc_issuer_url"),
+        (_enable_values(oidc_redirect_base_url="https://gs.example/app"), "oidc_redirect_base_url"),
+    ],
+)
+def test_provider_settings_are_validated(tmp_path, oidc_runtime, values, field):
+    service = _build_service(tmp_path)
+    result = service.update(values)
+    assert result["success"] is False
+    assert field in result["data"]["validation_errors"]
+    assert not service.config_path.exists()
+
+
+def test_localhost_http_issuer_is_allowed(tmp_path, oidc_runtime):
+    service = _build_service(tmp_path)
+    result = service.update(_enable_values(oidc_issuer_url="http://localhost:9000/o/gs/"))
+    assert result["success"] is True
+
+
+def test_provider_settings_can_be_saved_while_off(tmp_path, oidc_runtime):
+    service = _build_service(tmp_path)
+    assert service.update({"oidc_client_id": "ground-station"})["success"] is True
+
+
+def test_changing_provider_settings_resets_oidc_caches(tmp_path, oidc_runtime, monkeypatch):
+    service = _build_service(tmp_path)
+    calls = []
+    monkeypatch.setattr(appsettings.oidc, "reset_caches", lambda: calls.append(True))
+    service.update({"log_level": "DEBUG"})
+    assert calls == []
+    service.update(_enable_values())
+    assert calls == [True]
+
+
+async def test_update_handler_logs_keys_but_never_values(tmp_path, oidc_runtime, monkeypatch):
+    service = _build_service(tmp_path)
+    monkeypatch.setattr(appsettings_handlers, "app_settings_service", service)
+
+    class RecordingLogger:
+        def __init__(self):
+            self.lines = []
+
+        def debug(self, message, *args):
+            self.lines.append(message % args if args else message)
+
+    logger = RecordingLogger()
+    reply = await appsettings_handlers.update_app_config(
+        None, {"values": _enable_values()}, logger, "sid"
+    )
+    assert reply["success"] is True
+    assert OIDC_SECRET_VALUE not in json.dumps(reply)
+    assert logger.lines and all(OIDC_SECRET_VALUE not in line for line in logger.lines)
+
+    cleared = await appsettings_handlers.update_app_config(
+        None, {"values": {}, "clear_secrets": ["oidc_client_secret"]}, logger, "sid"
+    )
+    assert cleared["success"] is True
+    assert service.get_payload()["secret_set"]["oidc_client_secret"] is False
+
+
+async def test_connection_test_handler_reports_the_provider_or_the_reason(monkeypatch):
+    class Logger:
+        def info(self, *args):
+            pass
+
+    asked = []
+
+    async def _usable(issuer):
+        asked.append(issuer)
+        return {"issuer": issuer, "algorithms": ["RS256"]}
+
+    monkeypatch.setattr(appsettings_handlers.oidc, "check_provider", _usable)
+    # The address is taken from the request, so it can be tested before it is saved.
+    reply = await appsettings_handlers.check_oidc_connection(
+        None, {"issuer_url": " https://idp.example/ "}, Logger(), "sid"
+    )
+    assert reply == {
+        "success": True,
+        "data": {"issuer": "https://idp.example/", "algorithms": ["RS256"]},
+    }
+    assert asked == ["https://idp.example/"]
+
+    async def _refused(issuer):
+        raise appsettings_handlers.oidc.OidcError("provider_error", "discovery_issuer_mismatch")
+
+    monkeypatch.setattr(appsettings_handlers.oidc, "check_provider", _refused)
+    reply = await appsettings_handlers.check_oidc_connection(None, None, Logger(), "sid")
+    assert reply == {"success": False, "error": "discovery_issuer_mismatch"}

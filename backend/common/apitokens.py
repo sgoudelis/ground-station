@@ -10,11 +10,22 @@ from typing import Any, Optional
 
 from sqlalchemy import and_, func, select
 
-from common.auth import verify_password
+from common.auth import has_usable_password, verify_password
 from db import AsyncSessionLocal
-from db.models import ApiTokens, Users
+from db.models import ApiTokens, AuthSessions, Users
 
 TOKEN_PREFIX = "gs_pat_"
+# Accounts without a password confirm token creation by signing in at their provider
+# again; the browser session must have been created this recently.
+FRESH_SESSION_MINUTES = 5
+
+
+class ReauthRequired(ValueError):
+    """The account has no password: confirm through the sign-in provider first."""
+
+    error_code = "reauth_required"
+
+
 MAX_ACTIVE_TOKENS = 50
 EXPIRY_DAYS = {30, 90, 365}
 SCOPES = {
@@ -95,6 +106,7 @@ async def create_token(
     name: str,
     scopes: list[str],
     expires_in_days: Optional[int] = 365,
+    session_id: Optional[str] = None,
 ) -> dict[str, Any]:
     name = _validate_name(name)
     granted_scopes = _validate_scopes(scopes)
@@ -109,9 +121,14 @@ async def create_token(
         ).scalar_one_or_none()
         if user is None or not user.is_active:
             raise ValueError("Active account required.")
-        if user.locked_until and user.locked_until > now:
+        if not has_usable_password(user.password_hash):
+            # No password to type: require a browser session that was just created by a
+            # fresh provider sign-in. The password lockout does not apply here.
+            if not await _is_fresh_session(session, owner_id, session_id, now):
+                raise ReauthRequired("Confirm with your sign-in provider to create a token.")
+        elif user.locked_until and user.locked_until > now:
             raise ValueError("Account temporarily locked. Try again later.")
-        if not verify_password(password, user.password_hash):
+        elif not verify_password(password, user.password_hash):
             # Reuse the login lockout counter so a stolen browser session cannot
             # be used to make unlimited password guesses on this endpoint.
             user.failed_login_count = int(user.failed_login_count or 0) + 1
@@ -120,8 +137,9 @@ async def create_token(
                 user.locked_until = now + timedelta(minutes=10)
             await session.commit()
             raise ValueError("Incorrect password.")
-        user.failed_login_count = 0
-        user.locked_until = None
+        else:
+            user.failed_login_count = 0
+            user.locked_until = None
 
         active_count = (
             await session.execute(
@@ -154,6 +172,30 @@ async def create_token(
         session.add(row)
         await session.commit()
         return {"token": raw_token, "data": _serialize(row)}
+
+
+async def _is_fresh_session(
+    session: Any, owner_id: uuid.UUID, session_id: Optional[str], now: datetime
+) -> bool:
+    if not session_id:
+        return False
+    try:
+        parsed_id = uuid.UUID(str(session_id))
+    except ValueError:
+        return False
+    row = (
+        await session.execute(
+            select(AuthSessions).where(
+                and_(
+                    AuthSessions.id == parsed_id,
+                    AuthSessions.user_id == owner_id,
+                    AuthSessions.revoked_at.is_(None),
+                    AuthSessions.expires_at > now,
+                )
+            )
+        )
+    ).scalar_one_or_none()
+    return row is not None and now - row.created_at <= timedelta(minutes=FRESH_SESSION_MINUTES)
 
 
 async def rename_token(user_id: str, token_id: str, name: str) -> Optional[dict[str, Any]]:

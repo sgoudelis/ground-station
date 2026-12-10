@@ -954,6 +954,41 @@ class AuthSessions(Base):
     )
 
 
+class UserIdentities(Base):
+    """Links a user to one account at an external OpenID Connect provider.
+
+    Matching is only ever by (issuer, subject), never by username or email, so
+    choosing a name at the provider cannot take over a local account.
+    """
+
+    __tablename__ = "user_identities"
+
+    id = Column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4, nullable=False)
+    # SQLite foreign keys are off at runtime, so delete_user removes these rows itself.
+    user_id = Column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    # Exactly the `iss` value from the provider's ID token.
+    issuer = Column(String, nullable=False)
+    # The provider's stable `sub` claim for this person.
+    subject = Column(String, nullable=False)
+    last_login_at = Column(AwareDateTime, nullable=True)
+    created_at = Column(AwareDateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
+    updated_at = Column(
+        AwareDateTime,
+        nullable=False,
+        default=lambda: datetime.now(timezone.utc),
+        onupdate=lambda: datetime.now(timezone.utc),
+    )
+
+    __table_args__ = (
+        # One provider account maps to exactly one local user.
+        UniqueConstraint("issuer", "subject", name="uq_user_identities_issuer_subject"),
+        # A user has at most one identity per provider.
+        UniqueConstraint("user_id", "issuer", name="uq_user_identities_user_issuer"),
+    )
+
+
 class ApiTokens(Base):
     """User-owned credentials for the public API, separate from browser sessions."""
 

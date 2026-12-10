@@ -24,7 +24,8 @@ from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional, Tuple
 from urllib.parse import urlsplit
 
-from common.appconfig import DEFAULT_APP_CONFIG
+from common import oidc
+from common.appconfig import DEFAULT_APP_CONFIG, OIDC_CONFIG_KEYS
 from common.arguments import app_config_cli_overrides, arguments, resolved_app_config_path
 
 logger = logging.getLogger("app-settings")
@@ -192,6 +193,56 @@ FIELDS: Tuple[AppSettingField, ...] = (
         minimum=0,
         maximum=24 * 365,
     ),
+    AppSettingField(
+        key="oidc_enabled",
+        value_type="boolean",
+        default=DEFAULT_APP_CONFIG["oidc_enabled"],
+        description="Allow sign-in through an OpenID Connect provider. Password sign-in stays available.",
+        apply_mode="hot",
+    ),
+    AppSettingField(
+        key="oidc_issuer_url",
+        value_type="string",
+        default=DEFAULT_APP_CONFIG["oidc_issuer_url"],
+        description="Issuer URL of the OpenID Connect provider, exactly as the provider states it.",
+        apply_mode="hot",
+    ),
+    AppSettingField(
+        key="oidc_client_id",
+        value_type="string",
+        default=DEFAULT_APP_CONFIG["oidc_client_id"],
+        description="Client ID registered for Ground Station at the provider.",
+        apply_mode="hot",
+    ),
+    AppSettingField(
+        key="oidc_client_secret",
+        value_type="string",
+        default=DEFAULT_APP_CONFIG["oidc_client_secret"],
+        description="Client secret, if the provider issued one. Never shown again once saved; leave empty to keep it.",
+        apply_mode="hot",
+        sensitive=True,
+    ),
+    AppSettingField(
+        key="oidc_admin_group",
+        value_type="string",
+        default=DEFAULT_APP_CONFIG["oidc_admin_group"],
+        description="Provider group whose members sign in as admins.",
+        apply_mode="hot",
+    ),
+    AppSettingField(
+        key="oidc_operator_group",
+        value_type="string",
+        default=DEFAULT_APP_CONFIG["oidc_operator_group"],
+        description="Provider group whose members sign in as operators.",
+        apply_mode="hot",
+    ),
+    AppSettingField(
+        key="oidc_redirect_base_url",
+        value_type="string",
+        default=DEFAULT_APP_CONFIG["oidc_redirect_base_url"],
+        description="Public address of this app (for example https://gs.example.org). Leave empty to use the address the browser used.",
+        apply_mode="hot",
+    ),
 )
 
 FIELDS_BY_KEY: Dict[str, AppSettingField] = {field.key: field for field in FIELDS}
@@ -316,6 +367,60 @@ def _validate_value(field: AppSettingField, value: Any) -> ValidatedSettingValue
     return coerced
 
 
+def _is_local_http_url(parsed: Any) -> bool:
+    return parsed.scheme == "http" and parsed.hostname in ("localhost", "127.0.0.1")
+
+
+def _validate_web_url(value: str, allow_path: bool) -> Optional[str]:
+    """Return an error for a URL that is not https (http only on this machine)."""
+    parsed = urlsplit(value)
+    if not parsed.hostname or parsed.username is not None or parsed.password is not None:
+        return "Enter a full URL without credentials"
+    if parsed.scheme != "https" and not _is_local_http_url(parsed):
+        return "Use an https:// URL (http:// is allowed only for localhost)"
+    if parsed.query or parsed.fragment or any(character.isspace() for character in value):
+        return "Enter a URL without query parameters"
+    if not allow_path and parsed.path not in ("", "/"):
+        return "Enter only the scheme and host, without a path"
+    return None
+
+
+def _validate_oidc_settings(effective: Dict[str, Any]) -> Dict[str, str]:
+    """Check the sign-in provider settings as a whole, after this save."""
+    errors: Dict[str, str] = {}
+    issuer = str(effective.get("oidc_issuer_url") or "")
+    if issuer:
+        error = _validate_web_url(issuer, allow_path=True)
+        if error:
+            errors["oidc_issuer_url"] = error
+    base_url = str(effective.get("oidc_redirect_base_url") or "")
+    if base_url:
+        error = _validate_web_url(base_url, allow_path=False)
+        if error:
+            errors["oidc_redirect_base_url"] = error
+
+    if effective.get("oidc_enabled"):
+        if not issuer:
+            errors["oidc_issuer_url"] = "Required when provider sign-in is on"
+        if not effective.get("oidc_client_id"):
+            errors["oidc_client_id"] = "Required when provider sign-in is on"
+        if not effective.get("oidc_admin_group") and not effective.get("oidc_operator_group"):
+            # Without a group nobody could sign in through the provider.
+            errors["oidc_admin_group"] = "Set an admin group, an operator group, or both"
+    return errors
+
+
+def describe_arguments(namespace: Any) -> str:
+    """The startup parameters as text for the log, with secrets left out."""
+    hidden = {field.key for field in FIELDS if field.sensitive} | {"secret_key"}
+    shown = []
+    for key, value in vars(namespace).items():
+        if key in hidden and value:
+            value = "***"
+        shown.append(f"{key}={value!r}")
+    return f"{type(namespace).__name__}({', '.join(shown)})"
+
+
 def _field_defined_in_file(field: AppSettingField, raw_config: Dict[str, Any]) -> bool:
     if field.key in raw_config:
         return True
@@ -348,8 +453,14 @@ class AppSettingsService:
         locked_by_key: Dict[str, bool] = {}
         defined_in_file: Dict[str, bool] = {}
 
+        secret_set: Dict[str, bool] = {}
+
         for field in FIELDS:
             values[field.key] = _field_value_from_runtime(field)
+            if field.sensitive:
+                # A secret is never sent back once saved; the UI only learns whether one is set.
+                secret_set[field.key] = bool(values[field.key])
+                values[field.key] = ""
             key_defined = _field_defined_in_file(field, raw_config)
             defined_in_file[field.key] = key_defined
             locked_by_key[field.key] = field.key in app_config_cli_overrides
@@ -364,15 +475,44 @@ class AppSettingsService:
             "config_path": str(self.config_path),
             "fields": [field.to_dict() for field in FIELDS],
             "values": values,
+            "secret_set": secret_set,
             "source": source_by_key,
             "locked": locked_by_key,
             "defined_in_file": defined_in_file,
             "overridden_by_cli": sorted(app_config_cli_overrides),
         }
 
-    def update(self, updates: Dict[str, Any]) -> Dict[str, Any]:
-        if not isinstance(updates, dict) or not updates:
+    def update(
+        self, updates: Dict[str, Any], clear_secrets: Optional[List[str]] = None
+    ) -> Dict[str, Any]:
+        clear_keys = list(clear_secrets or [])
+        if not isinstance(updates, dict) or (not updates and not clear_keys):
             return {"success": False, "error": "No settings provided"}
+
+        updates = dict(updates)
+        for key in clear_keys:
+            field = FIELDS_BY_KEY.get(key)
+            if field is None or not field.sensitive:
+                return {"success": False, "error": f"Cannot clear setting: {key}"}
+        for key in list(updates):
+            field = FIELDS_BY_KEY.get(key)
+            # The form sends an empty secret when the admin did not retype it: keep the stored one.
+            if field is not None and field.sensitive and not str(updates[key] or "").strip():
+                del updates[key]
+        for key in clear_keys:
+            # Clearing is an explicit, separate action.
+            updates[key] = ""
+        if not updates:
+            payload = self.get_payload()
+            payload.update(
+                {
+                    "changed_keys": [],
+                    "changed_hot_keys": [],
+                    "changed_restart_keys": [],
+                    "restart_required": False,
+                }
+            )
+            return {"success": True, "data": payload}
 
         unknown_keys = sorted(key for key in updates.keys() if key not in FIELDS_BY_KEY)
         if unknown_keys:
@@ -420,6 +560,13 @@ class AppSettingsService:
                 # Keep future configs canonical; legacy keys are fallback-read only.
                 write_config.pop(alias, None)
 
+        if not validation_errors and any(key.startswith("oidc_") for key in updates):
+            effective = {
+                key: write_config.get(key, _field_value_from_runtime(FIELDS_BY_KEY[key]))
+                for key in OIDC_CONFIG_KEYS
+            }
+            validation_errors.update(_validate_oidc_settings(effective))
+
         if validation_errors:
             return {
                 "success": False,
@@ -443,6 +590,9 @@ class AppSettingsService:
                 alias = LEGACY_ALIASES.get(key)
                 if alias:
                     setattr(arguments, alias, write_config[key])
+            if any(key.startswith("oidc_") for key in changed_hot_keys):
+                # A new issuer or client must not reuse discovery data or pending flows.
+                oidc.reset_caches()
 
         payload = self.get_payload()
         payload.update(
