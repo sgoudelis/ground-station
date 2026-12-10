@@ -67,8 +67,10 @@ async def set_tracking_state(session: AsyncSession, data: dict) -> dict:
 
     try:
         # Basic validation for all operations
-        assert data.get("name", None) is not None, "name is required when setting tracking state"
-        assert data.get("value", None) is not None, "value is required when setting tracking state"
+        if data.get("name", None) is None:
+            raise ValueError("name is required when setting tracking state")
+        if data.get("value", None) is None:
+            raise ValueError("value is required when setting tracking state")
         value = data.get("value", {})
 
         now = datetime.now(timezone.utc)
@@ -107,29 +109,22 @@ async def set_tracking_state(session: AsyncSession, data: dict) -> dict:
                     "target_type must be one of satellite, mission, body when creating new tracking state"
                 )
             if target_type == "mission":
-                assert str(
-                    value.get("command") or ""
-                ).strip(), "command is required when creating new mission tracking state"
+                if not str(value.get("command") or "").strip():
+                    raise ValueError("command is required when creating new mission tracking state")
             elif target_type == "body":
-                assert str(
-                    value.get("body_id") or ""
-                ).strip(), "body_id is required when creating new body tracking state"
+                if not str(value.get("body_id") or "").strip():
+                    raise ValueError("body_id is required when creating new body tracking state")
             else:
-                assert value.get(
-                    "norad_id", None
-                ), "norad_id is required when creating new tracking state"
-            assert (
-                value.get("rotator_state", None) is not None
-            ), "rotator_state is required when creating new tracking state"
-            assert (
-                value.get("rig_state", None) is not None
-            ), "rig_state is required when creating new tracking state"
-            assert (
-                value.get("rig_id") is not None
-            ), "rig_id is required when creating new tracking state"
-            assert (
-                value.get("rotator_id", None) is not None
-            ), "rotator_id is required when creating new tracking state"
+                if not value.get("norad_id", None):
+                    raise ValueError("norad_id is required when creating new tracking state")
+            if value.get("rotator_state", None) is None:
+                raise ValueError("rotator_state is required when creating new tracking state")
+            if value.get("rig_state", None) is None:
+                raise ValueError("rig_state is required when creating new tracking state")
+            if value.get("rig_id") is None:
+                raise ValueError("rig_id is required when creating new tracking state")
+            if value.get("rotator_id", None) is None:
+                raise ValueError("rotator_id is required when creating new tracking state")
 
             new_record = TrackingState(**data)
 
@@ -154,7 +149,8 @@ async def get_tracking_state(session: AsyncSession, name: str) -> dict:
     reply: Dict[str, object] = {"success": None, "data": None, "error": None}
 
     try:
-        assert name is not None, "name is required when fetching tracking state"
+        if name is None:
+            raise ValueError("name is required when fetching tracking state")
 
         stmt = select(TrackingState).filter(TrackingState.name == name)
         result = await session.execute(stmt)
@@ -186,7 +182,8 @@ async def get_tracking_state(session: AsyncSession, name: str) -> dict:
 async def delete_tracking_state(session: AsyncSession, name: str) -> dict:
     """Delete a tracking_state row by name."""
     try:
-        assert name is not None, "name is required when deleting tracking state"
+        if name is None:
+            raise ValueError("name is required when deleting tracking state")
         stmt = select(TrackingState).filter(TrackingState.name == name)
         result = await session.execute(stmt)
         tracking_state = result.scalar_one_or_none()
