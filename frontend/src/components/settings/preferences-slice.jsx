@@ -18,6 +18,7 @@
  */
 
 import { createAsyncThunk, createSlice } from '@reduxjs/toolkit';
+import { clearAuthState, loadAuthStatus, loginUser, logoutUser, setupAdmin } from '../auth/auth-slice.jsx';
 
 const USER_DEFAULT_PREFERENCES = [
     { id: null, name: 'language', value: 'en_US' },
@@ -171,6 +172,58 @@ export const updateSystemPreferences = createAsyncThunk(
         })
 );
 
+// Third-party service credentials: they must not outlive the session that loaded them.
+const isSecretPreference = (preference) => String(preference?.name || '').endsWith('_api_key');
+
+// Blank the credentials but keep display settings (theme, language) for the sign-in screen.
+const forgetSecretPreferences = (state) => {
+    [state.userPreferences, state.systemPreferences].forEach((preferences) => {
+        preferences.filter(isSecretPreference).forEach((preference) => {
+            preference.value = '';
+        });
+    });
+    state.preferences = combinePreferences(state.userPreferences, state.systemPreferences);
+    // Idle, so the next sign-in loads that user's values again.
+    state.status = 'idle';
+    state.systemStatus = 'idle';
+    // Requests still in flight belong to the session that just ended. Their replies
+    // would put its values back, possibly into the next user's session.
+    state.abandonedRequestIds = [...state.abandonedRequestIds, ...state.activeRequestIds];
+    state.activeRequestIds = [];
+    state.sessionUser = null;
+};
+
+// Record who is signed in. A different account than before means the session changed
+// without a sign-out in between (signed in again in another tab, for example), so
+// the previous account's keys and its pending requests are dropped here too.
+const noteSignedInUser = (state, user) => {
+    // Login/setup return id; auth status returns user_id for the same account.
+    // Prefer either stable ID over the username so a refresh keeps its requests.
+    const account = String(user?.id ?? user?.user_id ?? user?.username ?? '');
+    if (!account) {
+        return;
+    }
+    if (state.sessionUser !== null && state.sessionUser !== account) {
+        forgetSecretPreferences(state);
+    }
+    state.sessionUser = account;
+};
+
+const trackRequest = (state, action) => {
+    state.activeRequestIds.push(action.meta.requestId);
+};
+
+// False for a reply to a request that was in flight when its session ended.
+const isCurrentSessionReply = (state, action) => {
+    const requestId = action.meta.requestId;
+    state.activeRequestIds = state.activeRequestIds.filter((id) => id !== requestId);
+    if (!state.abandonedRequestIds.includes(requestId)) {
+        return true;
+    }
+    state.abandonedRequestIds = state.abandonedRequestIds.filter((id) => id !== requestId);
+    return false;
+};
+
 const initialUserPreferences = clonePreferences(USER_DEFAULT_PREFERENCES);
 const initialSystemPreferences = clonePreferences(SYSTEM_DEFAULT_PREFERENCES);
 
@@ -185,6 +238,11 @@ const preferencesSlice = createSlice({
         systemStatus: 'idle',
         error: null,
         systemError: null,
+        // Preference requests waiting for a reply, and those a sign-out left behind.
+        activeRequestIds: [],
+        abandonedRequestIds: [],
+        // The account the loaded preferences belong to; null while signed out.
+        sessionUser: null,
     },
     reducers: {
         setPreference: (state, action) => {
@@ -207,55 +265,87 @@ const preferencesSlice = createSlice({
     },
     extraReducers: (builder) => {
         builder
-            .addCase(fetchPreferences.pending, (state) => {
+            // Sign-out, whether or not the server call succeeded, and a dropped session.
+            .addCase(logoutUser.fulfilled, forgetSecretPreferences)
+            .addCase(logoutUser.rejected, forgetSecretPreferences)
+            .addCase(clearAuthState, forgetSecretPreferences)
+            // An expired session shows up as a status reply without a signed-in user,
+            // or as a status request that failed.
+            .addCase(loadAuthStatus.fulfilled, (state, action) => {
+                if (!action.payload?.authenticated) {
+                    forgetSecretPreferences(state);
+                    return;
+                }
+                noteSignedInUser(state, action.payload.user);
+            })
+            .addCase(loginUser.fulfilled, (state, action) => {
+                noteSignedInUser(state, action.payload?.user);
+            })
+            .addCase(setupAdmin.fulfilled, (state, action) => {
+                noteSignedInUser(state, action.payload?.user);
+            })
+            .addCase(loadAuthStatus.rejected, forgetSecretPreferences)
+            .addCase(fetchPreferences.pending, (state, action) => {
+                trackRequest(state, action);
                 state.status = 'loading';
                 state.error = null;
             })
             .addCase(fetchPreferences.fulfilled, (state, action) => {
+                if (!isCurrentSessionReply(state, action)) return;
                 state.status = 'succeeded';
                 state.userPreferences = mergeByName(USER_DEFAULT_PREFERENCES, action.payload);
                 state.preferences = combinePreferences(state.userPreferences, state.systemPreferences);
             })
             .addCase(fetchPreferences.rejected, (state, action) => {
+                if (!isCurrentSessionReply(state, action)) return;
                 state.status = 'failed';
                 state.error = action.payload;
             })
-            .addCase(updatePreferences.pending, (state) => {
+            .addCase(updatePreferences.pending, (state, action) => {
+                trackRequest(state, action);
                 state.status = 'loading';
                 state.error = null;
             })
             .addCase(updatePreferences.fulfilled, (state, action) => {
+                if (!isCurrentSessionReply(state, action)) return;
                 state.status = 'succeeded';
                 state.userPreferences = mergeByName(USER_DEFAULT_PREFERENCES, action.payload);
                 state.preferences = combinePreferences(state.userPreferences, state.systemPreferences);
             })
             .addCase(updatePreferences.rejected, (state, action) => {
+                if (!isCurrentSessionReply(state, action)) return;
                 state.status = 'failed';
                 state.error = action.payload;
             })
-            .addCase(fetchSystemPreferences.pending, (state) => {
+            .addCase(fetchSystemPreferences.pending, (state, action) => {
+                trackRequest(state, action);
                 state.systemStatus = 'loading';
                 state.systemError = null;
             })
             .addCase(fetchSystemPreferences.fulfilled, (state, action) => {
+                if (!isCurrentSessionReply(state, action)) return;
                 state.systemStatus = 'succeeded';
                 state.systemPreferences = mergeByName(SYSTEM_DEFAULT_PREFERENCES, action.payload);
                 state.preferences = combinePreferences(state.userPreferences, state.systemPreferences);
             })
             .addCase(fetchSystemPreferences.rejected, (state, action) => {
+                if (!isCurrentSessionReply(state, action)) return;
                 state.systemStatus = 'failed';
                 state.systemError = action.payload;
             })
-            .addCase(updateSystemPreferences.pending, (state) => {
+            .addCase(updateSystemPreferences.pending, (state, action) => {
+                trackRequest(state, action);
                 state.systemStatus = 'loading';
                 state.systemError = null;
             })
             .addCase(updateSystemPreferences.fulfilled, (state, action) => {
+                if (!isCurrentSessionReply(state, action)) return;
                 state.systemStatus = 'succeeded';
                 state.systemPreferences = mergeByName(SYSTEM_DEFAULT_PREFERENCES, action.payload);
                 state.preferences = combinePreferences(state.userPreferences, state.systemPreferences);
             })
             .addCase(updateSystemPreferences.rejected, (state, action) => {
+                if (!isCurrentSessionReply(state, action)) return;
                 state.systemStatus = 'failed';
                 state.systemError = action.payload;
             });

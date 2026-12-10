@@ -21,7 +21,7 @@
 
 import {combineReducers, configureStore} from '@reduxjs/toolkit';
 import hardwareControlReducer from '../hardware/control-slice.js';
-import { persistStore, persistReducer } from "redux-persist";
+import { createTransform, persistStore, persistReducer } from "redux-persist";
 import storageEngine from "redux-persist/lib/storage";
 import rigsReducer from '../hardware/rig-slice.jsx';
 import rotatorsReducer from '../hardware/rotator-slice.jsx';
@@ -154,19 +154,34 @@ const preferencesStateReconciler = (inboundState, originalState) => {
         return originalState;
     }
 
-    // Merge: use original state but update theme value from localStorage
+    // Merge: use original state but update theme value from localStorage.
+    // The combined list is rebuilt from the user list whenever a preference changes
+    // or a session ends, so the theme goes into both or the rebuild resets it.
+    const withPersistedTheme = (preferences) => (preferences || []).map(pref =>
+        pref.name === 'theme' ? { ...pref, value: persistedTheme.value } : pref
+    );
     return {
         ...originalState,
-        preferences: originalState.preferences.map(pref =>
-            pref.name === 'theme' ? { ...pref, value: persistedTheme.value } : pref
-        )
+        userPreferences: withPersistedTheme(originalState.userPreferences),
+        preferences: withPersistedTheme(originalState.preferences)
     };
 };
+
+// Only the theme is restored, so only the theme is written. The list also holds
+// third-party API keys, which must not be left in browser storage after sign-out.
+// The first write after an upgrade replaces any keys an older build stored.
+const themeOnlyPreferencesTransform = createTransform(
+    (preferences) => (Array.isArray(preferences) ? preferences : [])
+        .filter((pref) => pref?.name === 'theme'),
+    null,
+    { whitelist: ['preferences'] }
+);
 
 const preferencesPersistConfig = {
     key: 'preferences',
     storage,
     stateReconciler: preferencesStateReconciler,
+    transforms: [themeOnlyPreferencesTransform],
     whitelist: ['preferences']
 };
 
