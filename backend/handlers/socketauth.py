@@ -10,6 +10,13 @@ logger = logging.getLogger("socket-auth")
 SOCKET_AUTH: Dict[str, Dict[str, Any]] = {}
 # Raw session token keyed by socket session id (used for per-request revalidation).
 SOCKET_TOKENS: Dict[str, str] = {}
+# Setup cleanup invalidates admissions that are still awaiting authorization or DB reads.
+_setup_socket_generation = 0
+
+
+def get_setup_socket_generation() -> int:
+    """Identify the setup-socket sweep an in-flight connection must not outlive."""
+    return _setup_socket_generation
 
 
 async def _disconnect_sockets(sio: Any, sids: list[str], reason: str) -> list[str]:
@@ -62,6 +69,10 @@ async def disconnect_unauthenticated_sockets(sio: Any) -> list[str]:
     includes the wizard's own socket: the caller sends it the result first, and
     it connects again with a session when the user signs in.
     """
+    global _setup_socket_generation
+    # Advance before any await: a late setup-state result must not admit a socket
+    # after this sweep has already taken its snapshot of connected clients.
+    _setup_socket_generation += 1
     # Decide up front: the awaits in the helper let connects and disconnects change the maps.
     pending = sorted(set(SOCKET_AUTH) - set(SOCKET_TOKENS))
     return await _disconnect_sockets(sio, pending, "it connected before setup completed")
