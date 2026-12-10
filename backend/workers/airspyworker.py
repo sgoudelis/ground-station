@@ -17,7 +17,7 @@ import ctypes
 import logging
 import queue
 import time
-from typing import Any, Dict
+from typing import Any, Dict, Tuple
 
 import numpy as np
 import psutil
@@ -272,7 +272,11 @@ def airspy_worker_process(
                     device.set_samplerate(sample_rate)
                     # Buffers captured at the old rate, queued or completed while the
                     # stream stopped, must not go out labelled with the new rate.
-                    stats["dropped_samples"] += _discard_queued(sample_queue)
+                    discarded, device_loss = _discard_queued(sample_queue)
+                    stats["dropped_samples"] += device_loss
+                    # Skip them and the cleared partial chunk in the stream index, so
+                    # consumers see the gap.
+                    stream_sample_index += discarded + pending_samples.size
                     device.start_rx(callback_ref)
                     rx_started_at = time.time()
                     num_samples = calculate_samples_per_scan(sample_rate, fft_size)
@@ -487,14 +491,16 @@ def airspy_worker_process(
         logger.info("Native Airspy worker process terminated")
 
 
-def _discard_queued(sample_queue: queue.Queue) -> int:
-    """Empty the queue of device buffers and return the loss they reported."""
+def _discard_queued(sample_queue: queue.Queue) -> Tuple[int, int]:
+    """Empty the queue of device buffers and return their samples and the loss they reported."""
+    discarded = 0
     lost = 0
     while True:
         try:
-            _samples, dropped = sample_queue.get_nowait()
+            samples, dropped = sample_queue.get_nowait()
         except queue.Empty:
-            return lost
+            return discarded, lost
+        discarded += len(samples)
         lost += dropped
 
 

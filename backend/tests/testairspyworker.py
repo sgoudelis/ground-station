@@ -45,6 +45,7 @@ class FakeDevice:
         self.delivered = 0
         self.closed = False
         self.burst = 1  # buffers handed over by the first deliver() call
+        self.buffer = BUFFER  # samples per buffer
         self.rates = [RATE]
         self.rate_changes = []  # (rate, buffers delivered before it was set)
         self.in_flight_on_stop = False  # a transfer completes while the stream stops
@@ -86,14 +87,14 @@ class FakeDevice:
             self._deliver_one()
 
     def _deliver_one(self):
-        values = np.arange(self.delivered * BUFFER, (self.delivered + 1) * BUFFER)
+        values = np.arange(self.delivered * self.buffer, (self.delivered + 1) * self.buffer)
         floats = np.column_stack((values, -values)).astype(np.float32).ravel()
         dropped = self.dropped.get(self.delivered, 0)
         if self.hf:
             samples = ctypes.cast(floats.ctypes.data, ctypes.POINTER(AirspyhfComplexFloat))
-            transfer = AirspyhfTransfer(None, None, samples, BUFFER, dropped)
+            transfer = AirspyhfTransfer(None, None, samples, self.buffer, dropped)
         else:
-            transfer = AirspyTransfer(None, None, floats.ctypes.data, BUFFER, dropped, 0)
+            transfer = AirspyTransfer(None, None, floats.ctypes.data, self.buffer, dropped, 0)
         self.delivered += 1
         self.callback(ctypes.pointer(transfer))
 
@@ -192,7 +193,9 @@ def test_frequency_the_device_cannot_take_is_refused_and_streaming_continues(
 
 
 @pytest.mark.parametrize("hf", [False, True], ids=["airspy", "airspyhf"])
-def test_buffers_captured_at_the_old_rate_are_not_sent_with_the_new_one(monkeypatch, hf):
+# With 384-sample buffers a partial chunk is waiting when the rate changes.
+@pytest.mark.parametrize("buffer", [BUFFER, 384], ids=["whole-chunks", "partial-chunk"])
+def test_buffers_captured_at_the_old_rate_are_not_sent_with_the_new_one(monkeypatch, hf, buffer):
     # Sample values are their index; keep them readable through the Airspy DC removal.
     monkeypatch.setattr(airspyworker, "_remove_dc_offset", lambda samples: samples)
     new_rate = 2 * RATE
@@ -200,6 +203,7 @@ def test_buffers_captured_at_the_old_rate_are_not_sent_with_the_new_one(monkeypa
     def setup(device):
         device.rates = [RATE, new_rate]
         device.in_flight_on_stop = True
+        device.buffer = buffer
 
     # Eight buffers arrive at once, so several are still queued when the rate changes.
     # Buffer 5 is one of them and reports a loss.
@@ -216,12 +220,16 @@ def test_buffers_captured_at_the_old_rate_are_not_sent_with_the_new_one(monkeypa
     # The first entry is the rate set when the device was opened.
     assert [rate for rate, _delivered in device.rate_changes] == [RATE, new_rate]
     delivered_before = device.rate_changes[1][1]
-    first = next(chunk for chunk in chunks if chunk["sample_rate"] == new_rate)
+    position = next(i for i, chunk in enumerate(chunks) if chunk["sample_rate"] == new_rate)
+    last_old, first = chunks[position - 1], chunks[position]
     # The first chunk at the new rate holds only buffers delivered after the change.
-    start = delivered_before * BUFFER
+    start = delivered_before * buffer
     np.testing.assert_array_equal(
         first["samples"].real, np.arange(start, start + len(first["samples"]))
     )
+    # Its index skips every sample captured but not sent, so the recorder sees the gap.
+    assert last_old["stream_start_sample"] + last_old["stream_sample_count"] < start
+    assert first["stream_start_sample"] == start
     # The loss reported with a discarded buffer is counted, but not as the new chunk's.
     assert first["dropped_samples"] == 0
     stats = [message["stats"] for message in messages if message["type"] == "stats"]
