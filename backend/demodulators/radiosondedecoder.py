@@ -589,6 +589,15 @@ class RadiosondeDecoder(BaseDecoderProcess):
         ):
             self._select_receiver(None)
 
+    def _samples_missing_before(self, message):
+        """True when samples were lost between the previous message and this one."""
+        sequence = message.get("iq_sequence")
+        previous, self.last_sequence = self.last_sequence, sequence
+        if sequence is not None and previous is not None and sequence != previous + 1:
+            return True
+        # Samples the SDR source dropped before they reached the broadcaster.
+        return bool(message.get("discontinuity"))
+
     def _process_iq(self, message):
         samples = require_complex64(message["samples"], "radiosonde")
         if not len(samples):
@@ -597,13 +606,7 @@ class RadiosondeDecoder(BaseDecoderProcess):
         self.stats["samples_in"] += len(samples)
         self.stats["last_activity"] = time.time()
         state = (message.get("vfo_states") or {}).get(self.vfo)
-        sequence = message.get("iq_sequence")
-        gap = (
-            sequence is not None
-            and self.last_sequence is not None
-            and sequence != self.last_sequence + 1
-        )
-        self.last_sequence = sequence
+        gap = self._samples_missing_before(message)
         rate = float(message["sample_rate"])
         center = float(message.get("logical_center_freq_hz") or message["center_freq"])
         offset = float(state["center_freq"]) - center if state else 0
