@@ -18,12 +18,15 @@
  */
 
 import { createSlice } from '@reduxjs/toolkit';
+import { updateLossTracking } from './loss-tracking.js';
 
 const initialState = {
     dialogOpen: false,
     latestMetrics: null,
     timestamp: null,
     connected: false,
+    // Per SDR and recording: loss counters and when they last rose.
+    lossTracking: {},
 };
 
 const performanceSlice = createSlice({
@@ -32,16 +35,21 @@ const performanceSlice = createSlice({
     reducers: {
         setDialogOpen: (state, action) => {
             state.dialogOpen = action.payload;
+            // Monitoring is off while the dialog is closed, so a rise seen across that pause
+            // could be old. Start a new baseline instead.
+            state.lossTracking = {};
         },
         updateMetrics: (state, action) => {
             state.latestMetrics = action.payload;
             state.timestamp = action.payload?.timestamp || Date.now();
             state.connected = true;
+            state.lossTracking = updateLossTracking(state.lossTracking, action.payload);
         },
         clearMetrics: (state) => {
             state.latestMetrics = null;
             state.timestamp = null;
             state.connected = false;
+            state.lossTracking = {};
         },
     },
 });

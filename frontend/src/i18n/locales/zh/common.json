@@ -652,7 +652,12 @@
     "updates": "更新次数",
     "user_agent": "User Agent：",
     "written": "已写入",
-    "ip": "IP"
+    "ip": "IP",
+    "overflows": "溢出数",
+    "lost": "丢失数",
+    "gaps": "间隙数",
+    "missing": "缺失数",
+    "missing_chunks": "缺失块数"
   },
   "not_found_page": {
     "back_to_home": "返回首页",
@@ -719,7 +724,17 @@
     "auto_arrange": "自动排列",
     "real_time_visualization_of_system_components_and_data_fl": "系统组件与数据流的实时可视化",
     "waiting_for_metrics_data": "正在等待指标数据...",
-    "system_topology": "系统拓扑"
+    "system_topology": "系统拓扑",
+    "loss_sdr": "SDR",
+    "loss_recording": "录制",
+    "loss_new": "新的丢失",
+    "loss_earlier_stream": "本次数据流中较早发生",
+    "loss_earlier_recording": "本次录制中较早发生",
+    "receiver_overflows": "接收机溢出",
+    "samples_lost_at_receiver": "接收机丢失的样本",
+    "gaps": "间隙",
+    "missing_samples": "缺失样本",
+    "missing_chunks": "缺失块"
   },
   "regeneration_preview_dialog": {
     "cancel": "取消",
