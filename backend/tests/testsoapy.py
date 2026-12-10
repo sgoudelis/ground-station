@@ -135,7 +135,13 @@ def test_local_worker_applies_configuration_while_every_read_fails(monkeypatch):
 
 
 def _run_local_worker(
-    monkeypatch, on_read, initial=None, set_frequency=None, on_setup=None, on_activate=None
+    monkeypatch,
+    on_read,
+    initial=None,
+    set_frequency=None,
+    on_setup=None,
+    on_activate=None,
+    configure_receiver=None,
 ):
     """Run the local worker against a fake device that delivers full chunks.
 
@@ -162,7 +168,12 @@ def _run_local_worker(
         activations.append(1)
         return on_activate(len(activations)) if on_activate is not None else 0
 
+    def deactivate_stream(stream):
+        assert stream is not None and stream not in closed
+        events.append(("deactivate",))
+
     def close_stream(stream):
+        assert stream is not None and stream not in closed
         closed.append(stream)
         events.append(("close",))
 
@@ -195,8 +206,11 @@ def _run_local_worker(
     receiver.getBandwidth = lambda *_args: 0
     receiver.setupStream = setup_stream
     receiver.activateStream = activate_stream
+    receiver.deactivateStream = deactivate_stream
     receiver.closeStream = close_stream
     receiver.readStream = read
+    if configure_receiver is not None:
+        configure_receiver(receiver)
     soapy = SimpleNamespace(Device=lambda _args: receiver, errToStr=lambda _code: "ERROR")
     monkeypatch.setattr(worker, "SoapySDR", soapy)
     monkeypatch.setattr(worker.time, "sleep", lambda seconds: events.append(("sleep", seconds)))
@@ -321,6 +335,60 @@ def test_local_worker_keeps_an_accepted_rate_when_reopening_the_stream_fails(mon
     assert [chunk["sample_rate"] for chunk in chunks] == [15e3, 30e3, 30e3, 30e3]
 
 
+@pytest.mark.parametrize("selection", ["auto", 6e6])
+@pytest.mark.parametrize("failure", ["setup", "activation"])
+def test_local_worker_restores_sdrplay_bandwidth_before_recovering_the_stream(
+    monkeypatch, selection, failure
+):
+    pytest.importorskip("SoapySDR")
+    bandwidth = {"actual": 1_536_000}
+    filters_at_read = []
+
+    def configure(receiver):
+        def set_rate(_direction, _channel, rate):
+            receiver.rate = rate
+            # SDRplay resets the hardware filter whenever its sample rate changes.
+            bandwidth["actual"] = 1_536_000
+
+        receiver.setSampleRate = set_rate
+        receiver.listBandwidths = lambda *_args: [1_536_000, 5e6, 6e6]
+        receiver.getBandwidth = lambda *_args: bandwidth["actual"]
+        receiver.setBandwidth = lambda _d, _c, value: bandwidth.update(actual=value)
+
+    def on_setup(count):
+        if failure == "setup" and count == 2:
+            raise RuntimeError("stream setup refused")
+
+    def on_activate(count):
+        return -1 if failure == "activation" and count == 2 else 0
+
+    def on_read(count, configs, stopped):
+        filters_at_read.append(bandwidth["actual"])
+        if count == 1:
+            configs.put({"sample_rate": 6e6})
+        elif count == 2:
+            configs.put({"gain": 30})
+        elif count == 4:
+            stopped.set()
+
+    receiver, chunks, messages, _ = _run_local_worker(
+        monkeypatch,
+        on_read,
+        configure_receiver=configure,
+        on_setup=on_setup,
+        on_activate=on_activate,
+        initial={"driver": "sdrplay", "sample_rate": 4e6, "sdr_settings": {"bandwidth": selection}},
+    )
+
+    assert receiver.rate == chunks[-1]["sample_rate"] == 6e6
+    assert filters_at_read == [5e6 if selection == "auto" else 6e6, 6e6, 6e6, 6e6]
+    reports = [m["status"] for m in messages if m["type"] == "bandwidth"]
+    assert [s["actual_hz"] for s in reports] == [filters_at_read[0], 6e6]
+    assert [s["sample_rate"] for s in reports] == [4e6, 6e6]
+    assert [m["type"] for m in messages].count("config-failed") == 1
+    assert not [m for m in messages if m["type"] == "error"]
+
+
 @pytest.mark.parametrize(
     "update", [{"center_freq": 200e6}, {"offset_freq": 5000}], ids=["center", "offset"]
 )
@@ -387,6 +455,142 @@ def test_local_worker_streams_the_configured_channel(monkeypatch):
     # Opened on channel 1, then reopened on channel 0 when the channel changed.
     assert [event for event in events if event[0] == "open"] == [("open", [1]), ("open", [0])]
     assert not [item for item in messages if item["type"] in ("error", "config-failed")]
+
+
+def test_local_worker_applies_settings_and_readbacks_to_the_destination_channel(monkeypatch):
+    pytest.importorskip("SoapySDR")
+    channels = {0: {"rate": 60e3, "frequency": 75e6}, 1: {}}
+
+    def configure(receiver):
+        # Independent channel state exposes accidental reuse of the previous
+        # channel's settings. The driver also rounds rate and frequency requests.
+        receiver.setSampleRate = lambda _d, c, r: channels[c].update(rate=r + 15e3)
+        receiver.getSampleRate = lambda _d, c: channels[c]["rate"]
+        receiver.setFrequency = lambda _d, c, f: channels[c].update(frequency=f + 25)
+        receiver.getFrequency = lambda _d, c: channels[c]["frequency"]
+        receiver.setGainMode = lambda _d, c, value: channels[c].update(agc=value)
+
+        def set_gain(_d, channel, *args):
+            key = "gain" if len(args) == 1 else args[0]
+            channels[channel][key] = args[-1]
+
+        receiver.setGain = set_gain
+        receiver.getGain = lambda _d, c, *_args: channels[c].get("gain", 0)
+        receiver.setAntenna = lambda _d, c, value: channels[c].update(antenna=value)
+        receiver.setFrequencyCorrection = lambda _d, c, value: channels[c].update(ppm=value)
+        receiver.hasDCOffsetMode = lambda *_args: True
+        receiver.setDCOffsetMode = lambda _d, c, value: channels[c].update(dc=value)
+
+    def on_read(count, configs, stopped):
+        if count == 1:
+            configs.put({"channel": 0, "fft_size": 2048})
+        elif count == 3:
+            stopped.set()
+
+    _, chunks, messages, events = _run_local_worker(
+        monkeypatch,
+        on_read,
+        configure_receiver=configure,
+        initial={
+            "channel": 1,
+            "gain": 20,
+            "antenna": "RX",
+            "offset_freq": 5000,
+            "ppm_error": 2,
+            "sdr_settings": {"gains": {"LNA": 7}},
+        },
+    )
+
+    assert channels[0] == channels[1]
+    assert channels[0] == {
+        "rate": 30e3,
+        "frequency": 100005025,
+        "gain": 20,
+        "agc": False,
+        "antenna": "RX",
+        "ppm": 2,
+        "LNA": 7,
+        "dc": True,
+    }
+    assert chunks[-1]["sample_rate"] == channels[0]["rate"]
+    assert chunks[-1]["rf_center_freq_hz"] == channels[0]["frequency"]
+    assert chunks[-1]["center_freq"] == 100e6
+    assert chunks[-1]["offset_freq_hz"] == 5000
+    assert len(chunks[-1]["samples"]) == 2048
+    assert [event for event in events if event[0] == "open"] == [("open", [1]), ("open", [0])]
+    assert not [item for item in messages if item["type"] in ("error", "config-failed")]
+
+
+@pytest.mark.parametrize(
+    "update, field, expected",
+    [
+        ({"center_freq": 300e6}, "center_freq", 300e6),
+        ({"offset_freq": 5000}, "offset_freq_hz", 5000),
+        ({"sample_rate": 30e3}, "sample_rate", 30e3),
+        ({"channel": 1}, "center_freq", 200e6),
+    ],
+)
+def test_local_worker_accepts_updates_while_stream_recovery_is_pending(
+    monkeypatch, update, field, expected
+):
+    pytest.importorskip("SoapySDR")
+    pending = []
+
+    def on_setup(count):
+        if count == 3:
+            # The parent can submit another change before the stream recovers.
+            pending[0].put({**update, "config_revision": 2})
+        if count in (2, 3):
+            raise RuntimeError("device temporarily refuses streams")
+
+    def on_read(count, configs, stopped):
+        if count == 1:
+            pending.append(configs)
+            configs.put({"center_freq": 200e6, "config_revision": 1})
+        elif count == 3:
+            stopped.set()
+
+    _, chunks, messages, events = _run_local_worker(monkeypatch, on_read, on_setup=on_setup)
+
+    # The fake rejects null/closed handles in deactivateStream and closeStream.
+    assert [m["config_revision"] for m in messages if m["type"] == "config-applied"] == [2]
+    assert [m["type"] for m in messages].count("config-failed") == 1
+    assert chunks[-1][field] == expected
+    if "channel" in update:
+        assert ("open", [update["channel"]]) in events
+
+
+def test_local_worker_keeps_the_previous_channel_when_destination_configuration_fails(monkeypatch):
+    pytest.importorskip("SoapySDR")
+    refused = []
+
+    def configure(receiver):
+        def set_rate(_direction, channel, rate):
+            if channel == 0 and not refused:
+                refused.append(channel)
+                raise RuntimeError("destination channel refused the sample rate")
+            receiver.rate = rate
+
+        receiver.setSampleRate = set_rate
+
+    def on_read(count, configs, stopped):
+        if count <= 2:
+            configs.put({"channel": 0})
+        elif count == 4:
+            stopped.set()
+
+    _, chunks, messages, events = _run_local_worker(
+        monkeypatch, on_read, configure_receiver=configure, initial={"channel": 1}
+    )
+
+    assert [event for event in events if event[0] == "open"] == [
+        ("open", [1]),
+        ("open", [1]),
+        ("open", [0]),
+    ]
+    assert [m["type"] for m in messages].count("config-failed") == 1
+    assert not [m for m in messages if m["type"] == "error"]
+    assert all(chunk["center_freq"] == 100e6 for chunk in chunks)
 
 
 def test_local_worker_closes_the_stream_before_the_shutdown_pause(monkeypatch):
