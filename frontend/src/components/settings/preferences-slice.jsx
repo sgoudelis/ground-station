@@ -197,7 +197,9 @@ const forgetSecretPreferences = (state) => {
 // without a sign-out in between (signed in again in another tab, for example), so
 // the previous account's keys and its pending requests are dropped here too.
 const noteSignedInUser = (state, user) => {
-    const account = String(user?.id ?? user?.username ?? '');
+    // Login/setup return id; auth status returns user_id for the same account.
+    // Prefer either stable ID over the username so a refresh keeps its requests.
+    const account = String(user?.id ?? user?.user_id ?? user?.username ?? '');
     if (!account) {
         return;
     }

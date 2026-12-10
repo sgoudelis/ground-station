@@ -18,7 +18,7 @@
  */
 
 import { describe, expect, test, vi } from 'vitest';
-import { clearAuthState, loadAuthStatus, loginUser, logoutUser } from '../auth/auth-slice.jsx';
+import { clearAuthState, loadAuthStatus, loginUser, logoutUser, setupAdmin } from '../auth/auth-slice.jsx';
 import { persistor, store } from '../common/store.jsx';
 import {
     fetchPreferences,
@@ -207,7 +207,11 @@ describe('a signed-in account that changes without a sign-out', () => {
             release: (data) => replies.splice(0).forEach((reply) => reply({ success: true, data })),
         };
     };
-    const statusFor = (id) => loadAuthStatus.fulfilled({ authenticated: true, user: { id } }, 'status');
+    // Auth status uses user_id; login and initial setup serialize the same ID as id.
+    const statusFor = (id, username = `user-${id}`) => loadAuthStatus.fulfilled({
+        authenticated: true,
+        user: { user_id: id, username },
+    }, 'status');
     const signedInAs = (id) => {
         store.dispatch({ type: logoutUser.fulfilled.type });
         store.dispatch(statusFor(id));
@@ -252,5 +256,47 @@ describe('a signed-in account that changes without a sign-out', () => {
         socket.release([{ id: 50, name: 'language', value: 'it_IT' }]);
         await pending;
         expect(valueOf('language')).toBe('it_IT');
+    });
+
+    const signedInReply = (thunk) => thunk.fulfilled({
+        success: true,
+        user: { id: 'first', username: 'operator' },
+    }, 'sign-in', {});
+
+    test.each([
+        ['sign-in then status', () => signedInReply(loginUser), () => statusFor('first', 'operator')],
+        ['initial setup then status', () => signedInReply(setupAdmin), () => statusFor('first', 'operator')],
+        ['status then sign-in', () => statusFor('first', 'operator'), () => signedInReply(loginUser)],
+    ])('%s for the same account keeps keys and pending replies', async (_label, first, refresh) => {
+        store.dispatch({ type: logoutUser.fulfilled.type });
+        store.dispatch(first());
+        setApiKeys();
+        const socket = heldSocket();
+        const pending = store.dispatch(fetchPreferences({ socket }));
+
+        store.dispatch(refresh());
+
+        API_KEY_NAMES.forEach((name) => expect(valueOf(name)).toBe(`secret-${name}`));
+        socket.release([{ id: 51, name: 'language', value: 'de_DE' }]);
+        await pending;
+        expect(valueOf('language')).toBe('de_DE');
+        expect(store.getState().preferences.activeRequestIds).toEqual([]);
+        expect(store.getState().preferences.abandonedRequestIds).toEqual([]);
+    });
+
+    test('a different account ID clears keys even when the username is reused', async () => {
+        store.dispatch({ type: logoutUser.fulfilled.type });
+        store.dispatch(statusFor('first', 'operator'));
+        setApiKeys();
+        const previous = heldSocket();
+        const pending = store.dispatch(fetchPreferences({ socket: previous }));
+
+        store.dispatch(statusFor('second', 'operator'));
+        previous.release([{ id: 52, name: 'gemini_api_key', value: 'secret-previous-user' }]);
+        await pending;
+
+        API_KEY_NAMES.forEach((name) => expect(valueOf(name)).toBe(''));
+        expect(JSON.stringify(store.getState().preferences)).not.toContain('secret-');
+        expect(store.getState().preferences.status).toBe('idle');
     });
 });
