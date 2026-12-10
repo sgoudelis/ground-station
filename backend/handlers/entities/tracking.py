@@ -52,8 +52,8 @@ from tracker.messages import get_live_observer_bodies
 from tracker.operations import operations, validate_external_request
 from tracker.runner import (
     get_assigned_rotator_for_tracker,
+    get_existing_tracker_manager,
     get_tracker_instances_payload,
-    get_tracker_manager,
     get_tracker_supervisor,
     remove_tracker_instance,
     swap_rotators_between_trackers,
@@ -597,6 +597,15 @@ async def set_tracking_state(
                         "reason": reason,
                     },
                 }
+        else:
+            # Only target-N ids count against the slot limit, so any other new
+            # id would start a tracker process the limit never sees.
+            return {
+                "success": False,
+                "error": "invalid_tracker_id",
+                "message": f"Cannot create tracker '{tracker_id}': new trackers use a target-N id",
+                "data": {"tracker_id": tracker_id},
+            }
 
         missing_fields = _missing_new_tracker_fields(value)
         if missing_fields:
@@ -714,8 +723,19 @@ async def swap_target_rotators(
             "message": "tracker_a_id and tracker_b_id must be different",
         }
 
-    manager_a = get_tracker_manager(tracker_a_id)
-    manager_b = get_tracker_manager(tracker_b_id)
+    # Swapping needs two running trackers; never start one for an unknown id.
+    manager_a = get_existing_tracker_manager(tracker_a_id)
+    manager_b = get_existing_tracker_manager(tracker_b_id)
+    if manager_a is None or manager_b is None:
+        return {
+            "success": False,
+            "error": "tracker_not_available",
+            "message": "Both trackers must exist before their rotators can be swapped",
+            "data": {
+                "tracker_a_id": tracker_a_id,
+                "tracker_b_id": tracker_b_id,
+            },
+        }
     state_a = await manager_a.get_tracking_state() or {}
     state_b = await manager_b.get_tracking_state() or {}
 

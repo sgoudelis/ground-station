@@ -419,18 +419,21 @@ class AdsbDecoder(BaseDecoderProcess):
             return
         sequence = message.get("iq_sequence")
         previous_sequence = self.sequence
-        gap = (
+        sequence_gap = (
             sequence is not None
             and previous_sequence is not None
             and sequence != previous_sequence + 1
         )
+        # Samples the SDR source dropped before they reached the broadcaster.
+        gap = sequence_gap or bool(message.get("discontinuity"))
         self.sequence = sequence
         key = rate, center, frequency
         if key != self.channel_key or gap:
             if gap and self.channel_key is not None:
                 logger.warning(
-                    "Restarting readsb after an IQ queue discontinuity "
+                    "Restarting readsb after an IQ %s discontinuity "
                     "(VFO%s, sequence %s -> %s, sample_rate_hz=%s)",
+                    "queue" if sequence_gap else "stream",
                     self.vfo,
                     previous_sequence,
                     sequence,
