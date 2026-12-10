@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any, Dict
+from unittest.mock import Mock
 
 import pytest
 from fastapi import Request, Response
 from sqlalchemy.exc import OperationalError
 
 from handlers import socket as sockethandlers
+from handlers import socketauth
 from handlers.entities import sessions as sessionhandlers
 from server import startup
 
@@ -239,6 +242,112 @@ async def test_connect_persists_authenticated_owner_metadata(monkeypatch):
     assert metadata_kwargs["user_id"] == "user-123"
     assert metadata_kwargs["username"] == "owner"
     assert metadata_kwargs["role"] == "admin"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("credential", ["none", "payload", "cookie", "valid"])
+async def test_connect_rechecks_setup_after_authorization_finishes(monkeypatch, credential):
+    sio = _FakeSio()
+    sockethandlers.register_socketio_handlers(sio)
+    setup_required = True
+    authorizing, release = asyncio.Event(), asyncio.Event()
+    context = {"user_id": "user-123", "username": "admin", "role": "admin"}
+    metadata = Mock()
+
+    async def is_setup_required(force_refresh=False):
+        return setup_required
+
+    async def authenticate(token):
+        assert token == (None if credential == "none" else "token")
+        authorizing.set()
+        await release.wait()
+        return context if credential == "valid" else None
+
+    monkeypatch.setattr(sockethandlers.authsvc, "is_setup_required", is_setup_required)
+    monkeypatch.setattr(sockethandlers.authsvc, "authenticate_token", authenticate)
+    monkeypatch.setattr(sockethandlers.session_tracker, "set_session_metadata", metadata)
+    environ = {"REMOTE_ADDR": "127.0.0.1"}
+    if credential == "cookie":
+        environ["HTTP_COOKIE"] = "gs_session=token"
+    auth = {"token": "token"} if credential in ("payload", "valid") else None
+    pending = asyncio.create_task(sio.handlers["connect"]("pending", environ, auth))
+    try:
+        await asyncio.wait_for(authorizing.wait(), timeout=1)
+        # Account creation and its cleanup finish before authorization returns.
+        setup_required = False
+        await socketauth.disconnect_unauthenticated_sockets(sio)
+    finally:
+        release.set()
+        reply = await asyncio.wait_for(pending, timeout=1)
+
+    if credential == "valid":
+        assert reply is not False
+        assert sockethandlers.SOCKET_AUTH["pending"] == context
+        assert sockethandlers.SOCKET_TOKENS["pending"] == "token"
+        assert "pending" in sockethandlers.SESSIONS
+        metadata.assert_called_once()
+    else:
+        assert reply is False
+        assert "pending" not in sockethandlers.SOCKET_AUTH
+        assert "pending" not in sockethandlers.SOCKET_TOKENS
+        assert "pending" not in sockethandlers.SESSIONS
+        metadata.assert_not_called()
+        assert sio.enter_room_calls == sio.leave_room_calls == sio.emit_calls == []
+
+
+@pytest.mark.asyncio
+async def test_connect_rejects_a_setup_check_that_outlives_the_cleanup_sweep(monkeypatch):
+    sio = _FakeSio()
+    sockethandlers.register_socketio_handlers(sio)
+    checking, release = asyncio.Event(), asyncio.Event()
+
+    async def is_setup_required(force_refresh=False):
+        checking.set()
+        await release.wait()
+        # A database read can capture "setup required" before account creation,
+        # then finish returning its result after the setup-socket sweep has run.
+        return True
+
+    async def authenticate(_token):
+        return None
+
+    monkeypatch.setattr(sockethandlers.authsvc, "is_setup_required", is_setup_required)
+    monkeypatch.setattr(sockethandlers.authsvc, "authenticate_token", authenticate)
+    pending = asyncio.create_task(sio.handlers["connect"]("pending", {"REMOTE_ADDR": "127.0.0.1"}))
+    try:
+        await asyncio.wait_for(checking.wait(), timeout=1)
+        await socketauth.disconnect_unauthenticated_sockets(sio)
+    finally:
+        release.set()
+        reply = await asyncio.wait_for(pending, timeout=1)
+
+    assert reply is False
+    assert "pending" not in sockethandlers.SOCKET_AUTH
+    assert "pending" not in sockethandlers.SOCKET_TOKENS
+    assert "pending" not in sockethandlers.SESSIONS
+
+
+@pytest.mark.asyncio
+async def test_connect_does_not_admit_a_setup_socket_using_a_cached_setup_result(monkeypatch):
+    sio = _FakeSio()
+    sockethandlers.register_socketio_handlers(sio)
+
+    async def is_setup_required(force_refresh=False):
+        # The database says setup is complete, but an earlier cached reply does not.
+        return not force_refresh
+
+    async def authenticate(_token):
+        return None
+
+    monkeypatch.setattr(sockethandlers.authsvc, "is_setup_required", is_setup_required)
+    monkeypatch.setattr(sockethandlers.authsvc, "authenticate_token", authenticate)
+
+    reply = await sio.handlers["connect"]("stale-cache", {"REMOTE_ADDR": "127.0.0.1"})
+
+    assert reply is False
+    assert "stale-cache" not in sockethandlers.SOCKET_AUTH
+    assert "stale-cache" not in sockethandlers.SOCKET_TOKENS
+    assert "stale-cache" not in sockethandlers.SESSIONS
 
 
 @pytest.mark.asyncio

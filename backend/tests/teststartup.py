@@ -1,10 +1,13 @@
 # Copyright (c) 2026 Efstratios Goudelis
 
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import Request
 
+from handlers import socketauth
 from server import startup
 
 
@@ -152,3 +155,45 @@ async def test_auth_routes_refuse_an_oversized_body(route):
         await route(request, response)
 
     assert error.value.status_code == 413
+
+
+@pytest.fixture
+def setup_sockets(monkeypatch):
+    """Two sockets accepted during setup and one signed-in socket; returns the sio mock."""
+    monkeypatch.setattr(socketauth, "SOCKET_AUTH", {"setup-a": {}, "setup-b": {}, "user": {}})
+    monkeypatch.setattr(socketauth, "SOCKET_TOKENS", {"user": "token"})
+    sio = SimpleNamespace(disconnect=AsyncMock())
+    monkeypatch.setattr(startup, "sio", sio)
+    return sio
+
+
+@pytest.mark.asyncio
+async def test_admin_recovery_over_http_disconnects_every_setup_socket(monkeypatch, setup_sockets):
+    bootstrap = AsyncMock(return_value={"success": True, "user": {"username": "admin"}})
+    monkeypatch.setattr(startup.authsvc, "bootstrap_admin", bootstrap)
+    request = _auth_request([b'{"username": "admin", "password": "password123"}'])
+
+    reply = await startup.setup_admin(request, startup.Response())
+
+    assert reply == {"success": True, "user": {"username": "admin"}}
+    # The result travels over HTTP, so no setup socket is kept; signed-in sockets stay.
+    assert sorted(call.args[0] for call in setup_sockets.disconnect.await_args_list) == [
+        "setup-a",
+        "setup-b",
+    ]
+    assert set(socketauth.SOCKET_AUTH) == {"user"}
+
+
+@pytest.mark.asyncio
+async def test_failed_admin_recovery_leaves_setup_sockets_connected(monkeypatch, setup_sockets):
+    bootstrap = AsyncMock(return_value={"success": False, "error": "Password is too short."})
+    monkeypatch.setattr(startup.authsvc, "bootstrap_admin", bootstrap)
+    request = _auth_request([b'{"username": "admin", "password": "short"}'])
+    response = startup.Response()
+
+    with pytest.raises(startup.HTTPException) as error:
+        await startup.setup_admin(request, response)
+
+    assert error.value.status_code == 400
+    setup_sockets.disconnect.assert_not_awaited()
+    assert set(socketauth.SOCKET_AUTH) == {"setup-a", "setup-b", "user"}
