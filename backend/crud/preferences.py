@@ -493,8 +493,10 @@ async def set_map_settings(session: AsyncSession, data: dict) -> dict:
         successful, and error information in case of failure.
     """
     try:
-        assert data.get("name", None) is not None, "name is required when setting map settings"
-        assert data.get("value", None) is not None, "value is required when setting map settings"
+        if data.get("name", None) is None:
+            raise ValueError("name is required when setting map settings")
+        if data.get("value", None) is None:
+            raise ValueError("value is required when setting map settings")
 
         now = datetime.now(timezone.utc)
         data["updated"] = now

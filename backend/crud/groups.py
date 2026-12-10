@@ -106,7 +106,8 @@ async def add_satellite_group(
     Add a new satellite group record.
     """
     try:
-        assert "name" in data and data["name"], "Name is required."
+        if "name" not in data or not data["name"]:
+            raise ValueError("Name is required.")
 
         if group_type is not None:
             # The user-facing API may only create user groups. Keep system-only

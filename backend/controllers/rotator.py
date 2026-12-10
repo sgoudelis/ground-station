@@ -64,7 +64,8 @@ class RotatorController:
         try:
             # First ping the rotator to ensure it's responsive
             pingcheck = await self.ping()
-            assert pingcheck, "Rotator did not respond to ping"
+            if not pingcheck:
+                raise ConnectionError("Rotator did not respond to ping")
 
             self.logger.debug(f"Connecting to rotator at {self.device_path}")
 

@@ -57,7 +57,8 @@ class RigController:
         try:
             # First ping the rig to ensure it's responsive
             pingcheck = await self.ping()
-            assert pingcheck, "Rig did not respond to ping"
+            if not pingcheck:
+                raise ConnectionError("Rig did not respond to ping")
 
             self.logger.debug(f"Connecting to rig at {self.device_path}")
 
