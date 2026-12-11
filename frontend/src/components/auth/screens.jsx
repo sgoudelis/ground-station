@@ -461,11 +461,20 @@ function SetupWizardScreen() {
         socket?.connected ? 'connected' : 'connecting'
     );
     const [reconnectAttempt, setReconnectAttempt] = React.useState(0);
+    // Once setup has completed the backend closes the wizard's socket on purpose:
+    // the remaining step, signing in, goes over HTTP.
+    const [setupCompleted, setSetupCompleted] = React.useState(false);
 
     React.useEffect(() => {
         if (!socket) return undefined;
 
         let mounted = true;
+        const handleSetupStatus = (statusPayload) => {
+            if (!mounted) return;
+            if (String(statusPayload?.state || '').toLowerCase() === 'completed') {
+                setSetupCompleted(true);
+            }
+        };
         const refreshSetupStateAndLocation = async () => {
             if (mounted) {
                 setSetupConnectionState('connected');
@@ -520,6 +529,7 @@ function SetupWizardScreen() {
             setSetupConnectionState('connecting');
         }
 
+        socket.on('setup:status', handleSetupStatus);
         socket.on('connect', refreshSetupStateAndLocation);
         socket.on('disconnect', handleDisconnect);
         socket.on('reconnect_attempt', handleReconnectAttempt);
@@ -527,6 +537,7 @@ function SetupWizardScreen() {
         socket.on('reconnect_error', handleConnectError);
         return () => {
             mounted = false;
+            socket.off('setup:status', handleSetupStatus);
             socket.off('connect', refreshSetupStateAndLocation);
             socket.off('disconnect', handleDisconnect);
             socket.off('reconnect_attempt', handleReconnectAttempt);
@@ -535,7 +546,9 @@ function SetupWizardScreen() {
         };
     }, [dispatch, socket]);
 
-    const wizardBackendReady = setupConnectionState === 'connected';
+    // The disconnect that follows a completed setup is expected, so it neither
+    // shows the overlay nor disables the wizard's last button.
+    const wizardBackendReady = setupConnectionState === 'connected' || setupCompleted;
     const showConnectionOverlay = !wizardBackendReady;
     const connectionOverlayState = (() => {
         if (setupConnectionState === 'reconnecting' && reconnectAttempt > 0) {
