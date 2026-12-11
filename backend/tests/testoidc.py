@@ -282,6 +282,51 @@ async def test_full_flow_store_refuses_instead_of_evicting(provider, monkeypatch
     assert oidc.pop_flow(first).client == "192.0.2.1"
 
 
+async def test_full_flow_store_refuses_before_asking_the_provider(provider, monkeypatch):
+    monkeypatch.setattr(oidc, "_max_pending_flows", 1)
+    await _begin_from("192.0.2.1")
+    oidc._metadata_cache.clear()
+    seen = len(provider.requests)
+    await _expect_error(_begin_from("192.0.2.2"), oidc.ERROR_BUSY, "too_many_pending_flows")
+    assert len(provider.requests) == seen
+
+
+async def test_sign_ins_started_together_share_one_discovery_fetch(provider, monkeypatch):
+    started = asyncio.Event()
+    release = asyncio.Event()
+    fetch = oidc._fetch_metadata
+    fetches = 0
+
+    async def _slow(issuer):
+        nonlocal fetches
+        fetches += 1
+        started.set()
+        await release.wait()
+        return await fetch(issuer)
+
+    monkeypatch.setattr(oidc, "_fetch_metadata", _slow)
+    waiting = [asyncio.create_task(_begin_from(f"192.0.2.{n}")) for n in range(1, 6)]
+    await started.wait()
+    release.set()
+    assert len(await asyncio.gather(*waiting)) == 5
+    assert fetches == 1
+
+
+async def test_failed_discovery_is_not_retried_at_once(provider, monkeypatch):
+    provider.unreachable = True
+    for _ in range(3):
+        await _expect_error(
+            _begin_from("192.0.2.1"), oidc.ERROR_PROVIDER, "unreachable:ConnectError"
+        )
+    assert len(provider.requests) == 1
+
+    # Once the failure has aged out the provider is asked again.
+    provider.unreachable = False
+    monkeypatch.setattr(oidc, "_metadata_failure_seconds", 0)
+    assert await _begin_from("192.0.2.1")
+    assert len(provider.requests) == 2
+
+
 # --- Flow lookup ----------------------------------------------------------------------
 
 

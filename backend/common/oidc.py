@@ -24,6 +24,7 @@ Nothing secret is ever logged here: no codes, tokens, client secret or PKCE veri
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import hmac
@@ -66,6 +67,9 @@ SUBJECT_MAX_LENGTH = 255
 # Per client address, so one client cannot push everyone else's pending sign-ins out.
 _max_flows_per_client = 10
 _metadata_cache_seconds = 3600
+# A failed discovery fetch is remembered this long, so a provider that is down costs one
+# outbound request per window instead of one per click on the sign-in button.
+_metadata_failure_seconds = 30
 # A token naming an unknown key forces a key refetch, but not more often than this,
 # so forged key ids cannot make us hammer the provider.
 _jwks_forced_refetch_min_seconds = 30
@@ -144,6 +148,8 @@ http_client_factory: Callable[[], httpx.AsyncClient] = _new_http_client
 
 _pending_flows: "OrderedDict[str, PendingFlow]" = OrderedDict()
 _metadata_cache: Dict[str, tuple[float, Dict[str, Any]]] = {}
+_metadata_failures: Dict[str, tuple[float, "OidcError"]] = {}
+_metadata_locks: Dict[str, asyncio.Lock] = {}
 _jwks_cache: Dict[str, tuple[float, Dict[str, Any]]] = {}
 _jwks_last_forced_refetch: Dict[str, float] = {}
 
@@ -152,6 +158,8 @@ def reset_caches() -> None:
     """Forget pending flows and cached provider data (settings change, tests)."""
     _pending_flows.clear()
     _metadata_cache.clear()
+    _metadata_failures.clear()
+    _metadata_locks.clear()
     _jwks_cache.clear()
     _jwks_last_forced_refetch.clear()
 
@@ -194,8 +202,8 @@ def resolve_role(config: OidcConfig, groups: List[str]) -> Optional[str]:
 # --- Pending flows -------------------------------------------------------------------
 
 
-def _make_room(now: float, client: str) -> None:
-    """Drop expired flows and keep the caps before a new flow is stored."""
+def _refuse_when_full(now: float) -> None:
+    """Drop expired flows, then refuse a new sign-in if the store is still full."""
     expired = [
         flow_id
         for flow_id, flow in _pending_flows.items()
@@ -203,13 +211,18 @@ def _make_room(now: float, client: str) -> None:
     ]
     for flow_id in expired:
         del _pending_flows[flow_id]
+    # Full overall: refuse the new sign-in rather than evict someone else's.
+    if len(_pending_flows) >= _max_pending_flows:
+        raise OidcError(ERROR_BUSY, "too_many_pending_flows")
+
+
+def _make_room(now: float, client: str) -> None:
+    """Keep the caps before a new flow is stored."""
     # A client over its own cap loses its own oldest flow, never anyone else's.
     own = [flow_id for flow_id, flow in _pending_flows.items() if flow.client == client]
     for flow_id in own[: max(0, len(own) - _max_flows_per_client + 1)]:
         del _pending_flows[flow_id]
-    # Full overall: refuse the new sign-in rather than evict someone else's.
-    if len(_pending_flows) >= _max_pending_flows:
-        raise OidcError(ERROR_BUSY, "too_many_pending_flows")
+    _refuse_when_full(now)
 
 
 def pop_flow(flow_id: Optional[str]) -> PendingFlow:
@@ -262,15 +275,38 @@ def _is_local_http(url: str) -> bool:
     return parts.scheme == "http" and parts.hostname in ("localhost", "127.0.0.1")
 
 
-async def get_metadata(issuer: str) -> Dict[str, Any]:
-    cached = _metadata_cache.get(issuer)
+def _remembered_metadata(issuer: str) -> Optional[Dict[str, Any]]:
+    """The cached discovery document, or None. Raises a failure that is still fresh."""
     now = time.monotonic()
+    cached = _metadata_cache.get(issuer)
     if cached and now - cached[0] < _metadata_cache_seconds:
         return cached[1]
+    failed = _metadata_failures.get(issuer)
+    if failed and now - failed[0] < _metadata_failure_seconds:
+        raise OidcError(failed[1].code, failed[1].reason)
+    return None
 
-    metadata = await _fetch_metadata(issuer)
-    _metadata_cache[issuer] = (now, metadata)
-    return metadata
+
+async def get_metadata(issuer: str) -> Dict[str, Any]:
+    metadata = _remembered_metadata(issuer)
+    if metadata is not None:
+        return metadata
+
+    # One fetch per issuer at a time: callers that arrive meanwhile wait for its result
+    # instead of each opening their own connection to the provider.
+    lock = _metadata_locks.setdefault(issuer, asyncio.Lock())
+    async with lock:
+        metadata = _remembered_metadata(issuer)
+        if metadata is not None:
+            return metadata
+        try:
+            metadata = await _fetch_metadata(issuer)
+        except OidcError as exc:
+            _metadata_failures[issuer] = (time.monotonic(), exc)
+            raise
+        _metadata_failures.pop(issuer, None)
+        _metadata_cache[issuer] = (time.monotonic(), metadata)
+        return metadata
 
 
 async def _fetch_metadata(issuer: str) -> Dict[str, Any]:
@@ -398,6 +434,8 @@ async def begin(
     if intent not in INTENTS:
         raise OidcError(ERROR_FLOW_INVALID, "unknown_intent")
 
+    # Checked before the provider is asked, so a full store costs no outbound request.
+    _refuse_when_full(time.monotonic())
     metadata = await get_metadata(config.issuer)
 
     flow = PendingFlow(
