@@ -4,6 +4,7 @@ import json
 import queue
 
 import numpy as np
+import pytest
 
 from demodulators import iqrecorder
 
@@ -98,6 +99,10 @@ def test_loss_of_unknown_size_is_annotated_without_a_count(tmp_path):
             "core:comment": "Samples missing from the stream before this sample (count unknown)",
         }
     ]
+    stats = metadata["global"]["gs:recorder_stats"]
+    assert stats["sample_gap_events"] == 1
+    # The event is known, but there is no measured sample count to invent.
+    assert stats["missing_samples"] == 0
 
 
 def test_continuous_stream_has_no_gap_annotations(tmp_path):
@@ -120,9 +125,19 @@ def test_gap_position_is_in_recorded_samples_when_decimating(tmp_path):
     assert len(samples) == 500
 
 
-def test_gap_annotations_are_capped(tmp_path, monkeypatch):
+@pytest.mark.parametrize("unknown_size", [False, True], ids=["measured", "unknown"])
+def test_gap_annotations_are_capped(tmp_path, monkeypatch, unknown_size):
     monkeypatch.setattr(iqrecorder, "MAX_GAP_ANNOTATIONS", 2)
-    chunks = [_chunk(index, index * 200, 100) for index in range(5)]
+    chunks = [
+        _chunk(
+            index,
+            index * (100 if unknown_size else 200),
+            100,
+            stream_discontinuity=index > 0,
+            stream_lost_samples=0 if unknown_size else 100,
+        )
+        for index in range(5)
+    ]
 
     metadata, _samples = _record(tmp_path, chunks)
 
@@ -130,3 +145,6 @@ def test_gap_annotations_are_capped(tmp_path, monkeypatch):
     assert metadata["global"]["gs:gap_annotations_truncated"] is True
     # The stats still count every gap.
     assert metadata["global"]["gs:recorder_stats"]["sample_gap_events"] == 4
+    assert metadata["global"]["gs:recorder_stats"]["missing_samples"] == (
+        0 if unknown_size else 400
+    )

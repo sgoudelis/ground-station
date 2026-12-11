@@ -238,6 +238,10 @@ class IQRecorder(threading.Thread):
 
                 if missing_before is None and iq_message.get("stream_discontinuity"):
                     missing_before = 0
+                    # The event is known even when its size is not. Count it before
+                    # the annotation cap, without adding an invented sample count.
+                    with self.stats_lock:
+                        self.stats["sample_gap_events"] += 1
                 if missing_before is not None:
                     # The samples are not replaced: the file stays what was received,
                     # and the metadata says where the stream is not continuous.

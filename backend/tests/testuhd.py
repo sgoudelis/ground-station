@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 
 from hardware import uhdprobe
+from pipeline.streaming.iqbroadcaster import IQBroadcaster
 from workers import uhdworker
 
 
@@ -739,6 +740,21 @@ def test_overflow_without_device_timestamps_is_flagged_with_an_unknown_loss(monk
         (600, 0, 0, False, None),
         (1024, 600, 850, True, 0),
     ]
+
+    # Follow the real worker messages through fanout. Decoders consume the generic
+    # discontinuity flag, since neither the index nor iq_sequence jumps here.
+    broadcaster = IQBroadcaster(demod_queue, "radio")
+    decoder_queue = broadcaster.subscribe("decoder:test", maxsize=3)
+    broadcaster.start()
+    try:
+        received = [decoder_queue.get(timeout=5) for _ in range(2)]
+    finally:
+        broadcaster.stop()
+        broadcaster.join(timeout=5)
+
+    assert [message["iq_sequence"] for message in received] == [1, 2]
+    assert [bool(message.get("discontinuity")) for message in received] == [False, True]
+    assert broadcaster.stats["stream_discontinuities"] == 1
 
 
 def test_a_retune_pause_is_not_reported_as_a_loss(monkeypatch):
