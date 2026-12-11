@@ -57,7 +57,7 @@ import queue
 import time
 import traceback
 from enum import Enum
-from typing import Any, Dict
+from typing import Any, Dict, cast
 
 import numpy as np
 import psutil
@@ -488,7 +488,9 @@ class AFSKDecoder(BaseDecoderProcess):
     def _get_vfo_state(self):
         """Get VFO state for this decoder."""
         if self.vfo is not None:
-            return self.vfo_manager.get_vfo_state(self.session_id, self.vfo)
+            # Set in run(), the only caller's process, before this is reached.
+            vfo_manager = cast(VFOManager, self.vfo_manager)
+            return vfo_manager.get_vfo_state(self.session_id, self.vfo)
         return None
 
     def _should_accept_packet(self, payload, callsigns):

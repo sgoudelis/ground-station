@@ -66,14 +66,14 @@ def probe_available_airspy_devices() -> str:
         hf_serials = AirspyhfDevice.list_serials()
         log_messages.append(f"Detected {len(hf_serials)} native Airspy HF+ device(s)")
         for serial in hf_serials:
-            device = None
+            hf_device = None
             try:
-                device = AirspyhfDevice.open(serial)
-                rates = device.get_samplerates()
+                hf_device = AirspyhfDevice.open(serial)
+                rates = hf_device.get_samplerates()
                 devices.append(_build_airspy_entry("airspyhf", serial, rates))
             finally:
-                if device is not None:
-                    device.close()
+                if hf_device is not None:
+                    hf_device.close()
 
         success = True
 
