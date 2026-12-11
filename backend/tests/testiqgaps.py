@@ -63,3 +63,30 @@ def test_chunks_without_stream_numbers_are_not_flagged():
 
     assert not any(message.get("discontinuity") for message in out)
     assert stats["stream_discontinuities"] == 0
+
+
+@pytest.mark.parametrize(
+    "start, marker",
+    [
+        (CHUNK, "stream_discontinuity"),
+        (None, "stream_discontinuity"),
+        (CHUNK + 100, "stream_discontinuity"),
+        (CHUNK, "discontinuity"),
+    ],
+    ids=["unknown-loss", "unnumbered-source", "measured-loss", "decoder-marker"],
+)
+def test_source_gap_markers_reach_decoders_and_are_counted_once(start, marker):
+    after_gap = _chunk(start)
+    after_gap[marker] = True
+    after_gap["stream_lost_samples"] = 0 if start in (None, CHUNK) else 100
+    next_start = None if start is None else start + CHUNK
+
+    out, stats = _broadcast([_chunk(0), after_gap, _chunk(next_start)])
+
+    # Sequence numbers are continuous even when the device cannot quantify a hole.
+    assert [message["iq_sequence"] for message in out] == [1, 2, 3]
+    assert [bool(message.get("discontinuity")) for message in out] == [False, True, False]
+    assert out[1][marker] is True
+    assert out[1]["stream_lost_samples"] == after_gap["stream_lost_samples"]
+    # An index jump and a marker describe the same gap, not two events.
+    assert stats["stream_discontinuities"] == 1
