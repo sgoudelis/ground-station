@@ -19,6 +19,7 @@ import multiprocessing
 import queue
 import threading
 import time
+from pathlib import Path
 
 from monitoring.timing import bind_enabled_event
 from server import runtimestate
@@ -841,6 +842,9 @@ class PerformanceMonitor(threading.Thread):
                 "type": type(recorder_instance).__name__,
                 "session_id": session_id,
                 "recorder_id": key,
+                # Names the recording in the performance dialog's loss alert.
+                "recording_name": Path(getattr(recorder_instance, "recording_path", "")).name
+                or None,
                 "input_queue_size": input_queue_size,
                 "input_queue_maxsize": input_queue_maxsize,
                 "is_alive": recorder_instance.is_alive(),

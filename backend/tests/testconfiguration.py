@@ -54,6 +54,27 @@ def test_failed_tuning_reports_measured_logical_frequency_and_request_revision()
     assert failure["measured_config"] == {"center_freq": 145e6, "sample_rate": 2e6}
 
 
+def test_verified_logical_settings_override_readback_rounding_on_failure():
+    messages = queue.Queue()
+    report_configuration_failure(
+        messages,
+        {"config_revision": 5, "offset_freq": 10e6},
+        {"frequency_hz": 150000025, "sample_rate": 2e6},
+        "Tune refused; previous tuning restored",
+        offset=5e6,
+        applied_config={"center_freq": 145e6, "offset_freq": 5e6, "channel": 1},
+    )
+    failure = messages.get_nowait()
+    assert failure["config_revision"] == 5
+    assert failure["measured_config"] == {
+        "center_freq": 145e6,
+        "offset_freq": 5e6,
+        "channel": 1,
+        "sample_rate": 2e6,
+    }
+    assert failure["receiver_status"]["frequency_hz"] == 150000025
+
+
 @pytest.mark.parametrize("fails", [False, True])
 def test_uhd_worker_applies_only_final_queued_tune_and_reports_completion(monkeypatch, fails):
     from workers import uhdworker as worker

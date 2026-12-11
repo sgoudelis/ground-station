@@ -73,6 +73,11 @@ const getSdrTypeGroups = (t) => [
         label: t('settings_sdr.sigmf_playback', { defaultValue: 'SigMF Playback' }),
         matches: (type) => type === 'sigmfplayback',
     },
+    {
+        key: 'synthetic',
+        label: t('settings_sdr.synthetic'),
+        matches: (type) => type === 'synthetic',
+    },
 ];
 
 const SdrAccordion = ({
@@ -393,6 +398,11 @@ const SdrAccordion = ({
                                 </FormHelperText>
                             )}
                         </FormControl>
+                        {selectedSdrRecord?.type === 'synthetic' && (
+                            <Typography variant="caption" color="text.secondary" component="p" sx={{mb: 1}}>
+                                {t('settings_sdr.synthetic_help')}
+                            </Typography>
+                        )}
                         {isSigmfPlaybackSelected && (
                             <FormControl
                                 disabled={readOnly || gettingSDRParameters || isStreaming}
@@ -612,7 +622,7 @@ const SdrAccordion = ({
                 {onCreateContinuousObservation && <CapsButton fullWidth size="small" variant="outlined"
                     startIcon={<AddCircleOutlineIcon />} sx={{ mt: 2 }}
                     disabled={readOnly || !isStreaming || gettingSDRParameters || !selectedSdrRecord
-                        || isSigmfPlaybackSelected || selectedSdrRecord.type === 'sigmfplayback'}
+                        || isSigmfPlaybackSelected || ['sigmfplayback', 'synthetic'].includes(selectedSdrRecord.type)}
                     onClick={onCreateContinuousObservation}>
                     {t('sdr.create_continuous_observation')}
                 </CapsButton>}

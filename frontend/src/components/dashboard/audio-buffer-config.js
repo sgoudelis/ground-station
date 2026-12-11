@@ -4,9 +4,9 @@
 // chunks are scheduled this far ahead of the AudioContext clock, so a main
 // thread stall shorter than this stays inaudible. Costs the same amount of
 // latency.
-export const AUDIO_JITTER_BUFFER_SECONDS = 0.2;
+export const AUDIO_JITTER_BUFFER_SECONDS = 0.15;
 
-// Once the scheduled-ahead audio exceeds this (typically after a long stall
-// delivered a burst of chunks), incoming chunks are skipped until we are back
-// under the limit. Skipping trims latency without overlapping sources.
-export const AUDIO_MAX_BUFFER_SECONDS = 0.8;
+// Allow room for ordinary packet bursts before starting catch-up. Once
+// catching up, skip new chunks until scheduled playback approaches the target.
+export const AUDIO_MAX_BUFFER_SECONDS = 0.4;
+export const AUDIO_CATCHUP_TARGET_SECONDS = 0.2;

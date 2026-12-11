@@ -417,6 +417,7 @@ def sigmf_playback_worker_process(
                                         "samples": samples.copy(),
                                         "center_freq": current_freq,
                                         "sample_rate": sample_rate,
+                                        "stream_start_sample": total_samples_read - samples_read,
                                         "timestamp": timestamp,
                                         "stream_chunk_id": chunk_id,
                                         # File offset here; the demodulator message

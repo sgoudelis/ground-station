@@ -938,7 +938,12 @@
     "session": "Sessie:",
     "user_agent": "User agent:",
     "messages": "Berichten",
-    "updates": "Updates"
+    "updates": "Updates",
+    "overflows": "Overlopen",
+    "lost": "Verloren",
+    "gaps": "Gaten",
+    "missing": "Ontbrekend",
+    "missing_chunks": "Ontbrekende blokken"
   },
   "hardware_status": {
     "states": {
@@ -1296,7 +1301,17 @@
     "system_topology": "Systeemtopologie",
     "real_time_visualization_of_system_components_and_data_fl": "Weergave in realtime van systeemcomponenten en gegevensstroom",
     "auto_arrange": "Automatisch rangschikken",
-    "waiting_for_metrics_data": "Wachten op metrische gegevens..."
+    "waiting_for_metrics_data": "Wachten op metrische gegevens...",
+    "loss_sdr": "SDR",
+    "loss_recording": "Opname",
+    "loss_new": "Nieuwe verliezen",
+    "loss_earlier_stream": "Eerder in deze stream",
+    "loss_earlier_recording": "Eerder in deze opname",
+    "receiver_overflows": "Overlopen van de ontvanger",
+    "samples_lost_at_receiver": "Samples verloren bij de ontvanger",
+    "gaps": "Gaten",
+    "missing_samples": "Ontbrekende samples",
+    "missing_chunks": "Ontbrekende blokken"
   },
   "dialog_navigation": {
     "discard_changes": "Je hebt niet-opgeslagen wijzigingen. Deze verwerpen en dit venster sluiten?"

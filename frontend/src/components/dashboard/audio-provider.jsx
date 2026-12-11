@@ -4,6 +4,7 @@ import { toast } from '../../utils/toast-with-timestamp.jsx';
 import { registerFlushCallback, unregisterFlushCallback } from './audio-service.js';
 import { setVfoMuted } from '../waterfall/vfo-marker/vfo-slice.jsx';
 import {
+    AUDIO_CATCHUP_TARGET_SECONDS,
     AUDIO_JITTER_BUFFER_SECONDS,
     AUDIO_MAX_BUFFER_SECONDS,
 } from './audio-buffer-config.js';
@@ -62,7 +63,7 @@ export const AudioProvider = ({ children }) => {
     const vfoAudioLevelRef = useRef({}); // { 1: 0.0, 2: 0.0, ... } - RMS audio levels
     const vfoRfPowerRef = useRef({}); // { 1: -100, 2: -100, ... } - RF power in dB
     const vfoSquelchDebugRef = useRef({}); // { 1: {...}, 2: {...}, ... } - squelch diagnostics
-    const vfoStatsRef = useRef({}); // { 1: { underruns, skipped }, ... } - diagnostics
+    const vfoStatsRef = useRef({}); // Per-VFO playback diagnostics and catch-up state
 
     // Initialize audio context
     const initializeAudio = useCallback(async () => {
@@ -101,7 +102,7 @@ export const AudioProvider = ({ children }) => {
                 vfoNextPlayTimeRef.current[vfoNumber] = 0;
                 vfoScheduledSourcesRef.current[vfoNumber] = new Set();
                 vfoAudioLevelRef.current[vfoNumber] = 0.0;
-                vfoStatsRef.current[vfoNumber] = { underruns: 0, skipped: 0 };
+                vfoStatsRef.current[vfoNumber] = { underruns: 0, skipped: 0, catchingUp: false };
             }
 
             if (audioContextRef.current.state === 'suspended') {
@@ -132,12 +133,18 @@ export const AudioProvider = ({ children }) => {
         try {
             const now = ctx.currentTime;
             let startAt = vfoNextPlayTimeRef.current[vfoNumber] ?? 0;
+            const stats = vfoStatsRef.current[vfoNumber];
+            const numFrames = channels === 2 ? samples.length / 2 : samples.length;
+            const queuedSeconds = startAt - now;
 
-            // Trim latency: after a long stall the backlog arrives in a burst and
-            // would otherwise stay scheduled far ahead forever. Skipping chunks
-            // while over the limit walks the lead back without overlapping audio.
-            if (startAt - now > AUDIO_MAX_BUFFER_SECONDS) {
-                vfoStatsRef.current[vfoNumber].skipped += 1;
+            // Let already scheduled audio drain. Use a lower resume threshold
+            // so playback catches up instead of settling just below the limit.
+            const wouldExceedLimit = queuedSeconds > 0
+                && queuedSeconds + numFrames / sampleRate > AUDIO_MAX_BUFFER_SECONDS;
+            stats.catchingUp = wouldExceedLimit
+                || (stats.catchingUp && queuedSeconds > AUDIO_CATCHUP_TARGET_SECONDS);
+            if (stats.catchingUp) {
+                stats.skipped += 1;
                 return;
             }
 
@@ -145,13 +152,11 @@ export const AudioProvider = ({ children }) => {
             // re-prime with the jitter lead instead of playing right at `now`.
             if (startAt < now) {
                 if (vfoNextPlayTimeRef.current[vfoNumber] > 0) {
-                    vfoStatsRef.current[vfoNumber].underruns += 1;
+                    stats.underruns += 1;
                 }
                 startAt = now + AUDIO_JITTER_BUFFER_SECONDS;
             }
 
-            // Calculate number of frames (samples per channel)
-            const numFrames = channels === 2 ? samples.length / 2 : samples.length;
             const audioBuffer = ctx.createBuffer(channels, numFrames, sampleRate);
 
             if (channels === 1) {
@@ -269,6 +274,10 @@ export const AudioProvider = ({ children }) => {
             scheduled.clear();
         }
         vfoNextPlayTimeRef.current[vfoNumber] = 0;
+        const stats = vfoStatsRef.current[vfoNumber];
+        if (stats) {
+            stats.catchingUp = false;
+        }
     }, []);
 
     // Flush audio buffers (silence scheduled audio and reset scheduling)

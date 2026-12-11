@@ -41,6 +41,7 @@ from hardware.parameters import (
 from hardware.service import hardware
 from hardware.soapydrivers import SoapySDRDriverType
 from hardware.soapysdrbrowser import discovered_servers, query_server_for_sdrs
+from hardware.synthetic import synthetic_device
 from server import runtimestate
 from session.background import background_sessions
 from session.store import active_sdr_clients
@@ -989,6 +990,7 @@ async def get_sdrs(
             "frequency_max": 6000000000,
         }
         sdrs_list.append(sigmf_playback_sdr)
+        sdrs_list.append(synthetic_device())
 
         return {"success": sdrs["success"], "data": sdrs_list}
 
