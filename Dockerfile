@@ -565,10 +565,13 @@ RUN echo "/usr/local/lib" > /etc/ld.so.conf.d/local.conf && \
     # mkdir -p "/app/venv/lib/python3.12/site-packages/Hamlib/" && \
     # cp /usr/local/lib/python3.12/site-packages/*Hamlib* /app/venv/lib/python3.12/site-packages/Hamlib && \
 
-# Download and place the USRP B210 FPGA binary for LibreSDR device
+# Download and place the USRP B210 FPGA binary for LibreSDR device. The URL names a
+# commit instead of a branch, and the checksum stops the build if the file changes.
 RUN mkdir -p /usr/local/share/uhd/images
 RUN wget -O /usr/local/share/uhd/images/libresdr_b210.bin \
-    https://github.com/Rashed97/docker_open5gs/raw/refs/heads/exp_5g_ims_pyhss/srsran/usrp_b220_fpga.bin
+    https://github.com/Rashed97/docker_open5gs/raw/de2a2f2256710b0cb7d282a23abdf131e78f16fc/srsran/usrp_b220_fpga.bin && \
+    echo "7322a2a9052520c8a50646e773bd7359e683cc9bdcf159ee9068753751246ce5  /usr/local/share/uhd/images/libresdr_b210.bin" \
+    | sha256sum -c -
 
 # Remove all that source code
 RUN rm -rf /src
