@@ -46,7 +46,7 @@ if not rtlsdr.RTLSDR_CLIENT_MODE:
     from rtlsdr.librtlsdr import rtlsdr_read_async_cb_t
     from rtlsdr.rtlsdr import LibUSBError
 
-    class UsbRtlSdr(rtlsdr.RtlSdr):
+    class _UsbRtlSdr(rtlsdr.RtlSdr):
         defer_close = False
 
         def close(self) -> None:
@@ -55,6 +55,8 @@ if not rtlsdr.RTLSDR_CLIENT_MODE:
             if not self.defer_close:
                 super().close()
 
+    # Keep the optional constructor separate from its type for client-only installs.
+    UsbRtlSdr: Optional[type[_UsbRtlSdr]] = _UsbRtlSdr
 else:
     UsbRtlSdr = None
 
@@ -285,6 +287,7 @@ def rtlsdr_worker_process(
 
     # Default configuration
     sdr = None
+    usb_sdr: Optional[_UsbRtlSdr] = None
     reader: Optional[UsbSampleReader] = None
     sdr_id = None
     client_id = None
@@ -327,16 +330,19 @@ def rtlsdr_worker_process(
             sdr.connect()
 
         else:
+            if UsbRtlSdr is None:
+                raise RuntimeError("RTL-SDR USB is unavailable in client-only mode")
             serial_number = config.get("serial_number")
             if serial_number in (None, "", 0):
                 # No serial is stored for this device, and callers pass 0 for that.
                 # The library can only look up a serial given as text, so open the
                 # first dongle instead.
                 logger.info("Connecting to the first RTL-SDR over USB (no serial number set)...")
-                sdr = UsbRtlSdr()
+                usb_sdr = UsbRtlSdr()
             else:
                 logger.info(f"Connecting to RTL-SDR with serial number {serial_number} over USB...")
-                sdr = UsbRtlSdr(serial_number=str(serial_number))
+                usb_sdr = UsbRtlSdr(serial_number=str(serial_number))
+            sdr = usb_sdr
 
         if sdr is None:
             raise RuntimeError("RTL-SDR device initialization failed")
@@ -363,9 +369,9 @@ def rtlsdr_worker_process(
         num_samples = calculate_samples_per_scan(sdr.sample_rate, fft_size)
 
         # USB devices stream on a reader thread; rtl_tcp is buffered by the socket.
-        if config.get("connection_type") != "tcp":
-            reader = UsbSampleReader(sdr)
-            sdr.defer_close = True
+        if usb_sdr is not None:
+            reader = UsbSampleReader(usb_sdr)
+            usb_sdr.defer_close = True
             reader.start()
 
         # if we reached here, we can set the UI to streaming
@@ -683,8 +689,8 @@ def rtlsdr_worker_process(
             )
         elif sdr:
             try:
-                if reader is not None:
-                    sdr.defer_close = False
+                if reader is not None and usb_sdr is not None:
+                    usb_sdr.defer_close = False
                 sdr.close()
                 logger.info(f"RTL-SDR device with id {sdr_id} closed")
             except Exception as e:

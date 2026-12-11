@@ -56,7 +56,7 @@ export default function SdrSessionFields({
                         });
                     }}
                 >
-                    {sdrs.filter((entry) => entry.id !== 'sigmf-playback' && entry.type !== 'sigmfplayback').map((entry) => {
+                    {sdrs.filter((entry) => entry.id !== 'sigmf-playback' && !['sigmfplayback', 'synthetic'].includes(entry.type)).map((entry) => {
                         const used = isSdrUsedByAnotherSession(entry.id);
                         return <MenuItem key={entry.id} value={entry.id} disabled={used}>
                             <Box sx={{ width: '100%', minWidth: 0 }}>

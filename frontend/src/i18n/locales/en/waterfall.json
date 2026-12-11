@@ -74,6 +74,8 @@
     }
   },
   "settings_sdr": {
+    "synthetic": "Synthetic SDR",
+    "synthetic_help": "Generates a tone at 100.01 MHz with repeatable noise. Tune near 100 MHz to view it.",
     "not_configured": "[not configured]",
     "clock_source": "Clock Source",
     "time_source": "Time Source",

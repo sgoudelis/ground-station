@@ -494,6 +494,8 @@
     "join_description": "Deelnemen aan een onbeheerde observatie geeft je de controle over de lopende VFO's en decoders. frequenties blijven vast totdat je ze wijzigt."
   },
   "settings_sdr": {
+    "synthetic": "Synthetische SDR",
+    "synthetic_help": "Genereert een toon op 100,01 MHz met reproduceerbare ruis. Stem af rond 100 MHz om deze te zien.",
     "temperature": "Temperatuur",
     "not_configured": "[niet geconfigureerd]",
     "clock_source": "Klokbron",

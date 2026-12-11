@@ -25,6 +25,7 @@ from bisect import bisect_left
 from typing import Any, Dict, Optional, Union
 
 import crud
+from hardware.synthetic import SYNTHETIC_SAMPLE_RATES
 from session.store import active_sdr_clients
 from workers.common import window_functions
 
@@ -425,6 +426,23 @@ async def probe_sdr_parameters(dbsession, sdr_id, timeout=30.0, recording_path=N
                 "capabilities": _strip_sample_rate_ranges(sdr_params.get("capabilities", {})),
             }
 
+            sdr_parameters_cache[cache_key] = params
+            reply = {"success": True, "data": params}
+
+        elif sdr.get("type") == "synthetic":
+            params = {
+                "gain_values": list(range(0, 41, 5)),
+                "sample_rate_values": list(SYNTHETIC_SAMPLE_RATES),
+                "fft_size_values": [256, 512, 1024, 2048, 4096, 8192, 16384, 32768, 65536],
+                "fft_window_values": list(window_functions),
+                "has_agc": False,
+                "has_bias_t": False,
+                "has_tuner_agc": False,
+                "has_rtl_agc": False,
+                "has_soapy_agc": False,
+                "antennas": {"tx": [], "rx": ["RX"]},
+                "frequency_ranges": {"rx": {"min": 0, "max": 6000, "step": 0.000001}},
+            }
             sdr_parameters_cache[cache_key] = params
             reply = {"success": True, "data": params}
 

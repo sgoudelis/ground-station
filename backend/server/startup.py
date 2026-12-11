@@ -63,6 +63,7 @@ from handlers.entities.control import restore_full_backup_file
 from handlers.socketauth import disconnect_session_sockets, disconnect_unauthenticated_sockets
 from hardware.lifecycle import start_hardware
 from hardware.service import hardware
+from hardware.synthetic import SYNTHETIC_SDR_ID, synthetic_device
 from installationid import installation_identity
 from library.inventory import get_inventory, publish_ready_artifacts
 from observations import events as obs_events
@@ -1131,6 +1132,10 @@ _SIGMF_PLAYBACK_SDR = {
     "frequency_min": None,
     "frequency_max": None,
 }
+_SYNTHETIC_SDR = {
+    key: value for key, value in synthetic_device().items() if key in _SIGMF_PLAYBACK_SDR
+}
+_BUILTIN_SDRS = [_SIGMF_PLAYBACK_SDR, _SYNTHETIC_SDR]
 
 
 def _sdr_api_metadata(row: SDRs) -> Dict[str, Any]:
@@ -1192,13 +1197,13 @@ async def api_sdrs(
     limit: int = Query(default=50, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
 ):
-    """List configured SDRs and the built-in SigMF playback device. Requires `sdrs:read`."""
+    """List configured and built-in receivers. Requires `sdrs:read`."""
     await _require_api_token(request, "sdrs:read")
-    # The playback source has a stable ID but no database row. Keep it first
-    # so its detail URL and pagination remain consistent with SSE events.
-    include_playback = offset == 0
-    row_offset = max(0, offset - 1)
-    row_limit = limit - int(include_playback)
+    # Built-in receivers have stable IDs but no database rows. Paginate them
+    # together with saved receivers so list and detail URLs describe every stream.
+    builtins = [dict(device) for device in _BUILTIN_SDRS[offset : offset + limit]]
+    row_offset = max(0, offset - len(_BUILTIN_SDRS))
+    row_limit = limit - len(builtins)
     async with AsyncSessionLocal() as session:
         total = await session.scalar(select(func.count()).select_from(SDRs))
         rows = (
@@ -1212,12 +1217,14 @@ async def api_sdrs(
             if row_limit
             else []
         )
-    data = ([dict(_SIGMF_PLAYBACK_SDR)] if include_playback else []) + [
-        _sdr_api_metadata(row) for row in rows
-    ]
+    data = builtins + [_sdr_api_metadata(row) for row in rows]
     return {
         "data": data,
-        "pagination": {"limit": limit, "offset": offset, "total": (total or 0) + 1},
+        "pagination": {
+            "limit": limit,
+            "offset": offset,
+            "total": (total or 0) + len(_BUILTIN_SDRS),
+        },
     }
 
 
@@ -1232,6 +1239,8 @@ async def api_sdr(sdr_id: str, request: Request):
     await _require_api_token(request, "sdrs:read")
     if sdr_id == _SIGMF_PLAYBACK_SDR["id"]:
         return {"data": dict(_SIGMF_PLAYBACK_SDR)}
+    if sdr_id == SYNTHETIC_SDR_ID:
+        return {"data": dict(_SYNTHETIC_SDR)}
     device_id = _device_uuid(sdr_id)
     if device_id is None:
         raise HTTPException(status_code=404, detail="SDR not found.")

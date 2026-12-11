@@ -494,6 +494,8 @@
     "join_description": "Unirse a una observación sin atención te da el control de sus VFO y decodificadores en marcha. Las frecuencias quedan fijas hasta que las cambies."
   },
   "settings_sdr": {
+    "synthetic": "SDR sintético",
+    "synthetic_help": "Genera un tono a 100,01 MHz con ruido reproducible. Sintoniza cerca de 100 MHz para verlo.",
     "temperature": "Temperatura",
     "not_configured": "[sin configurar]",
     "clock_source": "Fuente de reloj",

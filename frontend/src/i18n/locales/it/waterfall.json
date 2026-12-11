@@ -440,6 +440,8 @@
     "auto_db": "dB automatico"
   },
   "settings_sdr": {
+    "synthetic": "SDR sintetico",
+    "synthetic_help": "Genera un tono a 100,01 MHz con rumore riproducibile. Sintonizzati vicino a 100 MHz per visualizzarlo.",
     "temperature": "Temperatura",
     "not_configured": "[non configurato]",
     "clock_source": "Sorgente di clock",

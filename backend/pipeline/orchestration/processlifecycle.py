@@ -47,6 +47,7 @@ from workers.airspyhfworker import airspyhf_worker_process
 from workers.airspyworker import airspy_worker_process
 from workers.rtlsdrworker import rtlsdr_worker_process
 from workers.sigmfplaybackworker import sigmf_playback_worker_process
+from workers.syntheticworker import synthetic_worker_process
 from workers.uhdworker import uhd_worker_process
 
 # Add setproctitle import for process naming
@@ -571,6 +572,7 @@ class ProcessLifecycleManager:
             "soapysdrlocal",
             "uhd",
             "sigmfplayback",
+            "synthetic",
         ]
         assert sdr_device["id"]
 
@@ -647,6 +649,12 @@ class ProcessLifecycleManager:
             driver = "sigmfplayback"
             worker_process = sigmf_playback_worker_process
             process_name = f"Ground Station - SigMF-Playback-{sdr_id}"
+
+        elif sdr_device["type"] == "synthetic":
+            connection_type = "synthetic"
+            driver = "synthetic"
+            worker_process = synthetic_worker_process
+            process_name = f"Ground Station - Synthetic-SDR-{sdr_id}"
 
         # Check if a process for this device already exists
         if sdr_id in self.processes and self.processes[sdr_id]["process"].is_alive():
@@ -892,7 +900,8 @@ class ProcessLifecycleManager:
                 "parameters": capabilities,
                 # Keep full applied SDR config for change detection in update_configuration().
                 "config": dict(config),
-                "worker_config_ack": connection_type in ("soapysdrlocal", "soapysdrremote", "uhd"),
+                "worker_config_ack": connection_type
+                in ("soapysdrlocal", "soapysdrremote", "uhd", "synthetic"),
                 # Startup succeeds only after STREAMING_START and a worker stats
                 # update proving that at least one IQ sample was read.
                 "streaming_started": False,

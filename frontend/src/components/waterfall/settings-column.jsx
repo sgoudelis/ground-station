@@ -148,7 +148,7 @@ const WaterfallSettings = forwardRef(function WaterfallSettings({ playbackRemain
         const current = store.getState();
         const device = current.sdrs.sdrs.find((entry) => String(entry.id) === String(current.waterfall.selectedSDRId));
         if (!current.waterfall.isStreaming || current.waterfall.continuousObservation
-            || !device || device.id === 'sigmf-playback' || device.type === 'sigmfplayback') return;
+            || !device || device.id === 'sigmf-playback' || ['sigmfplayback', 'synthetic'].includes(device.type)) return;
         const name = t('sdr.continuous_observation_name', {
             name: device.name, frequency: (current.waterfall.centerFrequency / 1e6).toFixed(3),
         });
