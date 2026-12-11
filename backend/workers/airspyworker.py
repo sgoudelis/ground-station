@@ -181,8 +181,9 @@ def airspy_worker_process(
             nonlocal queue_drops, callback_errors, callback_error_logs, callback_samples
             nonlocal callback_invocations, last_callback_at, unreported_loss
             transfer = transfer_ptr.contents
-            # Count the device's loss before anything can fail: if this buffer cannot be
-            # queued, the loss is carried over and reported with the next one that is.
+            # Count the device's loss before anything can fail. If this buffer cannot be
+            # queued, its samples are lost too, and all of it is reported with the next
+            # buffer that is.
             unreported_loss += int(transfer.dropped_samples)
             sample_count = int(transfer.sample_count)
             if sample_count <= 0 or not transfer.samples:
@@ -203,8 +204,10 @@ def airspy_worker_process(
                 last_callback_at = time.time()
             except queue.Full:
                 queue_drops += 1
+                unreported_loss += sample_count
             except Exception:
                 queue_drops += 1
+                unreported_loss += sample_count
                 callback_errors += 1
                 if callback_error_logs < 3:
                     callback_error_logs += 1
@@ -274,9 +277,9 @@ def airspy_worker_process(
                     # stream stopped, must not go out labelled with the new rate.
                     discarded, device_loss = _discard_queued(sample_queue)
                     stats["dropped_samples"] += device_loss
-                    # Skip them and the cleared partial chunk in the stream index, so
-                    # consumers see the gap.
-                    stream_sample_index += discarded + pending_samples.size
+                    # Skip them, the loss reported with them and the cleared partial
+                    # chunk in the stream index, so consumers see the gap.
+                    stream_sample_index += discarded + device_loss + pending_samples.size
                     device.start_rx(callback_ref)
                     rx_started_at = time.time()
                     num_samples = calculate_samples_per_scan(sample_rate, fft_size)
@@ -344,8 +347,9 @@ def airspy_worker_process(
                     next_fft_size = _coerce_int(new_config.get("fft_size"), fft_size)
                     if next_fft_size != fft_size:
                         fft_size = next_fft_size
+                        # The stream itself is unchanged: the samples held so far go
+                        # into the next chunk, at the new size.
                         num_samples = calculate_samples_per_scan(sample_rate, fft_size)
-                        pending_samples = np.empty(0, dtype=np.complex64)
                 if "fft_window" in new_config:
                     fft_window = str(new_config.get("fft_window", fft_window))
                 if "fft_averaging" in new_config:
@@ -375,6 +379,13 @@ def airspy_worker_process(
                     last_callback_warn_at = time.time()
                 continue
 
+            if dropped_samples:
+                # The samples held so far end at a hole and cannot fill a chunk. They are
+                # given up too, and the index skips all of it, so the next chunk starts
+                # after the hole and consumers see the gap.
+                dropped_samples += pending_samples.size
+                stream_sample_index += dropped_samples
+                pending_samples = np.empty(0, dtype=np.complex64)
             # Each buffer carries the loss since the one before it; add them all up.
             dropped_since_chunk += dropped_samples
             stats["dropped_samples"] += dropped_samples
