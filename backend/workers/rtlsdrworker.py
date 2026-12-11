@@ -20,7 +20,7 @@ import threading
 import time
 import warnings
 from ctypes import string_at
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple, cast
 
 import numpy as np
 import psutil
@@ -56,7 +56,8 @@ if not rtlsdr.RTLSDR_CLIENT_MODE:
                 super().close()
 
 else:
-    UsbRtlSdr = None
+    # pyrtlsdr in client mode has no USB class, so only rtl_tcp can be used.
+    UsbRtlSdr = None  # type: ignore[assignment,misc]
 
 # Configure logging for the worker process
 logger = logging.getLogger("rtlsdr-worker")
@@ -357,7 +358,8 @@ def rtlsdr_worker_process(
         # USB devices stream on a reader thread; rtl_tcp is buffered by the socket.
         if config.get("connection_type") != "tcp":
             reader = UsbSampleReader(sdr)
-            sdr.defer_close = True
+            # This path opened the USB class, the only one that defers close.
+            cast(UsbRtlSdr, sdr).defer_close = True
             reader.start()
 
         # if we reached here, we can set the UI to streaming
@@ -676,7 +678,7 @@ def rtlsdr_worker_process(
         elif sdr:
             try:
                 if reader is not None:
-                    sdr.defer_close = False
+                    cast(UsbRtlSdr, sdr).defer_close = False
                 sdr.close()
                 logger.info(f"RTL-SDR device with id {sdr_id} closed")
             except Exception as e:
