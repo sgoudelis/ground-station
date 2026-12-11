@@ -7,6 +7,8 @@ from typing import Callable, Dict, Optional, Tuple
 
 import numpy as np
 
+from common.iqsamples import bytes_to_iq
+
 
 class RtlSdrTcpClient:
     """
@@ -553,18 +555,8 @@ class RtlSdrTcpClient:
 
             self._logger.debug(f"Successfully read {len(buffer)} bytes.")
 
-            # Convert bytes to samples
-            # rtl_tcp sends unsigned 8-bit integers (0-255)
-            iq_uint8 = np.frombuffer(buffer, dtype=np.uint8)
-
-            # Convert to float32 and normalize to [-1.0, 1.0]
-            # Subtract 127.5 to center around 0, divide by 127.5 to scale
-            iq_float = (iq_uint8.astype(np.float32) - 127.5) / 127.5
-
-            # De-interleave I and Q samples and combine into complex numbers
-            complex_samples = iq_float[0::2] + 1j * iq_float[1::2]
-
-            return complex_samples.astype(np.complex64)  # Use standard complex64
+            # rtl_tcp sends the dongle's unsigned 8-bit I/Q unchanged.
+            return bytes_to_iq(buffer, bytes_to_read)
 
         finally:
             # Always restore the original socket timeout
