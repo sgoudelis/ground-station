@@ -350,7 +350,13 @@ def test_retune_and_iq_gaps_restart_the_child(tmp_path, monkeypatch, caplog):
     worker._process_iq({**message, "iq_sequence": 4})
     assert len(starts) == 2
     assert "sequence 2 -> 4" in caplog.text
-    worker._process_iq({**message, "iq_sequence": 5, "center_freq": 1_080_000_000})
+    # Samples dropped before the broadcaster leave the sequence whole but are flagged.
+    worker._process_iq({**message, "iq_sequence": 5, "discontinuity": True})
+    assert len(starts) == 3
+    assert "IQ stream discontinuity" in caplog.text
+    worker._process_iq({**message, "iq_sequence": 6})
+    assert len(starts) == 3
+    worker._process_iq({**message, "iq_sequence": 7, "center_freq": 1_080_000_000})
     assert worker.status == "sleeping"
     assert worker.channel is None
-    assert len(stops) == 3
+    assert len(stops) == 4
