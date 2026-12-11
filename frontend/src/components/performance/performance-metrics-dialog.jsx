@@ -17,7 +17,7 @@
  *
  */
 
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {Dialog,DialogTitle,DialogContent,IconButton,Box,Typography,Chip,} from '@mui/material';
 import CloseIcon from '@mui/icons-material/Close';
 import AutorenewIcon from '@mui/icons-material/Autorenew';
@@ -27,6 +27,8 @@ import { useSocket } from '../common/socket.jsx';
 import PerformanceFlow from './performance-flow.jsx';
 import { useTranslation } from 'react-i18next';
 import CapsButton from '../common/capsbutton.jsx';
+import LossAlerts from './loss-alerts.jsx';
+import { lossAlerts } from './loss-tracking.js';
 
 const PerformanceMetricsDialog = () => {
     const { t } = useTranslation('common');
@@ -35,6 +37,16 @@ const PerformanceMetricsDialog = () => {
     const open = useSelector((state) => state.performance.dialogOpen);
     const metrics = useSelector((state) => state.performance.latestMetrics);
     const connected = useSelector((state) => state.performance.connected);
+    const lossTracking = useSelector((state) => state.performance.lossTracking);
+    const sdrs = useSelector((state) => state.sdrs.sdrs);
+    const alerts = useMemo(
+        () => lossAlerts(lossTracking, metrics?.timestamp),
+        [lossTracking, metrics?.timestamp],
+    );
+    const sdrNames = useMemo(
+        () => Object.fromEntries(sdrs.map((sdr) => [sdr.id, sdr.name])),
+        [sdrs],
+    );
     const [autoArrangeHandler, setAutoArrangeHandler] = useState(null);
     const monitoringActiveRef = useRef(false);
 
@@ -160,6 +172,8 @@ const PerformanceMetricsDialog = () => {
                     position: 'relative',
                     p: 0,
                     height: 'calc(90vh - 80px)', // Account for title height
+                    display: 'flex',
+                    flexDirection: 'column',
                 }}
             >
                 {!metrics ? (
@@ -169,10 +183,15 @@ const PerformanceMetricsDialog = () => {
                         </Typography>
                     </Box>
                 ) : (
-                    <PerformanceFlow 
-                        metrics={metrics} 
-                        onAutoArrangeCallback={(handler) => setAutoArrangeHandler(() => handler)}
-                    />
+                    <>
+                        <LossAlerts alerts={alerts} sdrNames={sdrNames} />
+                        <Box sx={{ flex: 1, minHeight: 0, position: 'relative' }}>
+                            <PerformanceFlow
+                                metrics={metrics}
+                                onAutoArrangeCallback={(handler) => setAutoArrangeHandler(() => handler)}
+                            />
+                        </Box>
+                    </>
                 )}
             </DialogContent>
         </Dialog>

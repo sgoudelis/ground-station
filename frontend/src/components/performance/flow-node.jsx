@@ -308,6 +308,8 @@ export const ComponentNode = ({ data }) => {
         && Boolean(timingStages.processing || timingStages.fanout || timingStages.pipeline_age)
     );
     const hasInputQueueAge = Boolean(getInputQueueAge(component));
+    // The Airspy workers report their device's loss as dropped_samples.
+    const receiverLoss = component.stats?.lost_samples ?? component.stats?.dropped_samples;
     const isIQDecoder = (
         type === 'decoder' && (
             component.type === 'BPSKDecoder' ||
@@ -548,6 +550,19 @@ export const ComponentNode = ({ data }) => {
                                         label={t('flow_node.errors', { defaultValue: 'Errors' })}
                                         value={formatNumber(component.stats?.read_errors)}
                                     />
+                                    {/* Loss at the receiver, for workers that count it. */}
+                                    {component.stats?.overflows !== undefined && (
+                                        <MetricRow
+                                            label={t('flow_node.overflows', { defaultValue: 'Overflows' })}
+                                            value={formatNumber(component.stats.overflows)}
+                                        />
+                                    )}
+                                    {receiverLoss !== undefined && (
+                                        <MetricRow
+                                            label={t('flow_node.lost', { defaultValue: 'Lost' })}
+                                            value={formatNumber(receiverLoss)}
+                                        />
+                                    )}
                                 </Stack>
                             </Box>
                             {/* Vertical divider */}
@@ -852,6 +867,19 @@ export const ComponentNode = ({ data }) => {
                                         label={t('flow_node.rate', { defaultValue: 'Rate' })}
                                         value={formatRate(component.rates?.samples_written_per_sec)}
                                         unit="/s"
+                                    />
+                                    {/* Loss the recorder saw in the stream, receiver and queues together. */}
+                                    <MetricRow
+                                        label={t('flow_node.gaps', { defaultValue: 'Gaps' })}
+                                        value={formatNumber(component.stats?.sample_gap_events)}
+                                    />
+                                    <MetricRow
+                                        label={t('flow_node.missing', { defaultValue: 'Missing' })}
+                                        value={formatNumber(component.stats?.missing_samples)}
+                                    />
+                                    <MetricRow
+                                        label={t('flow_node.missing_chunks', { defaultValue: 'Missing chunks' })}
+                                        value={formatNumber(component.stats?.missing_chunks)}
                                     />
                                 </Stack>
                             </Box>

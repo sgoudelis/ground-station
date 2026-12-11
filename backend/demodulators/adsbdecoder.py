@@ -44,6 +44,10 @@ class AdsbChannel:
             self.phase = (self.phase + increment * len(samples)) % (2 * np.pi)
             samples = samples * oscillator
         samples = self.resampler.process(samples)
+        if not len(samples):
+            # Too few input samples for one output sample; the resampler keeps them
+            # for the next chunk. lfilter rejects an empty input.
+            return b""
         filtered, state = signal.lfilter(self.taps, [1.0], samples, zi=self.state)
         self.state = np.asarray(state, dtype=np.complex128)
         # readsb accepts interleaved signed integers, not complex float samples.
