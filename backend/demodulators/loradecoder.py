@@ -25,6 +25,7 @@ from gnuradio import filter, gr, lora_sdr  # noqa: E402
 from common.iqsamples import require_complex64  # noqa: E402
 from common.meshstorage import MeshStorage  # noqa: E402
 from demodulators.basedecoderprocess import BaseDecoderProcess  # noqa: E402
+from demodulators.decoderspec import DecoderCapabilities  # noqa: E402
 from demodulators.loraconfig import lora_bandwidth, lora_sync_symbols, normalize_lora  # noqa: E402
 from telemetry.parser import TelemetryParser  # noqa: E402
 
@@ -503,3 +504,29 @@ class LoRaDecoder(BaseDecoderProcess):
             self._reset_stream(drain=True)
             self._send_stats_update()
             self._status("idle")
+
+
+# What the decoder registry needs to know about this decoder.
+DECODER = DecoderCapabilities(
+    name="lora",
+    decoder_class=LoRaDecoder,
+    needs_raw_iq=True,
+    required_demodulator=None,
+    demodulator_mode=None,
+    default_bandwidth=125000,
+    supports_transmitter_config=True,
+    restart_on_params=[
+        "sf",
+        "bw",
+        "cr",
+        "sync_word",
+        "preamble_len",
+        "fldro",
+        "ldro_mode",
+        "implicit_header",
+        "payload_length",
+        "has_crc",
+        "invert_iq",
+    ],
+    description="Streaming LoRa PHY receiver (TinyGS-compatible settings)",
+)

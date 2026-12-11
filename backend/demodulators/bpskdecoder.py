@@ -93,6 +93,7 @@ from scipy import signal  # noqa: E402
 from constants import FramingType  # noqa: E402
 from demodulators.basedecoderprocess import BaseDecoderProcess  # noqa: E402
 from demodulators.bpskdemodulator import create_bpsk_demodulator  # noqa: E402
+from demodulators.decoderspec import DecoderCapabilities  # noqa: E402
 from demodulators.deframerfactory import create_bpsk_deframer  # noqa: E402
 from telemetry.parser import TelemetryParser  # noqa: E402
 
@@ -1153,3 +1154,17 @@ class BPSKDecoder(BaseDecoderProcess):
                 self.stats["data_messages_out"] += 1
         except queue.Full:
             pass
+
+
+# What the decoder registry needs to know about this decoder.
+DECODER = DecoderCapabilities(
+    name="bpsk",
+    decoder_class=BPSKDecoder,
+    needs_raw_iq=True,  # Works on raw IQ samples
+    required_demodulator=None,  # No demodulator needed
+    demodulator_mode=None,
+    default_bandwidth=20000,  # 20 kHz typical
+    supports_transmitter_config=True,
+    restart_on_params=["baudrate", "differential", "framing", "framing_params"],
+    description="Binary Phase Shift Keying decoder",
+)

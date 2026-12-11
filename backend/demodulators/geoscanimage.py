@@ -26,6 +26,7 @@ from scipy import signal
 
 from constants import FramingType
 from demodulators.basedecoderprocess import BaseDecoderProcess
+from demodulators.decoderspec import DecoderCapabilities
 
 try:  # Keep the pure frame parser testable on hosts without the DSP stack.
     from gnuradio import blocks, gr
@@ -562,3 +563,19 @@ __all__ = [
     "GeoscanImageFragment",
     "parse_geoscan_image_fragment",
 ]
+
+
+# What the decoder registry needs to know about this decoder.
+DECODER = DecoderCapabilities(
+    name="geoscanimage",
+    decoder_class=GeoscanImageDecoder,
+    needs_raw_iq=True,
+    required_demodulator=None,
+    demodulator_mode=None,
+    default_bandwidth=20_000,
+    # Its PHY/framing parameters are explicit user choices.  A
+    # transmitter may select a frequency, never a receiver profile.
+    supports_transmitter_config=False,
+    restart_on_params=["baudrate", "deviation", "framing_params"],
+    description="Geoscan/Alferov JPEG image decoder over raw-IQ FSK",
+)

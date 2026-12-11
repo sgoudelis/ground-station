@@ -27,6 +27,7 @@ except Exception:  # pragma: no cover - optional runtime dependency
     zmq = None
 
 from demodulators.basedecoderprocess import BaseDecoderProcess
+from demodulators.decoderspec import DecoderCapabilities
 from demodulators.gnssmonitorudp import GnssUdpMonitorReceiver
 from telemetry.parser import TelemetryParser
 
@@ -1569,3 +1570,27 @@ class GNSSSdrDecoder(BaseDecoderProcess):
         finally:
             self._cleanup_runtime()
             self._send_status_update(DecoderStatus.CLOSED)
+
+
+# What the decoder registry needs to know about this decoder.
+DECODER = DecoderCapabilities(
+    name="gnss",
+    decoder_class=GNSSSdrDecoder,
+    needs_raw_iq=True,  # Works on raw IQ samples
+    required_demodulator=None,  # No demodulator needed
+    demodulator_mode=None,
+    default_bandwidth=2_000_000,  # Typical wide L1 capture window
+    supports_transmitter_config=True,
+    restart_on_params=[
+        "gnss_sample_rate",
+        "gnss_total_channels",
+        "gnss_output_rate_ms",
+        "gnss_doppler_max",
+        "gnss_enable_gps",
+        "gnss_enable_galileo",
+        "gnss_enable_glonass",
+        "gnss_enable_beidou",
+        "gnss_enable_qzss",
+    ],
+    description="GNSS-SDR based multi-constellation L1 decoder",
+)
