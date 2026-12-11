@@ -1034,7 +1034,7 @@ class ProcessLifecycleManager:
                 self.logger.exception("Failed to publish stream stop for SDR %s", sdr_id)
 
     def _release_shared_memory(self, sdr_id, process_info):
-        """Remove the shared memory a killed or crashed worker left behind."""
+        """Let go of the views this process holds of the SDR's shared memory."""
         for key in ("iq_queue_fft", "iq_queue_demod"):
             iq_queue = process_info.get(key)
             try:

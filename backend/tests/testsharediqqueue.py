@@ -1,17 +1,14 @@
 """SharedIQQueue between real processes, with real shared memory."""
 
 import errno
+import gc
 import logging
 import multiprocessing
 import os
 import queue
 import signal
-import subprocess
-import sys
-import textwrap
 import time
 import types
-from multiprocessing import shared_memory
 from multiprocessing.queues import Queue
 
 import numpy as np
@@ -23,6 +20,10 @@ from common.sharediqqueue import MIN_SHARED_BYTES, SharedIQQueue
 pytestmark = pytest.mark.unit
 
 COUNT = MIN_SHARED_BYTES // 8 * 4  # big enough to pass through shared memory
+
+linux_only = pytest.mark.skipif(
+    sharediqqueue.create_memory is None, reason="rings need memfd and /proc"
+)
 
 
 @pytest.fixture(autouse=True)
@@ -49,12 +50,22 @@ def _raw_get(q, timeout=5):
     return Queue.get(q, True, timeout)
 
 
-def _ring_exists(name):
-    try:
-        shared_memory.SharedMemory(name=name).close()
-    except FileNotFoundError:
-        return False
-    return True
+def _rings_held():
+    """The inodes of the rings this process has open or mapped."""
+    held = set()
+    for fd in os.listdir("/proc/self/fd"):
+        path = f"/proc/self/fd/{fd}"
+        try:
+            if os.readlink(path).startswith("/memfd:gsiq"):
+                held.add(os.stat(path).st_ino)
+        except FileNotFoundError:
+            continue  # the descriptor listdir used
+    with open("/proc/self/maps") as maps:
+        for line in maps:
+            fields = line.split()
+            if len(fields) > 5 and fields[5].startswith("/memfd:gsiq"):
+                held.add(int(fields[4]))
+    return held
 
 
 def _write(q, first, count, done):
@@ -83,6 +94,7 @@ def _read(q, count, results):
         )
 
 
+@linux_only
 def test_samples_reach_another_process_intact_without_going_through_the_pipe():
     q = SharedIQQueue(maxsize=3)
     results = multiprocessing.Queue()
@@ -148,6 +160,7 @@ def test_a_slow_reader_never_gets_samples_that_were_overwritten():
     assert q.lost_messages == 0
 
 
+@linux_only
 def test_a_message_whose_slot_was_reused_is_dropped():
     q = SharedIQQueue(maxsize=3)
     q.put(_message(1))
@@ -163,6 +176,7 @@ def test_a_message_whose_slot_was_reused_is_dropped():
     assert q.lost_messages == 1
 
 
+@linux_only
 def test_a_slot_overwritten_while_it_is_copied_is_dropped(monkeypatch):
     q = SharedIQQueue(maxsize=3)
     q.put(_message(1))
@@ -186,6 +200,7 @@ def test_a_slot_overwritten_while_it_is_copied_is_dropped(monkeypatch):
     assert q.lost_messages == 1
 
 
+@linux_only
 def test_get_gives_up_at_its_timeout_when_only_lost_messages_arrive():
     q = SharedIQQueue(maxsize=3)
     q.put(_message(1))
@@ -196,12 +211,35 @@ def test_get_gives_up_at_its_timeout_when_only_lost_messages_arrive():
     assert q.lost_messages == 1
 
 
-def test_a_bigger_chunk_gets_a_new_ring_and_the_old_one_is_removed_once_unreferenced():
+@linux_only
+def test_a_reference_to_a_closed_ring_is_dropped_even_if_its_number_is_reused():
     q = SharedIQQueue(maxsize=3)
     q.put(_message(1))
-    first = q._ring.name
+    ring = q._ring
+    # Another memory file takes the closed ring's descriptor number, with a slot that
+    # looks like the queued message's.
+    impostor = sharediqqueue._Ring(os.memfd_create, ring.slots, ring.capacity)
+    impostor.write(_message(7)["samples"], sequence=1)
+    ring.release()
+    os.dup2(impostor.fd, ring.fd)
+    try:
+        with pytest.raises(queue.Empty):
+            q.get(timeout=0.2)
+        assert q.lost_messages == 1
+    finally:
+        os.close(ring.fd)
+        impostor.release()
+
+
+@linux_only
+def test_a_bigger_chunk_gets_a_new_ring_and_the_old_one_is_closed_once_unreferenced():
+    q = SharedIQQueue(maxsize=3)
+    q.put(_message(1))
+    # Held here, so only an explicit release can close it.
+    first_ring = q._ring
+    first = first_ring.inode
     q.put(_message(2, count=COUNT * 2))
-    second = q._ring.name
+    second = q._ring.inode
 
     assert second != first
     # Both are still readable in order.
@@ -209,41 +247,27 @@ def test_a_bigger_chunk_gets_a_new_ring_and_the_old_one_is_removed_once_unrefere
     first_attachment = q._attached[os.getpid()]
     message = q.get(timeout=5)
     assert message["index"] == 2 and message["samples"].size == COUNT * 2
-    assert _ring_exists(first)
     # The reader keeps only the writer's newest ring open.
-    assert [memory.name for memory in q._attached.values()] == [second]
-    assert first_attachment.buf is None
+    assert [attachment.inode for attachment in q._attached.values()] == [second]
+    assert first_attachment.memory.closed
+    # The writer still has the old one.
+    assert first in _rings_held()
 
     # Once every slot has been written since its last message, nothing can refer
     # to the old ring. Message 2 was the first of those writes.
     for index in range(3, 3 + q._slot_count - 2):
         q.put(_message(index, count=COUNT * 2))
         q.get(timeout=5)
-    assert _ring_exists(first)
+    assert first in _rings_held()
     q.put(_message(0, count=COUNT * 2))
     q.get(timeout=5)
-    assert not _ring_exists(first)
-    assert _ring_exists(second)
-
-
-def test_rings_are_removed_when_the_writer_exits():
-    q = SharedIQQueue(maxsize=3)
-    done = multiprocessing.Event()
-    writer = multiprocessing.Process(target=_write, args=(q, 0, 1, done))
-    writer.start()
-    name = _raw_get(q)["samples"].name
-    assert _ring_exists(name)
-    done.set()
-    writer.join(10)
-
-    assert writer.exitcode == 0
-    assert not _ring_exists(name)
+    assert first not in _rings_held()
+    assert second in _rings_held()
 
 
 def _write_growing_and_wait(q, done):
     q.put(_message(0))
     q.put(_message(1, count=COUNT * 2))
-    # Enough puts for the first ring to be removed.
     for index in range(2, 2 + q._slot_count):
         while q.full():
             time.sleep(0.001)
@@ -251,49 +275,220 @@ def _write_growing_and_wait(q, done):
     done.wait(10)
 
 
-def test_rings_left_by_a_killed_writer_are_released(monkeypatch):
+@linux_only
+def test_a_killed_writers_ring_lasts_until_the_reader_lets_go():
     q = SharedIQQueue(maxsize=3)
     other = SharedIQQueue(maxsize=3)
     other.put(_message(1))
+    other_ring = other._ring.inode
     done = multiprocessing.Event()
     writer = multiprocessing.Process(target=_write_growing_and_wait, args=(q, done))
     writer.start()
-    first = _raw_get(q)["samples"].name
-    names = [_raw_get(q)["samples"].name for _ in range(1 + q._slot_count)]
-    name = names[-1]
-    assert set(names) == {name} and name != first
+    received = [q.get(timeout=10)["index"] for _ in range(2 + q._slot_count)]
+    rings = {attachment.inode for attachment in q._attached.values()}
     os.kill(writer.pid, signal.SIGKILL)
     writer.join(10)
-    # The writer removed its first ring itself.
-    assert not _ring_exists(first)
-    assert _ring_exists(name)
-    unregistered = []
-    unregister = sharediqqueue.resource_tracker.unregister
-    monkeypatch.setattr(
-        sharediqqueue.resource_tracker,
-        "unregister",
-        lambda n, kind: (unregistered.append(n), unregister(n, kind)),
-    )
+
+    assert received == list(range(2 + q._slot_count))
+    # The reader holds the writer's newest ring, which outlives the writer.
+    assert len(rings) == 1 and rings <= _rings_held()
 
     q.release_shared_memory()
 
-    assert not _ring_exists(name)
-    # The tracker would otherwise report it as leaked when the application exits.
-    assert unregistered == [f"/{name}"]
+    assert not rings & _rings_held()
     # Another queue's ring is not touched.
+    assert other_ring in _rings_held()
     assert other.get(timeout=5)["index"] == 1
 
 
-def test_rings_work_where_shared_memory_cannot_be_reserved_up_front(monkeypatch):
-    monkeypatch.setattr(sharediqqueue, "reserve_memory", None)
+@linux_only
+def test_releasing_closes_attachments_and_own_rings():
     q = SharedIQQueue(maxsize=3)
     q.put(_message(1))
-
-    assert not isinstance(_raw_get(q)["samples"], np.ndarray)
     q.put(_message(2))
-    assert np.array_equal(q.get(timeout=5)["samples"], _message(2)["samples"])
+    # Held here, so only an explicit release can close them.
+    rings = [q._ring]
+    first = rings[0].inode
+    q.get(timeout=5)
+    attachment = q._attached[os.getpid()]
+    message = q.get(timeout=5)
+    # Reads from the same ring reuse one attachment.
+    assert q._attached == {os.getpid(): attachment}
+    assert attachment.inode == first
+    # The reader got its own copy, not a view of a slot that will be reused.
+    assert message["samples"].flags.owndata
+    # A bigger chunk retires the first ring while a message may still refer to it.
+    q.put(_message(3, count=COUNT * 2))
+    rings.append(q._ring)
+    second = rings[1].inode
+    assert {first, second} <= _rings_held()
+
+    q.release_shared_memory()
+
+    assert q._attached == {} and q._ring is None and q._retired == []
+    assert not {first, second} & _rings_held()
 
 
+@linux_only
+def test_a_queue_dropped_without_releasing_lets_go_of_its_rings():
+    q = SharedIQQueue(maxsize=3)
+    q.put(_message(1))
+    ring = q._ring.inode
+    q.get(timeout=5)
+    assert ring in _rings_held()
+
+    del q
+    gc.collect()
+
+    assert ring not in _rings_held()
+
+
+def _write_and_report(q, index, held, done):
+    q.put(_message(index))
+    held.put(_rings_held())
+    done.wait(10)
+
+
+@linux_only
+def test_a_forked_writer_gets_its_own_ring_and_lets_go_of_the_parents():
+    q = SharedIQQueue(maxsize=3)
+    q.put(_message(1))
+    parent_ring = q._ring.inode
+    done = multiprocessing.Event()
+    held = multiprocessing.Queue()
+    child = multiprocessing.get_context("fork").Process(
+        target=_write_and_report, args=(q, 2, held, done)
+    )
+    child.start()
+    received = [q.get(timeout=5) for _ in range(2)]
+    child_held = held.get(timeout=5)
+    rings = {attachment.inode for attachment in q._attached.values()}
+    done.set()
+    child.join(10)
+
+    assert sorted(message["index"] for message in received) == [1, 2]
+    assert all(
+        np.array_equal(message["samples"], _message(message["index"])["samples"])
+        for message in received
+    )
+    # The reader has a ring open for each writer.
+    assert len(rings) == 2 and parent_ring in rings
+    child_ring = (rings - {parent_ring}).pop()
+    # The child closed the ring it inherited and kept its own.
+    assert child_ring in child_held and parent_ring not in child_held
+    q.put(_message(3))
+    assert np.array_equal(q.get(timeout=5)["samples"], _message(3)["samples"])
+
+
+def test_samples_are_pickled_when_a_ring_cannot_be_created(monkeypatch, caplog):
+    attempts = []
+
+    def no_files(name):
+        attempts.append(name)
+        raise OSError(errno.EMFILE, "Too many open files")
+
+    monkeypatch.setattr(sharediqqueue, "create_memory", no_files)
+    q = SharedIQQueue(maxsize=3)
+
+    with caplog.at_level(logging.WARNING, logger="sharediqqueue"):
+        for index in range(3):
+            q.put(_message(index))
+            raw = _raw_get(q)
+            assert isinstance(raw["samples"], np.ndarray)
+            assert np.array_equal(raw["samples"], _message(index)["samples"])
+
+    # It tries once, and says so once.
+    assert attempts == ["gsiq"]
+    assert [record.levelno for record in caplog.records] == [logging.WARNING]
+    assert "EMFILE" in caplog.records[0].getMessage()
+
+
+@linux_only
+def test_a_ring_that_cannot_be_sized_is_closed(monkeypatch, caplog):
+    created = []
+
+    def create(name):
+        fd = os.memfd_create(name)
+        created.append(os.fstat(fd).st_ino)
+        return fd
+
+    def no_memory(_fd, _length):
+        raise OSError(errno.ENOMEM, "Cannot allocate memory")
+
+    monkeypatch.setattr(sharediqqueue, "create_memory", create)
+    q = SharedIQQueue(maxsize=3)
+    with monkeypatch.context() as patch, caplog.at_level(logging.WARNING, logger="sharediqqueue"):
+        patch.setattr(sharediqqueue.os, "ftruncate", no_memory)
+        q.put(_message(1))
+
+    assert isinstance(_raw_get(q)["samples"], np.ndarray)
+    assert len(created) == 1 and created[0] not in _rings_held()
+    assert "ENOMEM" in caplog.records[0].getMessage()
+
+
+def test_without_memfd_samples_are_pickled_quietly(monkeypatch, caplog):
+    monkeypatch.setattr(sharediqqueue, "create_memory", None)
+    q = SharedIQQueue(maxsize=3)
+
+    with caplog.at_level(logging.DEBUG, logger="sharediqqueue"):
+        q.put(_message(1))
+        raw = _raw_get(q)
+
+    assert isinstance(raw["samples"], np.ndarray)
+    assert np.array_equal(raw["samples"], _message(1)["samples"])
+    assert q._ring is None
+    assert caplog.records == []
+
+
+def _refused(_ref):
+    raise PermissionError(errno.EACCES, "Permission denied")
+
+
+def _write_before_and_after(q, between):
+    q.put(_message(1))
+    between.wait(10)
+    q.put(_message(2))
+
+
+@linux_only
+def test_when_a_reader_may_not_open_a_ring_the_writers_pickle_instead(monkeypatch, caplog):
+    monkeypatch.setattr(sharediqqueue, "_open_ring", _refused)
+    q = SharedIQQueue(maxsize=3)
+    between = multiprocessing.Event()
+    writer = multiprocessing.Process(target=_write_before_and_after, args=(q, between))
+    writer.start()
+    first = _raw_get(q)
+    with caplog.at_level(logging.WARNING, logger="sharediqqueue"):
+        # Each read of a message it may not open drops it.
+        assert q._restore(first) is None
+        assert q._restore(first) is None
+    between.set()
+    second = _raw_get(q)
+    writer.join(10)
+
+    assert isinstance(second["samples"], np.ndarray)
+    assert np.array_equal(second["samples"], _message(2)["samples"])
+    # Said once, not for every message.
+    assert [record.levelno for record in caplog.records] == [logging.WARNING]
+    assert "EACCES" in caplog.records[0].getMessage()
+
+
+@linux_only
+def test_a_writer_closes_its_rings_once_a_reader_is_refused(monkeypatch):
+    monkeypatch.setattr(sharediqqueue, "_open_ring", _refused)
+    q = SharedIQQueue(maxsize=3)
+    q.put(_message(1))
+    ring = q._ring.inode
+    with pytest.raises(queue.Empty):
+        q.get(timeout=0.2)
+
+    q.put(_message(2))
+
+    assert isinstance(_raw_get(q)["samples"], np.ndarray)
+    assert q._ring is None and ring not in _rings_held()
+
+
+@linux_only
 def test_a_slot_reads_as_being_written_while_its_samples_change(monkeypatch):
     q = SharedIQQueue(maxsize=3)
     q.put(_message(1))
@@ -326,84 +521,7 @@ def test_a_slot_reads_as_being_written_while_its_samples_change(monkeypatch):
 
     # A reader that copied during the write sees a sequence no message has.
     assert seen == [0]
-    assert int(np.ndarray((ring.slots,), dtype=np.uint64, buffer=ring.memory.buf)[0]) == 5
-
-
-def test_releasing_closes_attachments_and_removes_own_rings():
-    q = SharedIQQueue(maxsize=3)
-    q.put(_message(1))
-    q.put(_message(2))
-    name = q._ring.name
-    q.get(timeout=5)
-    attachment = q._attached[os.getpid()]
-    message = q.get(timeout=5)
-    # Reads from the same ring reuse one attachment.
-    assert q._attached == {os.getpid(): attachment}
-    assert attachment.name == name
-    # The reader got its own copy, not a view of a slot that will be reused.
-    assert message["samples"].flags.owndata
-
-    q.release_shared_memory()
-
-    assert q._attached == {}
-    assert not _ring_exists(name)
-
-
-@pytest.mark.skipif(sys.platform == "darwin", reason="fork is unsafe on macOS")
-def test_a_forked_writer_gets_its_own_ring():
-    q = SharedIQQueue(maxsize=3)
-    q.put(_message(1))
-    parent_ring = q._ring.name
-    done = multiprocessing.Event()
-    child = multiprocessing.get_context("fork").Process(target=_write, args=(q, 2, 1, done))
-    child.start()
-    received = [q.get(timeout=5) for _ in range(2)]
-    rings = {memory.name for memory in q._attached.values()}
-    done.set()
-    child.join(10)
-
-    assert sorted(message["index"] for message in received) == [1, 2]
-    assert all(
-        np.array_equal(message["samples"], _message(message["index"])["samples"])
-        for message in received
-    )
-    # The reader keeps a ring open for each writer.
-    assert len(rings) == 2 and parent_ring in rings
-    child_ring = (rings - {parent_ring}).pop()
-    assert q._rings_made.value == 2
-    # The child removed only its own ring when it exited.
-    assert not _ring_exists(child_ring)
-    assert _ring_exists(parent_ring)
-    q.put(_message(3))
-    assert np.array_equal(q.get(timeout=5)["samples"], _message(3)["samples"])
-
-
-def test_samples_are_pickled_when_shared_memory_cannot_be_reserved(monkeypatch, caplog):
-    def no_space(_fd, _offset, _length):
-        raise OSError(errno.ENOSPC, "No space left on device")
-
-    monkeypatch.setattr(sharediqqueue, "reserve_memory", no_space)
-    created = []
-    real_ring = sharediqqueue._Ring
-
-    class RecordingRing(real_ring):
-        def __init__(self, name, slots, capacity):
-            created.append(name)
-            super().__init__(name, slots, capacity)
-
-    monkeypatch.setattr(sharediqqueue, "_Ring", RecordingRing)
-    q = SharedIQQueue(maxsize=3)
-
-    with caplog.at_level(logging.WARNING, logger="sharediqqueue"):
-        for index in range(3):
-            q.put(_message(index))
-            raw = _raw_get(q)
-            assert isinstance(raw["samples"], np.ndarray)
-            assert np.array_equal(raw["samples"], _message(index)["samples"])
-
-    assert len(created) == 1 and not _ring_exists(created[0])
-    assert [r.levelno for r in caplog.records] == [logging.WARNING]
-    assert "--shm-size" in caplog.records[0].getMessage()
+    assert int(np.ndarray((ring.slots,), dtype=np.uint64, buffer=ring.memory)[0]) == 5
 
 
 def test_the_queue_can_be_handed_to_a_spawned_process():
@@ -423,61 +541,3 @@ def test_the_queue_can_be_handed_to_a_spawned_process():
 def test_a_queue_without_a_size_limit_is_refused():
     with pytest.raises(ValueError):
         SharedIQQueue(maxsize=0)
-
-
-_SHARED_TRACKER_SCRIPT = textwrap.dedent(
-    """
-    import multiprocessing, sys, time
-    import numpy as np
-    from common.sharediqqueue import SharedIQQueue
-
-    def read_one(q):
-        q.get(timeout=10)
-
-    def write(q, done):
-        for _ in range(2):
-            q.put({"samples": np.ones(65536, dtype=np.complex64)})
-        done.wait(20)
-
-    if __name__ == "__main__":
-        multiprocessing.set_start_method("fork")
-        # The queue is created in a process that has never used shared memory,
-        # and the reader starts before the writer creates its ring.
-        q = SharedIQQueue(maxsize=3)
-        done = multiprocessing.Event()
-        reader = multiprocessing.Process(target=read_one, args=(q,))
-        reader.start()
-        writer = multiprocessing.Process(target=write, args=(q, done))
-        writer.start()
-        reader.join(20)
-        # The reader has exited. The writer's ring must still be there.
-        from multiprocessing.queues import Queue
-        name = Queue.get(q, True, 10)["samples"].name
-        from multiprocessing import shared_memory
-        try:
-            shared_memory.SharedMemory(name=name).close()
-            print("RING KEPT")
-        except FileNotFoundError:
-            print("RING REMOVED")
-        done.set()
-        writer.join(20)
-    """
-)
-
-
-@pytest.mark.skipif(os.name != "posix" or sys.platform == "darwin", reason="fork start method")
-def test_a_reader_that_exits_does_not_remove_the_writers_ring(tmp_path):
-    script = tmp_path / "shared_tracker.py"
-    script.write_text(_SHARED_TRACKER_SCRIPT)
-    backend = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    result = subprocess.run(
-        [sys.executable, str(script)],
-        cwd=backend,
-        env={**os.environ, "PYTHONPATH": backend},
-        capture_output=True,
-        text=True,
-        timeout=60,
-    )
-
-    assert "RING KEPT" in result.stdout, result.stdout + result.stderr
-    assert "leaked shared_memory" not in result.stderr

@@ -6,15 +6,13 @@ import multiprocessing
 import os
 import queue
 import signal
-from multiprocessing import shared_memory
-from multiprocessing.queues import Queue
 from unittest.mock import AsyncMock, Mock
 
 import numpy as np
 import pytest
 
 from common.events import EventBroker
-from common.sharediqqueue import MIN_SHARED_BYTES, SharedIQQueue
+from common.sharediqqueue import MIN_SHARED_BYTES, SharedIQQueue, create_memory
 from fft import processor
 from pipeline.orchestration import processlifecycle
 from pipeline.orchestration.processlifecycle import ProcessLifecycleManager
@@ -831,16 +829,19 @@ def _stopped_sdr(**queues):
     }
 
 
-def _ring_exists(name):
-    try:
-        shared_memory.SharedMemory(name=name).close()
-    except FileNotFoundError:
-        return False
-    return True
+def _rings_mapped():
+    """The inodes of the rings this process has mapped."""
+    with open("/proc/self/maps") as maps:
+        return {
+            int(fields[4])
+            for fields in (line.split() for line in maps)
+            if len(fields) > 5 and fields[5].startswith("/memfd:gsiq")
+        }
 
 
 @pytest.mark.asyncio
-async def test_stopping_an_sdr_removes_shared_memory_left_by_a_killed_worker():
+@pytest.mark.skipif(create_memory is None, reason="rings need memfd and /proc")
+async def test_stopping_an_sdr_lets_go_of_the_shared_memory_of_a_killed_worker():
     queues = {"iq_queue_fft": SharedIQQueue(maxsize=3), "iq_queue_demod": SharedIQQueue(maxsize=3)}
     done = multiprocessing.Event()
     writers = [
@@ -849,16 +850,24 @@ async def test_stopping_an_sdr_removes_shared_memory_left_by_a_killed_worker():
     ]
     for writer in writers:
         writer.start()
-    names = [Queue.get(iq_queue, True, 5)["samples"].name for iq_queue in queues.values()]
+    # This process reads both queues, as the broadcaster and a retune flush do.
+    for iq_queue in queues.values():
+        iq_queue.get(timeout=5)
     for writer in writers:
         os.kill(writer.pid, signal.SIGKILL)
         writer.join(5)
-    assert all(_ring_exists(name) for name in names)
+    rings = {
+        attachment.inode
+        for iq_queue in queues.values()
+        for attachment in iq_queue._attached.values()
+    }
+    # Each ring outlives its worker while this process still maps it.
+    assert len(rings) == 2 and rings <= _rings_mapped()
     manager = _new_manager({"sdr-1": _stopped_sdr(**queues)})
 
     await manager.stop_sdr_process("sdr-1")
 
-    assert not any(_ring_exists(name) for name in names)
+    assert not rings & _rings_mapped()
 
 
 @pytest.mark.asyncio

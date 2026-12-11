@@ -6,21 +6,26 @@ them from the SDR. This queue copies the samples of each message into a slot of 
 shared-memory ring instead, and sends only a reference to the slot through the pipe.
 The reader copies the samples out of the slot and gets the message as it was sent.
 
-Each writing process has its own ring, created on its first large message. A slot is
-reused only after every message that can still refer to it has been read, which the
-queue's size limit guarantees. A message whose slot was overwritten anyway is dropped
-and counted, so a reader never gets samples that do not belong to it.
+Each writing process has its own ring, created on its first large message. A ring is
+an anonymous memory file (memfd), which a reader opens through the writer's entry in
+/proc. It takes no room in /dev/shm, and the kernel frees it once no process holds it,
+even when its writer is killed. A slot is reused only after every message that can
+still refer to it has been read, which the queue's size limit guarantees. A message
+whose slot was overwritten anyway is dropped and counted, so a reader never gets
+samples that do not belong to it.
+
+Without memfd and /proc, which only Linux has, messages are pickled as usual.
 """
 
 import errno
 import logging
+import mmap
 import multiprocessing
 import os
-import secrets
 import time
-from multiprocessing import resource_tracker, shared_memory, util
+import weakref
 from multiprocessing.queues import Queue
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, NamedTuple, Optional
 
 import numpy as np
 
@@ -33,83 +38,111 @@ MIN_SHARED_BYTES = 64 * 1024
 EXTRA_SLOTS = 3
 # Sequence numbers sit in front of the slots. Sample data starts at this alignment.
 DATA_ALIGNMENT = 64
-NAME_PREFIX = "gsiq"
-# Shared memory is reserved up front where the platform allows it: writing past a
-# full /dev/shm would otherwise kill the process instead of raising an error.
-reserve_memory = getattr(os, "posix_fallocate", None)
+# What a ring shows as in /proc.
+RING_NAME = "gsiq"
+# Creates a ring's memory file, closed on exec. None where rings are not available.
+create_memory: Optional[Callable[[str], int]] = (
+    getattr(os, "memfd_create", None) if os.path.isdir("/proc/self/fd") else None
+)
 
 
 class _SlotRef:
     """Stands in for the samples while the message is in the pipe."""
 
-    __slots__ = ("name", "writer", "slot", "sequence", "count", "offset")
+    __slots__ = ("writer", "fd", "inode", "slot", "sequence", "count", "offset")
 
-    def __init__(self, name: str, writer: int, slot: int, sequence: int, count: int, offset: int):
-        self.name = name
+    def __init__(
+        self, writer: int, fd: int, inode: int, slot: int, sequence: int, count: int, offset: int
+    ):
         self.writer = writer
+        self.fd = fd
+        self.inode = inode
         self.slot = slot
         self.sequence = sequence
         self.count = count
         self.offset = offset
 
     def __getstate__(self):
-        return (self.name, self.writer, self.slot, self.sequence, self.count, self.offset)
+        return (self.writer, self.fd, self.inode, self.slot, self.sequence, self.count, self.offset)
 
     def __setstate__(self, state):
-        self.name, self.writer, self.slot, self.sequence, self.count, self.offset = state
+        (
+            self.writer,
+            self.fd,
+            self.inode,
+            self.slot,
+            self.sequence,
+            self.count,
+            self.offset,
+        ) = state
+
+
+def _close_ring(memory: mmap.mmap, fd: int) -> None:
+    memory.close()
+    os.close(fd)
 
 
 class _Ring:
     """One writer's shared memory: a sequence number for each slot, then the slots."""
 
-    def __init__(self, name: str, slots: int, capacity: int):
+    def __init__(self, create: Callable[[str], int], slots: int, capacity: int):
         self.data_offset = -(-slots * 8 // DATA_ALIGNMENT) * DATA_ALIGNMENT
         self.capacity = capacity
         self.slots = slots
         size = self.data_offset + slots * capacity
-        self.memory = shared_memory.SharedMemory(name=name, create=True, size=size)
+        fd = create(RING_NAME)
         try:
-            if reserve_memory is not None:
-                reserve_memory(getattr(self.memory, "_fd"), 0, size)
+            os.ftruncate(fd, size)
+            self.memory = mmap.mmap(fd, size)
         except OSError:
-            self.release()
+            os.close(fd)
             raise
+        self.fd = fd
+        self.inode = os.fstat(fd).st_ino
+        # Closes the ring when it is released, or when nothing refers to it any more,
+        # as with the rings a forked process inherits.
+        self.release = weakref.finalize(self, _close_ring, self.memory, fd)
         self.next_slot = 0
         # Puts left before a retired ring can no longer be referred to.
         self.puts_until_free = 0
 
-    @property
-    def name(self) -> str:
-        return self.memory.name
-
     def write(self, samples: np.ndarray, sequence: int) -> _SlotRef:
         slot = self.next_slot
         offset = self.data_offset + slot * self.capacity
-        sequences = np.ndarray((self.slots,), dtype=np.uint64, buffer=self.memory.buf)
-        target = np.ndarray(
-            samples.shape, dtype=samples.dtype, buffer=self.memory.buf, offset=offset
-        )
+        sequences = np.ndarray((self.slots,), dtype=np.uint64, buffer=self.memory)
+        target = np.ndarray(samples.shape, dtype=samples.dtype, buffer=self.memory, offset=offset)
         # Zero marks the slot as being written while the samples change.
         sequences[slot] = 0
         target[...] = samples
         sequences[slot] = sequence
-        return _SlotRef(self.name, os.getpid(), slot, sequence, samples.size, offset)
+        return _SlotRef(os.getpid(), self.fd, self.inode, slot, sequence, samples.size, offset)
 
-    def release(self) -> None:
-        self.memory.close()
-        try:
-            self.memory.unlink()
-        except FileNotFoundError:
-            pass
+
+class _Attachment(NamedTuple):
+    """A reader's view of a writer's ring."""
+
+    inode: int
+    memory: mmap.mmap
+
+
+def _open_ring(ref: _SlotRef) -> mmap.mmap:
+    fd = os.open(f"/proc/{ref.writer}/fd/{ref.fd}", os.O_RDONLY)
+    try:
+        status = os.fstat(fd)
+        if status.st_ino != ref.inode:
+            # The writer has closed the ring and reused the descriptor number.
+            raise FileNotFoundError(errno.ENOENT, "The ring has been closed")
+        return mmap.mmap(fd, status.st_size, access=mmap.ACCESS_READ)
+    finally:
+        os.close(fd)
 
 
 def _copy_out(source: np.ndarray) -> np.ndarray:
     return source.copy()
 
 
-def _release_rings(rings: List[_Ring]) -> None:
-    while rings:
-        rings.pop().release()
+def _error_name(error: OSError) -> str:
+    return errno.errorcode.get(error.errno or 0, str(error))
 
 
 class SharedIQQueue(Queue):
@@ -117,7 +150,7 @@ class SharedIQQueue(Queue):
 
     Messages whose "samples" is a one-dimensional complex64 array of at least
     MIN_SHARED_BYTES pass through shared memory. Everything else, and every message
-    once shared memory cannot be reserved, is pickled as usual.
+    once shared memory cannot be used, is pickled as usual.
     """
 
     def __init__(self, maxsize: int, ctx: Optional[Any] = None):
@@ -125,22 +158,16 @@ class SharedIQQueue(Queue):
             raise ValueError("SharedIQQueue needs a size limit to know when a slot is free")
         context = ctx or multiprocessing.get_context()
         super().__init__(maxsize=maxsize, ctx=context)
-        # Every process that touches the rings must share one tracker, or a reader's own
-        # tracker would remove a writer's ring when the reader exits. Processes started
-        # after this point inherit the main process's tracker.
-        resource_tracker.ensure_running()
-        self._token = secrets.token_hex(4)
         self._slot_count = maxsize + EXTRA_SLOTS
-        # Rings are numbered across every process that writes to the queue, so the
-        # rings of a writer that was killed can still be found by name.
-        self._rings_made = context.Value("L", 0)
+        # Set by a reader that may not open a writer's ring. Writers then pickle.
+        self._refused = context.Value("b", 0, lock=False)
         self._reset_local()
 
     def __getstate__(self):
-        return (super().__getstate__(), self._token, self._slot_count, self._rings_made)
+        return (super().__getstate__(), self._slot_count, self._refused)
 
     def __setstate__(self, state):
-        base, self._token, self._slot_count, self._rings_made = state
+        base, self._slot_count, self._refused = state
         # typeshed omits Queue's pickling methods.
         super().__setstate__(base)  # type: ignore[misc]
         self._reset_local()
@@ -150,11 +177,10 @@ class SharedIQQueue(Queue):
         self._pid = os.getpid()
         self._ring: Optional[_Ring] = None
         self._retired: List[_Ring] = []
-        self._owned: List[_Ring] = []
         self._sequence = 0
         self._sharing = True
         # The ring each writer is using, by its process id.
-        self._attached: Dict[int, shared_memory.SharedMemory] = {}
+        self._attached: Dict[int, _Attachment] = {}
         # Messages a reader dropped because their slot had been overwritten.
         self.lost_messages = 0
 
@@ -180,7 +206,8 @@ class SharedIQQueue(Queue):
         self._age_retired()
 
     def _share(self, obj) -> Optional[_SlotRef]:
-        if not self._sharing or not isinstance(obj, dict):
+        create = create_memory
+        if create is None or not self._sharing or not isinstance(obj, dict):
             return None
         samples = obj.get("samples")
         if not (
@@ -190,34 +217,28 @@ class SharedIQQueue(Queue):
             and samples.nbytes >= MIN_SHARED_BYTES
         ):
             return None
-        ring = self._ring_for(samples.nbytes)
+        if self._refused.value:
+            self._stop_sharing()
+            return None
+        ring = self._ring_for(create, samples.nbytes)
         if ring is None:
             return None
         return ring.write(samples, self._sequence + 1)
 
-    def _ring_for(self, nbytes: int) -> Optional[_Ring]:
+    def _ring_for(self, create: Callable[[str], int], nbytes: int) -> Optional[_Ring]:
         ring = self._ring
         if ring is not None and nbytes <= ring.capacity:
             return ring
-        with self._rings_made.get_lock():
-            counter = self._rings_made.get_obj()
-            counter.value += 1
-            number = counter.value
         try:
-            new_ring = _Ring(self._ring_name(number), self._slot_count, nbytes)
+            new_ring = _Ring(create, self._slot_count, nbytes)
         except OSError as error:
-            self._sharing = False
             logger.warning(
                 "Shared memory for IQ samples is not available (%s). Samples are "
-                "pickled instead, which costs more CPU. In Docker, give the container "
-                "more shared memory with --shm-size.",
-                errno.errorcode.get(error.errno or 0, error),
+                "pickled instead, which costs more CPU.",
+                _error_name(error),
             )
+            self._stop_sharing()
             return None
-        if not self._owned:
-            # Remove this process's rings when it exits.
-            util.Finalize(self, _release_rings, args=(self._owned,), exitpriority=10)
-        self._owned.append(new_ring)
         if ring is not None:
             # Messages still queued may refer to the old ring, so it stays until
             # every one of them has been read.
@@ -226,16 +247,23 @@ class SharedIQQueue(Queue):
         self._ring = new_ring
         return new_ring
 
-    def _ring_name(self, number: int) -> str:
-        return f"{NAME_PREFIX}_{self._token}_{number}"
-
     def _age_retired(self) -> None:
         for ring in self._retired:
             ring.puts_until_free -= 1
         for ring in [ring for ring in self._retired if ring.puts_until_free <= 0]:
             self._retired.remove(ring)
-            self._owned.remove(ring)
             ring.release()
+
+    def _stop_sharing(self) -> None:
+        self._sharing = False
+        self._release_rings()
+
+    def _release_rings(self) -> None:
+        if self._ring is not None:
+            self._ring.release()
+            self._ring = None
+        while self._retired:
+            self._retired.pop().release()
 
     # ------------------------------------------------------------------ reading
 
@@ -258,8 +286,8 @@ class SharedIQQueue(Queue):
         memory = self._attach(ref)
         if memory is None:
             return None
-        sequences = np.ndarray((ref.slot + 1,), dtype=np.uint64, buffer=memory.buf)
-        source = np.ndarray((ref.count,), dtype=np.complex64, buffer=memory.buf, offset=ref.offset)
+        sequences = np.ndarray((ref.slot + 1,), dtype=np.uint64, buffer=memory)
+        source = np.ndarray((ref.count,), dtype=np.complex64, buffer=memory, offset=ref.offset)
         samples = _copy_out(source)
         if sequences[ref.slot] != ref.sequence:
             # The writer has reused the slot, before or while the samples were copied.
@@ -268,39 +296,43 @@ class SharedIQQueue(Queue):
         message["samples"] = samples
         return message
 
-    def _attach(self, ref: _SlotRef) -> Optional[shared_memory.SharedMemory]:
+    def _attach(self, ref: _SlotRef) -> Optional[mmap.mmap]:
         current = self._attached.get(ref.writer)
-        if current is not None and current.name == ref.name:
-            return current
+        if current is not None and current.inode == ref.inode:
+            return current.memory
         try:
-            memory = shared_memory.SharedMemory(name=ref.name)
-        except FileNotFoundError:
-            # The writer has already removed it: every slot in it is out of date.
+            memory = _open_ring(ref)
+        except PermissionError as error:
+            self._refuse(error)
+            return None
+        except OSError:
+            # The writer has closed it: every slot in it is out of date.
             return None
         if current is not None:
             # The writer has moved on to a new ring and sends nothing from the old one.
-            current.close()
-        self._attached[ref.writer] = memory
+            current.memory.close()
+        self._attached[ref.writer] = _Attachment(ref.inode, memory)
         return memory
+
+    def _refuse(self, error: OSError) -> None:
+        if not self._refused.value:
+            logger.warning(
+                "A process reading IQ samples may not open the shared memory of the "
+                "process sending them (%s). Samples are pickled from now on, which "
+                "costs more CPU.",
+                _error_name(error),
+            )
+            self._refused.value = 1
 
     # ------------------------------------------------------------------ cleanup
 
     def release_shared_memory(self) -> None:
-        """Remove rings left behind by writers that did not exit cleanly.
+        """Close this process's rings and its views of other processes' rings.
 
-        Call this after every process that wrote to the queue has stopped.
+        The kernel frees a ring once no process holds it. Call this when the queue
+        is no longer used, so that this process is not the one still holding it.
         """
-        for memory in self._attached.values():
-            memory.close()
+        for attachment in self._attached.values():
+            attachment.memory.close()
         self._attached.clear()
-        _release_rings(self._owned)
-        for number in range(1, self._rings_made.get_obj().value + 1):
-            try:
-                memory = shared_memory.SharedMemory(name=self._ring_name(number))
-            except FileNotFoundError:
-                # Its writer removed it.
-                continue
-            memory.close()
-            # This also takes it off the resource tracker, which would otherwise
-            # report it as leaked when the application exits.
-            memory.unlink()
+        self._release_rings()

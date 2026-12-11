@@ -213,7 +213,6 @@ sudo install -d -m 0755 /dev/bus/usb
 sudo docker run -d \
   --name ground-station \
   --restart unless-stopped \
-  --shm-size=256m \
   --network host \
   -e GS_HTTP_PORT=7002 \
   --mount type=volume,source=ground-station-data,target=/app/backend/data \
@@ -259,7 +258,7 @@ In PowerShell, replace `<version>` with the image version shown on the
 $image = "ghcr.io/sgoudelis/ground-station:<version>-amd64"
 docker pull $image
 docker volume create ground-station-data
-docker run -d --name ground-station --restart unless-stopped --shm-size=256m -p 7002:7000 --mount type=volume,source=ground-station-data,target=/app/backend/data --volume /dev/bus/usb:/dev/bus/usb --device-cgroup-rule "c 189:* rwm" $image
+docker run -d --name ground-station --restart unless-stopped -p 7002:7000 --mount type=volume,source=ground-station-data,target=/app/backend/data --volume /dev/bus/usb:/dev/bus/usb --device-cgroup-rule "c 189:* rwm" $image
 ```
 
 Open <http://localhost:7002> and wait for Ground Station to load. Continue with
