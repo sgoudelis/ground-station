@@ -26,7 +26,7 @@ import numpy as np
 import psutil
 
 from common.errors import format_device_error
-from common.iqsamples import require_complex64
+from common.iqsamples import bytes_to_iq, require_complex64
 
 # Suppress a very specific third-party warning emitted at import-time by pyrtlsdr
 # Context: pyrtlsdr (or its transitive imports) currently uses setuptools.pkg_resources,
@@ -85,14 +85,6 @@ USB_BLOCK_BYTES = 65536
 MAX_PENDING_BLOCKS = 128
 # How long shutdown waits for the reader thread to leave librtlsdr after a cancel.
 READER_STOP_TIMEOUT = 5.0
-
-
-def bytes_to_iq(raw: bytes, count: int) -> np.ndarray:
-    """Unpack interleaved unsigned 8-bit I/Q into complex64 in [-1, 1], scaled as pyrtlsdr does."""
-    values = np.frombuffer(raw, dtype=np.uint8, count=count).astype(np.float32)
-    values -= 127.5
-    values /= 127.5
-    return values.view(np.complex64)
 
 
 def reset_usb_buffer(sdr) -> None:

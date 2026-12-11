@@ -208,6 +208,14 @@ def fft_processor_process(iq_queue, data_queue, stop_event, client_id, timing_en
 
                 # Calculate the number of samples needed for the FFT
                 actual_fft_size = fft_size
+                if len(samples) < actual_fft_size:
+                    # A source may deliver a chunk shorter than the FFT, for example the
+                    # part of a chunk read before a receiver overflow. Every path below
+                    # windows whole FFT-size segments, so there is nothing to show.
+                    logger.debug(
+                        f"Not enough samples for an FFT: {len(samples)} < {actual_fft_size}"
+                    )
+                    continue
 
                 # Apply window function
                 window_started = timing.start()
@@ -221,12 +229,6 @@ def fft_processor_process(iq_queue, data_queue, stop_event, client_id, timing_en
                 # intra-block smoothing. Still honor overlap so the toggle has
                 # visible impact.
                 if fft_averaging <= 1:
-                    if len(samples) < actual_fft_size:
-                        logger.debug(
-                            f"Not enough samples for instantaneous FFT: {len(samples)} < {actual_fft_size}"
-                        )
-                        continue
-
                     N = actual_fft_size
                     window_correction = np.sum(window**2) / N
                     normalization = (N**2) * window_correction
