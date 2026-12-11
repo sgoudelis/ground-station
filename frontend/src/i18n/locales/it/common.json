@@ -723,7 +723,12 @@
     "connection_info": "Informazioni sulla connessione",
     "session": "Sessione:",
     "user_agent": "User Agent:",
-    "messages": "Messaggi"
+    "messages": "Messaggi",
+    "overflows": "Overflow",
+    "lost": "Persi",
+    "gaps": "Interruzioni",
+    "missing": "Mancanti",
+    "missing_chunks": "Blocchi mancanti"
   },
   "hardware_status": {
     "rotator": "Rotatore",
@@ -1189,7 +1194,17 @@
     "system_topology": "Topologia di sistema",
     "real_time_visualization_of_system_components_and_data_fl": "Visualizzazione in tempo reale dei componenti di sistema e del flusso di dati",
     "auto_arrange": "Disponi automaticamente",
-    "waiting_for_metrics_data": "In attesa dei dati delle metriche..."
+    "waiting_for_metrics_data": "In attesa dei dati delle metriche...",
+    "loss_sdr": "SDR",
+    "loss_recording": "Registrazione",
+    "loss_new": "Nuove perdite",
+    "loss_earlier_stream": "In precedenza in questo flusso",
+    "loss_earlier_recording": "In precedenza in questa registrazione",
+    "receiver_overflows": "Overflow del ricevitore",
+    "samples_lost_at_receiver": "Campioni persi al ricevitore",
+    "gaps": "Interruzioni",
+    "missing_samples": "Campioni mancanti",
+    "missing_chunks": "Blocchi mancanti"
   },
   "decoder_parameters": {
     "spreading_factor": "Spreading Factor",

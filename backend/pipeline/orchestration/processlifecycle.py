@@ -1523,7 +1523,15 @@ class ProcessLifecycleManager:
                                 process_info["receiver_status"] = data["receiver_status"]
                                 process_info["pending_decoder_restart"] = None
                                 await self.sio.emit(
-                                    "sdr-config", {"sdr_id": sdr_id, **config}, room=sdr_id
+                                    "sdr-config",
+                                    {
+                                        "sdr_id": sdr_id,
+                                        **config,
+                                        # Reconcile the controls and measured hardware
+                                        # together in every controller/joiner's store.
+                                        "receiver_status": data["receiver_status"],
+                                    },
+                                    room=sdr_id,
                                 )
                                 await self.sio.emit(
                                     SocketEvents.SDR_ERROR,

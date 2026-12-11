@@ -45,9 +45,18 @@ class FakeDevice:
         self.delivered = 0
         self.closed = False
         self.burst = 1  # buffers handed over by the first deliver() call
+        self.buffer = BUFFER  # samples per buffer
+        self.rates = [RATE]
+        self.rate_changes = []  # (rate, buffers delivered before it was set)
+        self.in_flight_on_stop = False  # a transfer completes while the stream stops
+        self.position = 0  # samples the device has produced, lost ones included
+        self.starts = []  # stream position of each buffer's first sample
 
     def get_samplerates(self):
-        return [RATE]
+        return self.rates
+
+    def set_samplerate(self, rate):
+        self.rate_changes.append((rate, self.delivered))
 
     def set_frequency(self, frequency_hz):
         # The real wrapper refuses what does not fit the library's 32-bit argument.
@@ -66,6 +75,8 @@ class FakeDevice:
         self.callback = callback
 
     def stop_rx(self):
+        if self.in_flight_on_stop and self.callback is not None:
+            self._deliver_one()
         self.callback = None
 
     def close(self):
@@ -78,14 +89,19 @@ class FakeDevice:
             self._deliver_one()
 
     def _deliver_one(self):
-        values = np.arange(self.delivered * BUFFER, (self.delivered + 1) * BUFFER)
-        floats = np.column_stack((values, -values)).astype(np.float32).ravel()
+        # Each sample's value is its position in the device's stream. Samples the
+        # device reports as lost take up positions too.
         dropped = self.dropped.get(self.delivered, 0)
+        self.position += dropped
+        self.starts.append(self.position)
+        values = np.arange(self.position, self.position + self.buffer)
+        self.position += self.buffer
+        floats = np.column_stack((values, -values)).astype(np.float32).ravel()
         if self.hf:
             samples = ctypes.cast(floats.ctypes.data, ctypes.POINTER(AirspyhfComplexFloat))
-            transfer = AirspyhfTransfer(None, None, samples, BUFFER, dropped)
+            transfer = AirspyhfTransfer(None, None, samples, self.buffer, dropped)
         else:
-            transfer = AirspyTransfer(None, None, floats.ctypes.data, BUFFER, dropped, 0)
+            transfer = AirspyTransfer(None, None, floats.ctypes.data, self.buffer, dropped, 0)
         self.delivered += 1
         self.callback(ctypes.pointer(transfer))
 
@@ -124,11 +140,13 @@ class ChunkSink:
         self.on_chunk(len(self.chunks))
 
 
-def _run_worker(monkeypatch, hf, updates=None, dropped=None, chunks=4, burst=1):
+def _run_worker(monkeypatch, hf, updates=None, dropped=None, chunks=4, burst=1, setup=None):
     """Run a worker until `chunks` are out; `updates` maps a chunk count to a settings update."""
     module = airspyhfworker if hf else airspyworker
     device = FakeDevice(hf, dropped or {})
     device.burst = burst
+    if setup:
+        setup(device)
     device_class = "AirspyhfDevice" if hf else "AirspyDevice"
     monkeypatch.setattr(module, device_class, SimpleNamespace(open=lambda _serial: device))
     monkeypatch.setattr(module, "time", FakeClock())
@@ -182,16 +200,62 @@ def test_frequency_the_device_cannot_take_is_refused_and_streaming_continues(
 
 
 @pytest.mark.parametrize("hf", [False, True], ids=["airspy", "airspyhf"])
+# With 384-sample buffers a partial chunk is waiting when the rate changes.
+@pytest.mark.parametrize("buffer", [BUFFER, 384], ids=["whole-chunks", "partial-chunk"])
+def test_buffers_captured_at_the_old_rate_are_not_sent_with_the_new_one(monkeypatch, hf, buffer):
+    # Sample values are their index; keep them readable through the Airspy DC removal.
+    monkeypatch.setattr(airspyworker, "_remove_dc_offset", lambda samples: samples)
+    new_rate = 2 * RATE
+
+    def setup(device):
+        device.rates = [RATE, new_rate]
+        device.in_flight_on_stop = True
+        device.buffer = buffer
+
+    # Eight buffers arrive at once, so several are still queued when the rate changes.
+    # Buffer 5 is one of them and reports a loss.
+    chunks, messages, device = _run_worker(
+        monkeypatch,
+        hf,
+        updates={1: {"sample_rate": new_rate}},
+        dropped={5: 100},
+        chunks=3,
+        burst=8,
+        setup=setup,
+    )
+
+    # The first entry is the rate set when the device was opened.
+    assert [rate for rate, _delivered in device.rate_changes] == [RATE, new_rate]
+    delivered_before = device.rate_changes[1][1]
+    position = next(i for i, chunk in enumerate(chunks) if chunk["sample_rate"] == new_rate)
+    last_old, first = chunks[position - 1], chunks[position]
+    # The first chunk at the new rate holds only buffers delivered after the change.
+    start = device.starts[delivered_before]
+    np.testing.assert_array_equal(
+        first["samples"].real, np.arange(start, start + len(first["samples"]))
+    )
+    # Its index skips every sample captured but not sent, and the loss reported with
+    # them, so the recorder sees the gap.
+    assert last_old["stream_start_sample"] + last_old["stream_sample_count"] < start
+    assert first["stream_start_sample"] == start
+    # The loss reported with a discarded buffer is counted, but not as the new chunk's.
+    assert first["dropped_samples"] == 0
+    stats = [message["stats"] for message in messages if message["type"] == "stats"]
+    assert stats[-1]["dropped_samples"] == 100
+
+
+@pytest.mark.parametrize("hf", [False, True], ids=["airspy", "airspyhf"])
 def test_loss_reported_by_the_device_is_counted_for_every_buffer(monkeypatch, hf):
-    # Buffers 0 and 2 belong to the first chunk and buffer 5 to the second. Only the
-    # last buffer of a chunk used to be looked at, so all three were missed.
+    # Only the last buffer of a chunk used to be looked at, so these were missed. Each
+    # loss also gives up the partial chunk before it: buffers 0-1 at buffer 2, and
+    # buffers 2-4 at buffer 5. The first chunk is buffers 5-8.
     chunks, messages, _device = _run_worker(
         monkeypatch, hf, dropped={0: 256, 2: 512, 5: 1024}, chunks=3
     )
 
-    assert [chunk["dropped_samples"] for chunk in chunks] == [768, 1024, 0]
+    assert [chunk["dropped_samples"] for chunk in chunks] == [256 + 512 + 1024 + 512 + 768, 0, 0]
     stats = [message["stats"] for message in messages if message["type"] == "stats"]
-    assert stats[-1]["dropped_samples"] == 1792
+    assert stats[-1]["dropped_samples"] == 3072
 
 
 @pytest.mark.parametrize("hf", [False, True], ids=["airspy", "airspyhf"])
@@ -200,11 +264,100 @@ def test_loss_reported_with_a_buffer_the_queue_refused_is_still_counted(monkeypa
     # the thirteenth is refused, and that is the one the device reports a loss with.
     chunks, messages, _device = _run_worker(monkeypatch, hf, dropped={12: 512}, burst=13)
 
-    # The loss shows up with the next buffer that is queued, in the fourth chunk.
-    assert [chunk["dropped_samples"] for chunk in chunks] == [0, 0, 0, 512]
+    # The loss, and the refused buffer's own samples, show up with the next buffer
+    # that is queued, in the fourth chunk.
+    assert [chunk["dropped_samples"] for chunk in chunks] == [0, 0, 0, 512 + BUFFER]
     stats = [message["stats"] for message in messages if message["type"] == "stats"]
-    assert stats[-1]["dropped_samples"] == 512
+    assert stats[-1]["dropped_samples"] == 512 + BUFFER
     assert stats[-1]["queue_drops"] == 1
+
+
+def _assert_chunks_follow_the_stream(chunks):
+    """Each chunk is continuous, and its index is the stream position of its first sample."""
+    previous_end = 0
+    for chunk in chunks:
+        first = int(chunk["samples"][0].real)
+        count = chunk["stream_sample_count"]
+        np.testing.assert_array_equal(chunk["samples"].real, np.arange(first, first + count))
+        assert chunk["stream_start_sample"] == first
+        # The hole before the chunk is the loss reported with it.
+        assert chunk["dropped_samples"] == first - previous_end
+        previous_end = first + count
+
+
+@pytest.mark.parametrize("hf", [False, True], ids=["airspy", "airspyhf"])
+@pytest.mark.parametrize(
+    ("dropped", "burst"),
+    [
+        ({0: 100}, 1),
+        ({2: 512}, 1),
+        ({4: 300}, 1),
+        ({2: 100, 3: 200, 9: 50}, 1),
+        # Thirteen buffers at once: the queue holds twelve and refuses the last.
+        ({}, 13),
+        ({12: 512}, 13),
+    ],
+    ids=[
+        "first-buffer",
+        "mid-chunk",
+        "chunk-boundary",
+        "several",
+        "refused-buffer",
+        "refused-buffer-with-loss",
+    ],
+)
+def test_every_chunk_starts_at_its_position_in_the_stream(monkeypatch, hf, dropped, burst):
+    # Sample values are their position; keep them readable through the Airspy DC removal.
+    monkeypatch.setattr(airspyworker, "_remove_dc_offset", lambda samples: samples)
+
+    chunks, _messages, _device = _run_worker(monkeypatch, hf, dropped=dropped, burst=burst)
+
+    _assert_chunks_follow_the_stream(chunks)
+    assert sum(chunk["dropped_samples"] for chunk in chunks) > 0
+
+
+@pytest.mark.parametrize("hf", [False, True], ids=["airspy", "airspyhf"])
+def test_a_buffer_that_cannot_be_converted_leaves_a_hole(monkeypatch, hf):
+    monkeypatch.setattr(airspyworker, "_remove_dc_offset", lambda samples: samples)
+    as_array = np.ctypeslib.as_array
+    converted = []
+
+    def as_array_failing_on_the_third_buffer(*args, **kwargs):
+        converted.append(1)
+        if len(converted) == 3:
+            raise ValueError("unreadable buffer")
+        return as_array(*args, **kwargs)
+
+    monkeypatch.setattr(np.ctypeslib, "as_array", as_array_failing_on_the_third_buffer)
+
+    chunks, messages, _device = _run_worker(monkeypatch, hf)
+
+    _assert_chunks_follow_the_stream(chunks)
+    # Buffer 2 is lost, and buffers 0 and 1 before it cannot fill a chunk.
+    assert chunks[0]["stream_start_sample"] == 3 * BUFFER
+    stats = [message["stats"] for message in messages if message["type"] == "stats"]
+    assert stats[-1]["dropped_samples"] == 3 * BUFFER
+    assert stats[-1]["queue_drops"] == 1
+
+
+@pytest.mark.parametrize("hf", [False, True], ids=["airspy", "airspyhf"])
+def test_an_fft_size_change_keeps_the_samples_already_received(monkeypatch, hf):
+    monkeypatch.setattr(airspyworker, "_remove_dc_offset", lambda samples: samples)
+
+    def setup(device):
+        # 384-sample buffers leave part of a chunk waiting when the size changes.
+        device.buffer = 384
+
+    chunks, messages, _device = _run_worker(
+        monkeypatch, hf, updates={1: {"fft_size": 2048}}, chunks=3, setup=setup
+    )
+
+    assert [chunk["stream_sample_count"] for chunk in chunks] == [1024, 2048, 2048]
+    # Nothing is lost: the chunks follow one another with no hole.
+    _assert_chunks_follow_the_stream(chunks)
+    assert chunks[-1]["stream_start_sample"] == 1024 + 2048
+    stats = [message["stats"] for message in messages if message["type"] == "stats"]
+    assert stats[-1]["dropped_samples"] == 0
 
 
 @pytest.mark.parametrize("hf", [False, True], ids=["airspy", "airspyhf"])

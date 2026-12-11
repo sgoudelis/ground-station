@@ -3,6 +3,7 @@ import threading
 
 import pytest
 
+from demodulators.iqrecorder import IQRecorder
 from monitoring.performancemonitor import PerformanceMonitor
 
 
@@ -79,3 +80,21 @@ def test_explicit_audio_input_capability_takes_precedence_over_legacy_type_fallb
     ]
     assert "audio_samples_in_per_sec" in entry["rates"]
     assert "iq_samples_in_per_sec" not in entry["rates"]
+
+
+def test_recorder_metrics_name_the_recording(tmp_path):
+    monitor = PerformanceMonitor.__new__(PerformanceMonitor)
+    monitor.previous_snapshots = {}
+    recorder = IQRecorder(
+        queue.Queue(), None, "session-1", str(tmp_path / "NOAA-19_20261210_101500")
+    )
+    try:
+        metrics = monitor._poll_recorders(
+            "sdr-1", {"recorders": {"session-1": {"instance": recorder}}}, time_delta=1.0
+        )
+    finally:
+        recorder.data_file.close()
+
+    assert metrics["session-1"]["recording_name"] == "NOAA-19_20261210_101500"
+    # The gap counters reach the dialog with the rest of the recorder's stats.
+    assert metrics["session-1"]["stats"]["missing_chunks"] == 0

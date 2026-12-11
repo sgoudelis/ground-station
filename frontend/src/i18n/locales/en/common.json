@@ -964,7 +964,12 @@
     "connection_info": "Connection Info",
     "session": "Session:",
     "user_agent": "User Agent:",
-    "messages": "Messages"
+    "messages": "Messages",
+    "overflows": "Overflows",
+    "lost": "Lost",
+    "gaps": "Gaps",
+    "missing": "Missing",
+    "missing_chunks": "Missing chunks"
   },
   "performance_flow": {
     "data_types": "Data Types",
@@ -992,7 +997,17 @@
     "system_topology": "System Topology",
     "real_time_visualization_of_system_components_and_data_fl": "Real-time visualization of system components and data flow",
     "auto_arrange": "Auto Arrange",
-    "waiting_for_metrics_data": "Waiting for metrics data..."
+    "waiting_for_metrics_data": "Waiting for metrics data...",
+    "loss_sdr": "SDR",
+    "loss_recording": "Recording",
+    "loss_new": "New losses",
+    "loss_earlier_stream": "Earlier in this stream",
+    "loss_earlier_recording": "Earlier in this recording",
+    "receiver_overflows": "Receiver overflows",
+    "samples_lost_at_receiver": "Samples lost at the receiver",
+    "gaps": "Gaps",
+    "missing_samples": "Missing samples",
+    "missing_chunks": "Missing chunks"
   },
   "decoder_config_suggestion": {
     "loading_decoder_configuration": "Loading decoder configuration...",

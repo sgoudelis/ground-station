@@ -60,7 +60,9 @@ repos:
       - id: mypy
         name: Type check Python code with mypy
         files: ^backend/
-        exclude: ^backend/(venv|\.venv|tests|htmlcov|telemetry/parsers/gen)/
+        # Stubs are read when their module is imported. Passed alongside the module
+        # itself, a stub is reported as a duplicate module.
+        exclude: ^backend/((venv|\.venv|tests|htmlcov|telemetry/parsers/gen)/|.*\.pyi$)
         args: ['--config-file=backend/pyproject.toml']
         additional_dependencies:
           - types-PyYAML>=6.0.0

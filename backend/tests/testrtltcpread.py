@@ -1,5 +1,6 @@
 import socket
 import struct
+import tracemalloc
 
 import numpy as np
 import pytest
@@ -104,3 +105,28 @@ def test_partial_read_longer_than_the_next_request_is_kept_in_order(monkeypatch)
     assert np.array_equal(client.read_samples(2), _expected(stream[:4]))
     assert np.array_equal(client.read_samples(2), _expected(stream[4:8]))
     assert np.array_equal(client.read_samples(4), _expected(stream[8:16]))
+
+
+def test_samples_are_converted_without_large_temporary_arrays(monkeypatch):
+    count = 262144  # one chunk at 2.4 MS/s
+    # Every byte value first, then random bytes.
+    stream = (
+        bytes(range(256))
+        + np.random.default_rng(1).integers(0, 256, 2 * count - 256, dtype=np.uint8).tobytes()
+    )
+    size = RtlSdrTcpClient.READ_CHUNK_SIZE
+    client = _connected_client(
+        monkeypatch, [stream[i : i + size] for i in range(0, len(stream), size)]
+    )
+
+    tracemalloc.start()
+    try:
+        samples = client.read_samples(count)
+        _current, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    assert np.array_equal(samples, _expected(stream))
+    # The bytes read and the samples returned, and little else. The conversion used to
+    # make several chunk-sized temporary arrays, which cost more time than the reading.
+    assert peak < 1.5 * (len(stream) + samples.nbytes)
