@@ -288,7 +288,22 @@
     "title": "API-Tokens",
     "verify_create": "Bestätigen und Token erstellen",
     "verify_message": "API-Tokens gewähren Zugriff auf deine Station. Gib dein aktuelles Passwort ein, um dieses Token zu bestätigen.",
-    "verify_title": "Identität bestätigen"
+    "verify_title": "Identität bestätigen",
+    "signin_title": "Anmeldemethoden",
+    "signin_help": "Wie du dich bei dieser Station anmelden kannst.",
+    "method_password": "Passwort",
+    "method_provider": "Anbieterkonto (SSO)",
+    "method_on": "Eingerichtet",
+    "method_off": "Nicht eingerichtet",
+    "method_linked": "Verknüpft",
+    "method_not_linked": "Nicht verknüpft",
+    "link_help": "Verknüpfe dein Anbieterkonto, um dich auch mit SSO anmelden zu können. Dein Passwort funktioniert weiterhin.",
+    "link_provider": "Anbieterkonto verknüpfen",
+    "link_success": "Dein Anbieterkonto ist verknüpft. Du kannst dich jetzt mit SSO anmelden.",
+    "verify_provider_message": "API-Tokens gewähren Zugriff auf deine Station. Dein Konto meldet sich über deinen Anbieter an; bestätige dort, um dieses Token zu erstellen.",
+    "verify_provider_button": "Mit SSO bestätigen",
+    "verify_provider_done": "Identität bestätigt. Du kannst das Token jetzt erstellen.",
+    "verify_provider_expired": "Deine Bestätigung ist abgelaufen. Bestätige erneut mit SSO."
   },
   "application_footer": {
     "ground_station": "Bodenstation",
@@ -408,5 +423,26 @@
     "set_location": "Standort festlegen",
     "title": "Standort nicht festgelegt",
     "tooltip": "Standort nicht festgelegt"
+  },
+  "oidc": {
+    "or": "oder",
+    "sign_in_with_provider": "Mit SSO anmelden",
+    "errors": {
+      "disabled": "Die Anmeldung über einen Anbieter ist auf dieser Station deaktiviert.",
+      "flow_invalid": "Dieser Anmeldeversuch ist abgelaufen oder wurde bereits verwendet. Bitte versuche es erneut.",
+      "provider_error": "Der Anmeldeanbieter war nicht erreichbar oder hat einen Fehler gemeldet. Versuche es erneut oder melde dich mit deinem Passwort an.",
+      "token_invalid": "Die Antwort des Anmeldeanbieters konnte nicht überprüft werden. Bitte deinen Administrator, die Anbietereinstellungen zu prüfen.",
+      "no_role": "Dein Anbieterkonto gehört zu keiner Gruppe mit Zugriff auf diese Station.",
+      "cancelled": "Die Anmeldung wurde abgebrochen.",
+      "busy": "Es laufen zu viele Anmeldungen. Warte einen Moment und versuche es erneut.",
+      "setup_required": "Schließe die Einrichtung der Station ab, bevor du dich über einen Anbieter anmeldest.",
+      "user_disabled": "Dieses Konto ist deaktiviert.",
+      "username_taken": "Ein lokales Konto verwendet diesen Namen bereits. Melde dich mit dessen Passwort an und verknüpfe dann dein Anbieterkonto in deinen Kontoeinstellungen.",
+      "identity_in_use": "Dieses Anbieterkonto ist bereits mit einem anderen Benutzer verknüpft.",
+      "already_linked": "Dein Konto ist bereits mit einem Anbieterkonto verknüpft.",
+      "identity_mismatch": "Du hast dich beim Anbieter als eine andere Person angemeldet. Melde dich dort mit deinem eigenen Konto an, um zu bestätigen.",
+      "session_required": "Deine Sitzung ist abgelaufen. Melde dich erneut an.",
+      "unknown": "Die Anmeldung über den Anbieter ist fehlgeschlagen. Bitte versuche es erneut."
+    }
   }
 }

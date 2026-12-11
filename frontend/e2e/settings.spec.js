@@ -118,6 +118,20 @@ test.describe('About Page', () => {
   });
 });
 
+test.describe('Sign-in Provider Settings', () => {
+  test('shows the provider fields with the feature off and no secret stored', async ({ page }) => {
+    await page.goto('/admin/system/general');
+    await page.waitForLoadState('domcontentloaded');
+
+    await expect(page.getByRole('heading', { name: 'Sign-in Provider (OpenID Connect)' })).toBeVisible({ timeout: 15000 });
+    await expect(page.getByLabel('OIDC Issuer Url')).toBeVisible();
+    await expect(page.getByLabel('OIDC Client ID')).toBeVisible();
+    // A secret is never sent to the browser; with none stored there is nothing to clear.
+    await expect(page.getByLabel('OIDC Client Secret')).toHaveValue('');
+    await expect(page.getByRole('button', { name: /clear stored secret/i })).toHaveCount(0);
+  });
+});
+
 test.describe('Settings Navigation Flow', () => {
   test('should navigate between different settings pages', async ({ page }) => {
     // Start at preferences

@@ -93,9 +93,34 @@ function UsersForm() {
         dispatch(fetchUsers({ socket }));
     }, [dispatch, isAdmin, socket, socketConnected]);
 
+    // How each account signs in. Shown only when provider sign-in is on, or when some account is
+    // already linked (the feature may have been turned off since), so the table is unchanged otherwise.
+    const showSignInColumn = Boolean(authState.oidcEnabled) || users.some((user) => user.has_identity);
+    const signInLabel = (user) => {
+        // Older backends send neither field: those accounts sign in with a password.
+        const usesPassword = user?.has_password !== false;
+        if (user?.has_identity && usesPassword) {
+            return t('users_form.sign_in_both', { defaultValue: 'Password and SSO' });
+        }
+        if (user?.has_identity) {
+            return t('users_form.sign_in_provider', { defaultValue: 'SSO only' });
+        }
+        return t('users_form.sign_in_password', { defaultValue: 'Password' });
+    };
+
     const columns = [
         { field: 'username', headerName: 'Username', flex: 1, minWidth: 180 },
         { field: 'role', headerName: 'Role', flex: 1, minWidth: 120 },
+        ...(showSignInColumn
+            ? [{
+                field: 'sign_in',
+                headerName: t('users_form.sign_in', { defaultValue: 'Sign-in' }),
+                flex: 1,
+                minWidth: 150,
+                sortable: false,
+                valueGetter: (_value, row) => signInLabel(row),
+            }]
+            : []),
         {
             field: 'is_active',
             headerName: 'Active',
@@ -142,6 +167,8 @@ function UsersForm() {
             username: selectedUser.username,
             role: selectedUser.role,
             isActive: Boolean(selectedUser.is_active),
+            // Signs in only through the provider; an admin can still set a password (break-glass).
+            providerOnly: selectedUser.has_password === false,
         });
         setOpenUserDialog(true);
     };
@@ -460,11 +487,17 @@ function UsersForm() {
                             fullWidth
                             required={!isEditing}
                         />
-                        <FormHelperText>
-                            {isEditing
-                                ? 'Leave password fields empty to keep current password.'
-                                : 'Password must be at least 8 characters long.'}
-                        </FormHelperText>
+                        {isEditing && userForm.providerOnly ? (
+                            <FormHelperText>
+                                {t('users_form.provider_only_help', { defaultValue: 'This account signs in through SSO and has no password. Setting one lets this person also sign in with a password.' })}
+                            </FormHelperText>
+                        ) : (
+                            <FormHelperText>
+                                {isEditing
+                                    ? 'Leave password fields empty to keep current password.'
+                                    : 'Password must be at least 8 characters long.'}
+                            </FormHelperText>
+                        )}
                     </Stack>
                 </DialogContent>
                 <DialogActions

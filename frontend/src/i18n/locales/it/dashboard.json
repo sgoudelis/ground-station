@@ -272,7 +272,22 @@
     "copy_once": "Questa è l'unica volta che il token verrà mostrato. Conservarlo in modo sicuro prima di chiudere questa finestra.",
     "copy_failed": "Impossibile copiare automaticamente. Seleziona e copia il token manualmente.",
     "revoke_confirm": "Revocare \"{{name}}\"? Le applicazioni che lo usano perderanno immediatamente l'accesso.",
-    "reference_help": "Stai sviluppando un'applicazione personalizzata o un'integrazione con Home Assistant? Il riferimento API elenca gli endpoint e ti permette di provare le richieste usando un token da questa pagina."
+    "reference_help": "Stai sviluppando un'applicazione personalizzata o un'integrazione con Home Assistant? Il riferimento API elenca gli endpoint e ti permette di provare le richieste usando un token da questa pagina.",
+    "signin_title": "Metodi di accesso",
+    "signin_help": "Come puoi accedere a questa stazione.",
+    "method_password": "Password",
+    "method_provider": "Account del provider (SSO)",
+    "method_on": "Configurato",
+    "method_off": "Non configurato",
+    "method_linked": "Collegato",
+    "method_not_linked": "Non collegato",
+    "link_help": "Collega il tuo account del provider per poter accedere anche con SSO. La tua password continua a funzionare.",
+    "link_provider": "Collega account del provider",
+    "link_success": "Il tuo account del provider è collegato. Ora puoi accedere con SSO.",
+    "verify_provider_message": "I token API concedono l'accesso alla tua stazione. Il tuo account accede tramite il provider, quindi conferma lì per creare questo token.",
+    "verify_provider_button": "Conferma con SSO",
+    "verify_provider_done": "Identità confermata. Ora puoi creare il token.",
+    "verify_provider_expired": "La conferma è scaduta. Conferma di nuovo con SSO."
   },
   "application_footer": {
     "ground_station": "Stazione di Terra",
@@ -401,5 +416,26 @@
     "title": "Posizione non impostata",
     "message": "La posizione della tua stazione a terra non è stata configurata. La posizione è necessaria per il tracciamento dei satelliti e le previsioni dei passaggi.",
     "set_location": "Imposta posizione"
+  },
+  "oidc": {
+    "or": "oppure",
+    "sign_in_with_provider": "Accedi con SSO",
+    "errors": {
+      "disabled": "L'accesso tramite un provider è disattivato su questa stazione.",
+      "flow_invalid": "Questo tentativo di accesso è scaduto o è già stato usato. Riprova.",
+      "provider_error": "Il provider di accesso non è raggiungibile o ha restituito un errore. Riprova oppure accedi con la tua password.",
+      "token_invalid": "Non è stato possibile verificare la risposta del provider di accesso. Chiedi all'amministratore di controllare le impostazioni del provider.",
+      "no_role": "Il tuo account del provider non fa parte di un gruppo con accesso a questa stazione.",
+      "cancelled": "L'accesso è stato annullato.",
+      "busy": "Ci sono troppi accessi in corso. Attendi un momento e riprova.",
+      "setup_required": "Completa la configurazione della stazione prima di accedere tramite un provider.",
+      "user_disabled": "Questo account è disattivato.",
+      "username_taken": "Un account locale usa già questo nome. Accedi con la sua password, poi collega il tuo account del provider dalle impostazioni dell'account.",
+      "identity_in_use": "Questo account del provider è già collegato a un altro utente.",
+      "already_linked": "Il tuo account è già collegato a un account del provider.",
+      "identity_mismatch": "Hai effettuato l'accesso al provider come un'altra persona. Accedi lì con il tuo account per confermare.",
+      "session_required": "La sessione è terminata. Accedi di nuovo.",
+      "unknown": "L'accesso tramite il provider non è riuscito. Riprova."
+    }
   }
 }
