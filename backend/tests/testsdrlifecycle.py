@@ -2,12 +2,19 @@
 
 import asyncio
 import logging
+import multiprocessing
+import os
 import queue
+import signal
+from multiprocessing import shared_memory
+from multiprocessing.queues import Queue
 from unittest.mock import AsyncMock, Mock
 
+import numpy as np
 import pytest
 
 from common.events import EventBroker
+from common.sharediqqueue import MIN_SHARED_BYTES, SharedIQQueue
 from fft import processor
 from pipeline.orchestration import processlifecycle
 from pipeline.orchestration.processlifecycle import ProcessLifecycleManager
@@ -161,11 +168,7 @@ def _tuning_manager():
     return manager, info
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("protocol", [None, "udp", "tcp"])
-async def test_new_remote_stream_uses_saved_transport_instead_of_tuning_payload(
-    monkeypatch, protocol
-):
+def _startable_manager(monkeypatch):
     manager = _new_manager()
     manager.sio.enter_room = AsyncMock()
     manager._create_ready_waiter = Mock(return_value=None)
@@ -177,13 +180,26 @@ async def test_new_remote_stream_uses_saved_transport_instead_of_tuning_payload(
         processlifecycle.multiprocessing, "Process", Mock(return_value=Mock(pid=42))
     )
     monkeypatch.setattr(processlifecycle, "IQBroadcaster", Mock())
-    device = {
+    return manager
+
+
+def _remote_device():
+    return {
         "id": "radio",
         "type": "soapysdrremote",
         "driver": "rtlsdr",
         "host": "radio.example.org",
         "port": 55132,
     }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("protocol", [None, "udp", "tcp"])
+async def test_new_remote_stream_uses_saved_transport_instead_of_tuning_payload(
+    monkeypatch, protocol
+):
+    manager = _startable_manager(monkeypatch)
+    device = _remote_device()
     if protocol is not None:
         device["stream_protocol"] = protocol
 
@@ -194,6 +210,18 @@ async def test_new_remote_stream_uses_saved_transport_instead_of_tuning_payload(
     info = manager.processes["radio"]
     assert info["config_queue"].get_nowait()["stream_protocol"] == (protocol or "udp")
     assert info["config"]["stream_protocol"] == (protocol or "udp")
+    await asyncio.sleep(0)  # Drain the mocked queue-monitor task.
+
+
+@pytest.mark.asyncio
+async def test_a_new_sdr_passes_its_samples_through_shared_memory(monkeypatch):
+    manager = _startable_manager(monkeypatch)
+
+    await manager._start_sdr_process(_remote_device(), {}, "viewer")
+
+    info = manager.processes["radio"]
+    assert isinstance(info["iq_queue_fft"], SharedIQQueue)
+    assert isinstance(info["iq_queue_demod"], SharedIQQueue)
     await asyncio.sleep(0)  # Drain the mocked queue-monitor task.
 
 
@@ -786,3 +814,63 @@ def test_fft_output_is_dropped_only_while_the_parent_is_behind():
     # Platforms that cannot measure the queue keep sending every frame.
     backlog.qsize.side_effect = NotImplementedError
     assert not processor._output_backlogged(backlog)
+
+
+def _write_one_chunk_and_wait(iq_queue, done):
+    iq_queue.put({"samples": np.ones(MIN_SHARED_BYTES // 8, dtype=np.complex64)})
+    done.wait(10)
+
+
+def _stopped_sdr(**queues):
+    return {
+        "clients": set(),
+        "process": _StoppedProcess(),
+        "stop_event": asyncio.Event(),
+        "iq_broadcaster": _Broadcaster(),
+        **queues,
+    }
+
+
+def _ring_exists(name):
+    try:
+        shared_memory.SharedMemory(name=name).close()
+    except FileNotFoundError:
+        return False
+    return True
+
+
+@pytest.mark.asyncio
+async def test_stopping_an_sdr_removes_shared_memory_left_by_a_killed_worker():
+    queues = {"iq_queue_fft": SharedIQQueue(maxsize=3), "iq_queue_demod": SharedIQQueue(maxsize=3)}
+    done = multiprocessing.Event()
+    writers = [
+        multiprocessing.Process(target=_write_one_chunk_and_wait, args=(iq_queue, done))
+        for iq_queue in queues.values()
+    ]
+    for writer in writers:
+        writer.start()
+    names = [Queue.get(iq_queue, True, 5)["samples"].name for iq_queue in queues.values()]
+    for writer in writers:
+        os.kill(writer.pid, signal.SIGKILL)
+        writer.join(5)
+    assert all(_ring_exists(name) for name in names)
+    manager = _new_manager({"sdr-1": _stopped_sdr(**queues)})
+
+    await manager.stop_sdr_process("sdr-1")
+
+    assert not any(_ring_exists(name) for name in names)
+
+
+@pytest.mark.asyncio
+async def test_a_failure_to_release_shared_memory_does_not_stop_the_teardown(caplog):
+    iq_queue = SharedIQQueue(maxsize=3)
+    iq_queue.release_shared_memory = Mock(side_effect=OSError("busy"))
+    manager = _new_manager({"sdr-1": _stopped_sdr(iq_queue_fft=iq_queue)})
+
+    with caplog.at_level(logging.ERROR):
+        await manager.stop_sdr_process("sdr-1")
+
+    assert "sdr-1" not in manager.processes
+    # Only the queue that failed is reported. The missing demod queue is skipped.
+    failures = [r.getMessage() for r in caplog.records if "shared memory" in r.getMessage()]
+    assert failures == ["Failed to release the shared memory of iq_queue_fft for SDR sdr-1"]

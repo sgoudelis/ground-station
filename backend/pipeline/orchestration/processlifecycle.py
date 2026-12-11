@@ -28,6 +28,7 @@ from common.asynctasks import spawn
 from common.constants import DictKeys, QueueMessageTypes, SocketEvents
 from common.events import public_events
 from common.sdrconfig import SDRConfig
+from common.sharediqqueue import SharedIQQueue
 from db import AsyncSessionLocal
 from fft.processor import fft_processor_process
 from handlers.entities.filebrowser import emit_file_browser_state, refresh_file_browser_library
@@ -745,8 +746,9 @@ class ProcessLifecycleManager:
             # FFT can drop frames (visual only), but demod needs moderate buffering
             # Target: ~250ms of buffering (good balance between gaps and retune lag)
             # At 15-40ms per buffer, 10 slots = 150-400ms buffering
-            iq_queue_fft: multiprocessing.Queue = multiprocessing.Queue(maxsize=3)
-            iq_queue_demod: multiprocessing.Queue = multiprocessing.Queue(maxsize=3)
+            # The samples themselves pass through shared memory, not the pipe.
+            iq_queue_fft: multiprocessing.Queue = SharedIQQueue(maxsize=3)
+            iq_queue_demod: multiprocessing.Queue = SharedIQQueue(maxsize=3)
 
             # Stop event for the process
             stop_event = multiprocessing.Event()
@@ -1018,6 +1020,8 @@ class ProcessLifecycleManager:
             except Exception:
                 self.logger.exception("Failed to kill %s for SDR %s", key, sdr_id)
 
+        self._release_shared_memory(sdr_id, process_info)
+
         # Never remove a replacement entry registered under the same device id.
         if self.processes.get(sdr_id) is process_info:
             del self.processes[sdr_id]
@@ -1028,6 +1032,18 @@ class ProcessLifecycleManager:
                 public_events.sdr_stream_stopped(sdr_id)
             except Exception:
                 self.logger.exception("Failed to publish stream stop for SDR %s", sdr_id)
+
+    def _release_shared_memory(self, sdr_id, process_info):
+        """Remove the shared memory a killed or crashed worker left behind."""
+        for key in ("iq_queue_fft", "iq_queue_demod"):
+            iq_queue = process_info.get(key)
+            try:
+                if isinstance(iq_queue, SharedIQQueue):
+                    iq_queue.release_shared_memory()
+            except Exception:
+                self.logger.exception(
+                    "Failed to release the shared memory of %s for SDR %s", key, sdr_id
+                )
 
     async def stop_sdr_process(self, sdr_id, client_id=None):
         """

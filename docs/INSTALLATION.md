@@ -45,6 +45,7 @@ docker run -d \
   -e GS_HTTP_PORT=7000 \
   --name ground-station \
   --restart unless-stopped \
+  --shm-size=256m \
   --device=/dev/bus/usb \
   --privileged \
   -v /path/to/data:/app/backend/data \
@@ -57,6 +58,7 @@ docker run -d \
   -e GS_HTTP_PORT=7000 \
   --name ground-station \
   --restart unless-stopped \
+  --shm-size=256m \
   -v /dev:/dev \
   --privileged \
   -v /path/to/data:/app/backend/data \
@@ -74,6 +76,7 @@ docker run -d \
   -p 7000:7000 \
   --name ground-station \
   --restart unless-stopped \
+  --shm-size=256m \
   --device=/dev/bus/usb \
   --privileged \
   -v /path/to/data:/app/backend/data \
@@ -85,6 +88,7 @@ docker run -d \
   -p 7000:7000 \
   --name ground-station \
   --restart unless-stopped \
+  --shm-size=256m \
   -v /dev:/dev \
   --privileged \
   -v /path/to/data:/app/backend/data \
@@ -101,6 +105,7 @@ docker run -d \
 - Option 2 works for local SDRs and all other features
 - For Raspberry Pi hardware, only the Raspberry Pi 5 is recommended
 - For ARM64, using `-v /dev:/dev` ensures all USB devices are accessible
+- `--shm-size=256m` gives the SDR workers room to pass samples to the FFT and the demodulators through shared memory. Docker's default of 64 MB fits two SDRs at 2.4 MS/s. Without enough room, an SDR passes its samples the slower way, which uses more CPU, and the log says so.
 - Access the web interface at `http://<YOUR_HOST>:7000`, or at the host port selected above.
 - While the backend initializes, a lobby page appears and opens the app automatically when it is ready.
 - For readiness checks, use `GET http://<YOUR_HOST>:<HTTP_PORT>/api/ready`; it returns HTTP 200 only after the backend is serving requests.
