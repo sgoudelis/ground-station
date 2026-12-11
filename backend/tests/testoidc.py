@@ -566,6 +566,11 @@ async def test_empty_sub_is_refused(provider):
     await _expect_token_error(provider, "missing_sub")
 
 
+async def test_oversized_sub_is_refused(provider):
+    provider.claims_override = {"sub": "s" * (oidc.SUBJECT_MAX_LENGTH + 1)}
+    await _expect_token_error(provider, "sub_too_long")
+
+
 # --- Signing keys ---------------------------------------------------------------------
 
 

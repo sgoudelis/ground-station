@@ -284,6 +284,7 @@
     "link_help": "Collega il tuo account del provider per poter accedere anche con SSO. La tua password continua a funzionare.",
     "link_provider": "Collega account del provider",
     "link_success": "Il tuo account del provider è collegato. Ora puoi accedere con SSO.",
+    "link_verify_message": "Il collegamento aggiunge un altro modo per accedere al tuo account. Inserisci la password attuale per confermare.",
     "verify_provider_message": "I token API concedono l'accesso alla tua stazione. Il tuo account accede tramite il provider, quindi conferma lì per creare questo token.",
     "verify_provider_button": "Conferma con SSO",
     "verify_provider_done": "Identità confermata. Ora puoi creare il token.",
@@ -435,6 +436,8 @@
       "already_linked": "Il tuo account è già collegato a un account del provider.",
       "identity_mismatch": "Hai effettuato l'accesso al provider come un'altra persona. Accedi lì con il tuo account per confermare.",
       "session_required": "La sessione è terminata. Accedi di nuovo.",
+      "password_incorrect": "Password errata.",
+      "account_locked": "Questo account è temporaneamente bloccato. Riprova più tardi.",
       "unknown": "L'accesso tramite il provider non è riuscito. Riprova."
     }
   }

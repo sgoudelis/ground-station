@@ -26,16 +26,14 @@ def upgrade() -> None:
             nullable=False,
         ),
         sa.Column("issuer", sa.String(), nullable=False),
-        sa.Column("subject", sa.String(), nullable=False),
+        sa.Column("subject", sa.String(length=255), nullable=False),
         sa.Column("last_login_at", sa.DateTime(), nullable=True),
         sa.Column("created_at", sa.DateTime(), nullable=False),
         sa.Column("updated_at", sa.DateTime(), nullable=False),
         sa.UniqueConstraint("issuer", "subject", name="uq_user_identities_issuer_subject"),
         sa.UniqueConstraint("user_id", "issuer", name="uq_user_identities_user_issuer"),
     )
-    op.create_index("ix_user_identities_user_id", "user_identities", ["user_id"])
 
 
 def downgrade() -> None:
-    op.drop_index("ix_user_identities_user_id", table_name="user_identities")
     op.drop_table("user_identities")

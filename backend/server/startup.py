@@ -820,6 +820,10 @@ def _oidc_failure_status(code: str) -> int:
         return 502
     if code == oidc.ERROR_BUSY:
         return 429
+    if code in (authsvc.OIDC_ERROR_PASSWORD_INCORRECT, authsvc.OIDC_ERROR_PASSWORD_REQUIRED):
+        return 403
+    if code == authsvc.OIDC_ERROR_ACCOUNT_LOCKED:
+        return 423
     return 400
 
 
@@ -827,7 +831,10 @@ def _oidc_failure_status(code: str) -> int:
     "/api/auth/oidc/start", summary="Start sign-in through the provider", include_in_schema=False
 )
 async def auth_oidc_start(request: Request, response: Response):
-    """Send `intent` (`signin`, `link` or `reauth`) as JSON; returns the provider URL to open."""
+    """Send `intent` (`signin`, `link` or `reauth`) as JSON; returns the provider URL to open.
+
+    `link` also needs the account's current `password`.
+    """
     payload = await _read_auth_payload(request)
     intent = str(payload.get("intent") or oidc.INTENT_SIGNIN)
     config = oidc.current_config()
@@ -848,6 +855,14 @@ async def auth_oidc_start(request: Request, response: Response):
             raise HTTPException(status_code=401, detail=authsvc.OIDC_ERROR_SESSION_REQUIRED)
         user_id = auth_context.get("user_id")
         session_id = auth_context.get("session_id")
+        if intent == oidc.INTENT_LINK:
+            # A session alone must not add a new way to sign in: ask for the password,
+            # before any request goes out to the provider.
+            refused = await authsvc.oidc_confirm_link_password(
+                user_id, str(payload.get("password") or "")
+            )
+            if refused:
+                raise HTTPException(status_code=_oidc_failure_status(refused), detail=refused)
 
     try:
         flow_id, authorization_url = await oidc.begin(

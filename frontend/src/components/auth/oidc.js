@@ -44,6 +44,8 @@ export const OIDC_ERROR_CODES = [
     'already_linked',
     'identity_mismatch',
     'session_required',
+    'password_incorrect',
+    'account_locked',
 ];
 export const OIDC_ERROR_UNKNOWN = 'unknown';
 

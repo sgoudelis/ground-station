@@ -61,6 +61,8 @@ ERROR_BUSY = "busy"
 
 FLOW_LIFETIME_SECONDS = 600
 _max_pending_flows = 1024
+# OpenID Connect Core: `sub` is at most 255 ASCII characters.
+SUBJECT_MAX_LENGTH = 255
 # Per client address, so one client cannot push everyone else's pending sign-ins out.
 _max_flows_per_client = 10
 _metadata_cache_seconds = 3600
@@ -544,6 +546,9 @@ async def validate_id_token(
         raise OidcError(ERROR_TOKEN_INVALID, "nonce_mismatch")
     if not isinstance(claims.get("sub"), str) or not claims["sub"].strip():
         raise OidcError(ERROR_TOKEN_INVALID, "missing_sub")
+    if len(claims["sub"]) > SUBJECT_MAX_LENGTH:
+        # SQLite does not enforce the column length, so refuse an oversized value here.
+        raise OidcError(ERROR_TOKEN_INVALID, "sub_too_long")
     if authenticated_since is not None:
         # A provider that ignored prompt=login would hand back an old login here.
         auth_time = claims.get("auth_time")

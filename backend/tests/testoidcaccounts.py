@@ -15,10 +15,12 @@
 
 """Tests for turning a validated provider identity into an account and a session."""
 
+import secrets
+import uuid
 from datetime import timedelta
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from common import apitokens, auth, oidc
@@ -29,6 +31,8 @@ from handlers.routing import dispatcher
 pytestmark = pytest.mark.unit
 
 ISSUER = "https://idp.example/application/o/gs/"
+# Made up on each run for the test admin; the link tests have to type it again.
+ADMIN_PASSWORD = secrets.token_urlsafe(12)
 
 
 @pytest.fixture
@@ -42,7 +46,7 @@ def maker(db_engine, monkeypatch):
 
 @pytest.fixture
 async def admin(maker):
-    result = await auth.bootstrap_admin("admin", "password123")
+    result = await auth.bootstrap_admin("admin", ADMIN_PASSWORD)
     assert result["success"] is True
     await auth.is_setup_required(force_refresh=True)
     return result
@@ -275,7 +279,67 @@ async def test_deleted_users_identity_can_sign_up_again(maker, admin):
     assert again["user"]["id"] != created["user"]["id"]
 
 
+async def _remove_user_row_only(maker, user_id):
+    """What a single-table restore of `users` leaves: the link stays, its user is gone."""
+    async with maker() as session:
+        await session.execute(delete(Users).where(Users.id == uuid.UUID(user_id)))
+        await session.commit()
+
+
+async def test_identity_left_behind_by_a_removed_user_does_not_block_sign_in(maker, admin):
+    created = await auth.oidc_sign_in(_identity(), "operator")
+    await _remove_user_row_only(maker, created["user"]["id"])
+    assert len(await _identities(maker)) == 1
+
+    again = await auth.oidc_sign_in(_identity(), "operator")
+    assert again["success"] is True
+    assert [str(row.user_id) for row in await _identities(maker)] == [again["user"]["id"]]
+
+
 # --- Linking --------------------------------------------------------------------------
+
+
+async def test_link_password_check(maker, admin):
+    admin_id = admin["user"]["id"]
+    assert await auth.oidc_confirm_link_password(admin_id, ADMIN_PASSWORD) is None
+    assert await auth.oidc_confirm_link_password(None, ADMIN_PASSWORD) == (
+        auth.OIDC_ERROR_SESSION_REQUIRED
+    )
+    assert await auth.oidc_confirm_link_password(admin_id, "wrong") == (
+        auth.OIDC_ERROR_PASSWORD_INCORRECT
+    )
+    # The right password clears the count a wrong one left.
+    assert await auth.oidc_confirm_link_password(admin_id, ADMIN_PASSWORD) is None
+    assert (await _user(maker, "admin")).failed_login_count == 0
+
+
+async def test_link_password_guesses_lock_like_sign_in(maker, admin):
+    admin_id = admin["user"]["id"]
+    for _ in range(5):
+        assert await auth.oidc_confirm_link_password(admin_id, "wrong") == (
+            auth.OIDC_ERROR_PASSWORD_INCORRECT
+        )
+    # Locked now: even the right password is refused until the lock runs out.
+    assert await auth.oidc_confirm_link_password(admin_id, ADMIN_PASSWORD) == (
+        auth.OIDC_ERROR_ACCOUNT_LOCKED
+    )
+
+
+async def test_link_password_check_refuses_an_account_without_a_password(maker, admin):
+    created = await auth.oidc_sign_in(_identity(), "operator")
+    assert await auth.oidc_confirm_link_password(created["user"]["id"], "") == (
+        auth.OIDC_ERROR_PASSWORD_REQUIRED
+    )
+
+
+async def test_identity_left_behind_by_a_removed_user_does_not_block_a_link(maker, admin):
+    created = await auth.oidc_sign_in(_identity(), "operator")
+    await _remove_user_row_only(maker, created["user"]["id"])
+
+    sid = await _sid(maker, admin["token"])
+    result = await auth.oidc_link_identity(admin["user"]["id"], sid, _identity())
+    assert result["success"] is True
+    assert [str(row.user_id) for row in await _identities(maker)] == [admin["user"]["id"]]
 
 
 async def test_password_user_can_link_and_then_sign_in_either_way(maker, admin):
@@ -422,7 +486,7 @@ async def test_password_account_token_creation_is_unchanged(token_maker, admin):
             admin["user"]["id"], "", "X", ["station:read"], session_id=str(admin_session.id)
         )
     created = await apitokens.create_token(
-        admin["user"]["id"], "password123", "X", ["station:read"]
+        admin["user"]["id"], ADMIN_PASSWORD, "X", ["station:read"]
     )
     assert created["token"]
 

@@ -58,6 +58,10 @@ export function useOidcErrorMessage() {
                     return t('oidc.errors.identity_mismatch', { defaultValue: 'You signed in at the provider as a different person. Sign in there as yourself to confirm.' });
                 case 'session_required':
                     return t('oidc.errors.session_required', { defaultValue: 'Your session has ended. Sign in again.' });
+                case 'password_incorrect':
+                    return t('oidc.errors.password_incorrect', { defaultValue: 'Incorrect password.' });
+                case 'account_locked':
+                    return t('oidc.errors.account_locked', { defaultValue: 'This account is temporarily locked. Try again later.' });
                 default:
                     return t('oidc.errors.unknown', { defaultValue: 'Sign-in through the provider failed. Please try again.' });
             }

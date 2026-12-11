@@ -15,6 +15,7 @@
 
 """HTTP tests for the provider sign-in routes, end to end against a fake provider."""
 
+import secrets
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
@@ -28,6 +29,8 @@ from tests.testoidc import CLIENT_ID, ISSUER, FakeProvider, _rsa_private
 pytestmark = pytest.mark.unit
 
 APP_BASE = "https://gs.example"
+# Made up on each run for the test admin; the link tests have to type it again.
+ADMIN_PASSWORD = secrets.token_urlsafe(12)
 
 
 @pytest.fixture(scope="module")
@@ -45,7 +48,7 @@ def maker(db_engine, monkeypatch):
 
 @pytest.fixture
 async def admin(maker):
-    result = await auth.bootstrap_admin("admin", "password123")
+    result = await auth.bootstrap_admin("admin", ADMIN_PASSWORD)
     await auth.is_setup_required(force_refresh=True)
     return result
 
@@ -89,8 +92,11 @@ def _client():
     return httpx.AsyncClient(transport=httpx.ASGITransport(app=startup.app), base_url=APP_BASE)
 
 
-async def _start(client, provider, intent="signin"):
-    response = await client.post("/api/auth/oidc/start", json={"intent": intent})
+async def _start(client, provider, intent="signin", password=None):
+    body = {"intent": intent}
+    if password is not None:
+        body["password"] = password
+    response = await client.post("/api/auth/oidc/start", json=body)
     assert response.status_code == 200, response.text
     query = parse_qs(urlsplit(response.json()["authorization_url"]).query)
     # The fake provider must put the flow's nonce in the token it signs.
@@ -208,11 +214,25 @@ async def test_link_requires_a_session(maker, admin, settings, provider):
     assert response.json()["detail"] == auth.OIDC_ERROR_SESSION_REQUIRED
 
 
+async def test_link_requires_the_current_password(maker, admin, settings, provider):
+    async with _client() as client:
+        client.cookies.set("gs_session", admin["token"])
+        missing = await client.post("/api/auth/oidc/start", json={"intent": "link"})
+        wrong = await client.post(
+            "/api/auth/oidc/start", json=dict(intent="link", password="not-" + ADMIN_PASSWORD)
+        )
+    for response in (missing, wrong):
+        assert response.status_code == 403
+        assert response.json()["detail"] == auth.OIDC_ERROR_PASSWORD_INCORRECT
+        # Refused before a flow exists, so nothing can come back from the provider.
+        assert "set-cookie" not in response.headers
+
+
 async def test_password_user_links_then_signs_in_with_provider(maker, admin, settings, provider):
     provider.claims_override = {"groups": ["gs-admins"], "preferred_username": "admin-at-idp"}
     async with _client() as client:
         client.cookies.set("gs_session", admin["token"])
-        query = await _start(client, provider, intent="link")
+        query = await _start(client, provider, "link", ADMIN_PASSWORD)
         # The session cookie is not sent back on the provider's redirect.
         client.cookies.delete("gs_session")
         callback = await _callback(client, code="code-1", state=query["state"][0])

@@ -415,6 +415,7 @@
     "link_help": "关联你的提供方账户，即可同时使用 SSO 登录。你的密码仍然有效。",
     "link_provider": "关联提供方账户",
     "link_success": "你的提供方账户已关联，现在可以使用 SSO 登录。",
+    "link_verify_message": "关联会为你的账户增加一种登录方式。请输入当前密码以确认。",
     "verify_provider_message": "API 令牌可访问你的地面站。你的账户通过提供方登录，请在提供方确认以创建此令牌。",
     "verify_provider_button": "使用 SSO 确认",
     "verify_provider_done": "身份已确认，现在可以创建令牌。",
@@ -447,6 +448,8 @@
       "already_linked": "你的账户已关联到一个提供方账户。",
       "identity_mismatch": "你在提供方以其他身份登录。请以你本人身份登录以确认。",
       "session_required": "你的会话已结束，请重新登录。",
+      "password_incorrect": "密码不正确。",
+      "account_locked": "此账户已被暂时锁定，请稍后再试。",
       "unknown": "通过提供方登录失败，请重试。"
     }
   }

@@ -79,9 +79,13 @@ The sign-in screen shows **Sign in with SSO** under the password form.
 ## 4. Linking an existing account
 
 A signed-in user opens **API Tokens** from the user menu and chooses **Link provider account**
-under **Sign-in methods**. After signing in at the provider they come back to the same page, and
-can then sign in either way. A provider account can be linked to only one Ground Station
-account.
+under **Sign-in methods**. Ground Station asks for the account's current password first, the
+same as when creating an API token, because a link is a second way into the account. After
+signing in at the provider they come back to the same page, and can then sign in either way. A
+provider account can be linked to only one Ground Station account.
+
+An account with no password cannot start a link. An admin sets a password for it first (see
+*Admin tools*).
 
 ## 5. API tokens for accounts without a password
 
@@ -99,6 +103,25 @@ provider sign-in. Deleting an account removes its link too, so a person who is s
 group gets a new account at their next provider sign-in: remove them from the group at the
 provider as well, or disable the account instead of deleting it.
 
+## Changing the issuer URL
+
+**A link is tied to the exact issuer URL.** If the issuer changes, every existing link stops
+matching, and there is no tool yet to move links to the new issuer. This happens when you move
+the provider to another domain, and with Authentik also when you rename the application slug,
+because Authentik builds the issuer from the slug and the host name.
+
+After such a change:
+
+- People who also have a password sign in with it and link their provider account again.
+- **SSO-only accounts are locked out.** Their next provider sign-in is refused with "A local
+  account already uses this name", and they have no password to fall back on. Before changing
+  the issuer, set a password for each SSO-only account under **Users**, so its owner can sign in
+  and link again afterwards.
+- Keep at least one admin account with a password at all times.
+
+The stale links stay in the database and do no harm. Changing the issuer back makes them work
+again.
+
 ## Troubleshooting
 
 | Message | Likely cause |
@@ -106,7 +129,7 @@ provider as well, or disable the account instead of deleting it.
 | The answer from the sign-in provider could not be verified. | The provider signs tokens with HS256 or no key, the issuer URL differs from what the provider reports, or the client ID does not match. |
 | The sign-in provider could not be reached or returned an error. | Ground Station cannot reach the issuer URL, the URL is not `https://`, or the provider rejected the request (often a redirect URI mismatch). |
 | Your provider account is not in a group that has access to this station. | The `groups` claim is missing or does not contain the configured group names exactly. |
-| A local account already uses this name. | See *Name already taken* above. |
+| A local account already uses this name. | See *Name already taken* above. If it started after the issuer URL changed, see *Changing the issuer URL*. |
 | This sign-in attempt expired or was already used. | More than ten minutes passed at the provider, or the browser went back to an old provider page. Start again. |
 
 The backend log records a more specific reason for each refusal.

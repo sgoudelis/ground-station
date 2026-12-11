@@ -1050,6 +1050,9 @@ OIDC_ERROR_IDENTITY_IN_USE = "identity_in_use"
 OIDC_ERROR_ALREADY_LINKED = "already_linked"
 OIDC_ERROR_IDENTITY_MISMATCH = "identity_mismatch"
 OIDC_ERROR_SESSION_REQUIRED = "session_required"
+OIDC_ERROR_PASSWORD_REQUIRED = "password_required"
+OIDC_ERROR_PASSWORD_INCORRECT = "password_incorrect"
+OIDC_ERROR_ACCOUNT_LOCKED = "account_locked"
 
 _username_disallowed_chars = re.compile(r"[^a-z0-9._-]")
 
@@ -1108,6 +1111,24 @@ async def _find_identity(session: Any, issuer: str, subject: str) -> Optional[tu
         )
     ).first()
     return (row[0], row[1]) if row else None
+
+
+async def _drop_leftover_identity(session: Any, issuer: str, subject: str) -> None:
+    """Remove an identity row whose user no longer exists.
+
+    Foreign keys are off at runtime, so a row can outlive its user (for example after a
+    single-table restore of `users`). Left in place, its unique constraint would refuse
+    that provider account for good. Only call this after _find_identity found nothing.
+    """
+    await session.execute(
+        delete(UserIdentities).where(
+            and_(
+                UserIdentities.issuer == issuer,
+                UserIdentities.subject == subject,
+                UserIdentities.user_id.not_in(select(Users.id)),
+            )
+        )
+    )
 
 
 async def _find_identity_for_user(session: Any, user_id: Any, issuer: str) -> Any:
@@ -1191,6 +1212,8 @@ async def oidc_sign_in(
             identity_row.last_login_at = now
             identity_row.updated_at = now
         else:
+            # Not linked: a row left behind by a removed user must not block this person.
+            await _drop_leftover_identity(session, identity.issuer, identity.subject)
             username = derive_oidc_username(
                 identity.preferred_username, identity.email, identity.subject
             )
@@ -1271,6 +1294,46 @@ async def _is_live_session(session: Any, user_id: Any, session_id: Any, now: dat
     return row is not None
 
 
+async def oidc_confirm_link_password(user_id: Optional[str], password: str) -> Optional[str]:
+    """Check the current password before a link starts; returns an error code or None.
+
+    Linking adds a way to sign in that outlives a password change, so a browser session
+    alone is not enough to start it (same rule as creating an API token).
+    """
+    target_id = _to_uuid(user_id) if user_id else None
+    if target_id is None:
+        return OIDC_ERROR_SESSION_REQUIRED
+
+    async with AsyncSessionLocal() as session:
+        now = _utcnow()
+        user_row = (
+            await session.execute(select(Users).where(Users.id == target_id).limit(1))
+        ).scalar_one_or_none()
+        if user_row is None:
+            return OIDC_ERROR_SESSION_REQUIRED
+        if not user_row.is_active:
+            return OIDC_ERROR_USER_DISABLED
+        if not has_usable_password(user_row.password_hash):
+            # Nothing to confirm with: an admin sets a password for the account first.
+            return OIDC_ERROR_PASSWORD_REQUIRED
+        if user_row.locked_until and user_row.locked_until > now:
+            return OIDC_ERROR_ACCOUNT_LOCKED
+        if not await _check_login_password_off_loop(password, user_row.password_hash):
+            # Same counter and limits as creating an API token, so a stolen browser
+            # session cannot be used to make unlimited password guesses here.
+            user_row.failed_login_count = int(user_row.failed_login_count or 0) + 1
+            if user_row.failed_login_count >= 5:
+                user_row.failed_login_count = 0
+                user_row.locked_until = now + timedelta(minutes=10)
+            await session.commit()
+            return OIDC_ERROR_PASSWORD_INCORRECT
+        if user_row.failed_login_count or user_row.locked_until:
+            user_row.failed_login_count = 0
+            user_row.locked_until = None
+            await session.commit()
+    return None
+
+
 async def oidc_link_identity(
     user_id: Optional[str], session_id: Optional[str], identity: OidcIdentity
 ) -> Dict[str, Any]:
@@ -1305,6 +1368,8 @@ async def oidc_link_identity(
             return _oidc_error(OIDC_ERROR_IDENTITY_IN_USE)
         if await _find_identity_for_user(session, user_row.id, identity.issuer) is not None:
             return _oidc_error(OIDC_ERROR_ALREADY_LINKED)
+        # A row left behind by a removed user must not block the link.
+        await _drop_leftover_identity(session, identity.issuer, identity.subject)
 
         session.add(_new_identity(user_row.id, identity.issuer, identity.subject, now, False))
         try:

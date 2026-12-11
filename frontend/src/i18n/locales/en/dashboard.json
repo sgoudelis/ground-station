@@ -314,6 +314,7 @@
     "link_help": "Link your provider account so you can also sign in with SSO. Your password keeps working.",
     "link_provider": "Link provider account",
     "link_success": "Your provider account is linked. You can now sign in with SSO.",
+    "link_verify_message": "Linking adds another way to sign in to your account. Enter your current password to confirm.",
     "verify_provider_message": "API tokens grant access to your station. Your account signs in through your provider, so confirm there to create this token.",
     "verify_provider_button": "Confirm with SSO",
     "verify_provider_done": "Identity confirmed. You can create the token now.",
@@ -435,6 +436,8 @@
       "already_linked": "Your account is already linked to a provider account.",
       "identity_mismatch": "You signed in at the provider as a different person. Sign in there as yourself to confirm.",
       "session_required": "Your session has ended. Sign in again.",
+      "password_incorrect": "Incorrect password.",
+      "account_locked": "This account is temporarily locked. Try again later.",
       "unknown": "Sign-in through the provider failed. Please try again."
     }
   }

@@ -176,14 +176,15 @@ export const logoutUser = createAsyncThunk(
 // the app for the provider. Failures carry a short code from the response `detail`.
 export const startOidcSignIn = createAsyncThunk(
     'auth/startOidcSignIn',
-    async ({ intent = OIDC_INTENT_SIGNIN, returnTo = '/' } = {}, { rejectWithValue }) => {
+    // `password` is only sent for a link, which the backend refuses without it.
+    async ({ intent = OIDC_INTENT_SIGNIN, returnTo = '/', password } = {}, { rejectWithValue }) => {
         let response;
         try {
             response = await fetch(`${AUTH_API_BASE}/oidc/start`, {
                 method: 'POST',
                 headers: buildHeaders(true),
                 credentials: 'same-origin',
-                body: JSON.stringify({ intent }),
+                body: JSON.stringify(password ? { intent, password } : { intent }),
             });
         } catch {
             return rejectWithValue(OIDC_ERROR_UNKNOWN);

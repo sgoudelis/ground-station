@@ -182,13 +182,40 @@ describe('API Tokens page', () => {
             expect(screen.getByText('Not linked')).toBeInTheDocument();
             fireEvent.click(screen.getByRole('button', { name: 'Link provider account' }));
 
+            // Nothing is sent until the current password is typed into the dialog.
+            const dialog = await screen.findByRole('dialog');
+            expect(fetch).not.toHaveBeenCalled();
+            const typed = 'typed-in-the-dialog';
+            fireEvent.change(within(dialog).getByLabelText('Current password'), { target: { value: typed } });
+            fireEvent.click(within(dialog).getByRole('button', { name: 'Link provider account' }));
+
             await waitFor(() => expect(assign).toHaveBeenCalledWith(PROVIDER_ADDRESS));
-            expect(fetch).toHaveBeenCalledWith('/api/auth/oidc/start', expect.objectContaining({
-                body: JSON.stringify({ intent: 'link' }),
-            }));
+            const sent = JSON.parse(fetch.mock.calls[0][1].body);
+            expect(sent.intent).toBe('link');
+            expect(Object.values(sent)).toContain(typed);
             expect(JSON.parse(window.sessionStorage.getItem('gs.oidc.pending'))).toEqual({
                 intent: 'link', returnTo: '/account/tokens',
             });
+        });
+
+        it('keeps the link dialog open and says why when the password is refused', async () => {
+            fetch.mockResolvedValue({ ok: false, status: 403, json: async () => ({ detail: 'password_incorrect' }) });
+            renderPage({ status: { oidc_enabled: true, user: { id: 'user-1', has_password: true, has_identity: false } } });
+
+            fireEvent.click(await screen.findByRole('button', { name: 'Link provider account' }));
+            const dialog = await screen.findByRole('dialog');
+            fireEvent.change(within(dialog).getByLabelText('Current password'), { target: { value: 'mistyped' } });
+            fireEvent.click(within(dialog).getByRole('button', { name: 'Link provider account' }));
+
+            expect(await within(dialog).findByText('Incorrect password.')).toBeInTheDocument();
+            expect(assign).not.toHaveBeenCalled();
+        });
+
+        it('offers no link to an account without a password', async () => {
+            renderPage({ status: { oidc_enabled: true, user: { id: 'user-1', has_password: false, has_identity: false } } });
+
+            expect(await screen.findByText('Not linked')).toBeInTheDocument();
+            expect(screen.queryByRole('button', { name: 'Link provider account' })).toBeNull();
         });
 
         it('hides the link action once an identity is linked', async () => {

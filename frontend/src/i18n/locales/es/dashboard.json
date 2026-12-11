@@ -300,6 +300,7 @@
     "link_help": "Vincula tu cuenta del proveedor para poder iniciar sesión también con SSO. Tu contraseña sigue funcionando.",
     "link_provider": "Vincular cuenta del proveedor",
     "link_success": "Tu cuenta del proveedor está vinculada. Ya puedes iniciar sesión con SSO.",
+    "link_verify_message": "Vincular añade otra forma de iniciar sesión en tu cuenta. Introduce tu contraseña actual para confirmar.",
     "verify_provider_message": "Los tokens de API conceden acceso a tu estación. Tu cuenta inicia sesión mediante tu proveedor, así que confirma allí para crear este token.",
     "verify_provider_button": "Confirmar con SSO",
     "verify_provider_done": "Identidad confirmada. Ya puedes crear el token.",
@@ -442,6 +443,8 @@
       "already_linked": "Tu cuenta ya está vinculada a una cuenta del proveedor.",
       "identity_mismatch": "Iniciaste sesión en el proveedor como otra persona. Inicia sesión allí con tu propia cuenta para confirmar.",
       "session_required": "Tu sesión ha finalizado. Inicia sesión de nuevo.",
+      "password_incorrect": "Contraseña incorrecta.",
+      "account_locked": "Esta cuenta está bloqueada temporalmente. Inténtalo de nuevo más tarde.",
       "unknown": "Falló el inicio de sesión mediante el proveedor. Inténtalo de nuevo."
     }
   }

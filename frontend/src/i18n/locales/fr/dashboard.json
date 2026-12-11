@@ -300,6 +300,7 @@
     "link_help": "Associe ton compte du fournisseur pour pouvoir aussi te connecter avec SSO. Ton mot de passe continue de fonctionner.",
     "link_provider": "Associer le compte du fournisseur",
     "link_success": "Ton compte du fournisseur est associé. Tu peux maintenant te connecter avec SSO.",
+    "link_verify_message": "L'association ajoute un autre moyen de te connecter à ton compte. Saisis ton mot de passe actuel pour confirmer.",
     "verify_provider_message": "Les tokens d'API donnent accès à ta station. Ton compte se connecte via ton fournisseur ; confirme là-bas pour créer ce token.",
     "verify_provider_button": "Confirmer avec SSO",
     "verify_provider_done": "Identité confirmée. Tu peux maintenant créer le token.",
@@ -442,6 +443,8 @@
       "already_linked": "Ton compte est déjà associé à un compte du fournisseur.",
       "identity_mismatch": "Tu t'es connecté chez le fournisseur sous une autre identité. Connecte-toi avec ton propre compte pour confirmer.",
       "session_required": "Ta session a pris fin. Reconnecte-toi.",
+      "password_incorrect": "Mot de passe incorrect.",
+      "account_locked": "Ce compte est temporairement verrouillé. Réessaie plus tard.",
       "unknown": "La connexion via le fournisseur a échoué. Réessaie."
     }
   }

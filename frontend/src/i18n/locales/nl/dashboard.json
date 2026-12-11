@@ -300,6 +300,7 @@
     "link_help": "Koppel je provideraccount zodat je je ook met SSO kunt aanmelden. Je wachtwoord blijft werken.",
     "link_provider": "Provideraccount koppelen",
     "link_success": "Je provideraccount is gekoppeld. Je kunt je nu met SSO aanmelden.",
+    "link_verify_message": "Koppelen voegt een extra manier toe om je bij je account aan te melden. Voer je huidige wachtwoord in om te bevestigen.",
     "verify_provider_message": "API-tokens geven toegang tot je station. Je account meldt zich aan via je provider; bevestig daar om dit token aan te maken.",
     "verify_provider_button": "Bevestigen met SSO",
     "verify_provider_done": "Identiteit bevestigd. Je kunt het token nu aanmaken.",
@@ -442,6 +443,8 @@
       "already_linked": "Je account is al gekoppeld aan een provideraccount.",
       "identity_mismatch": "Je hebt je bij de provider aangemeld als iemand anders. Meld je daar aan als jezelf om te bevestigen.",
       "session_required": "Je sessie is beëindigd. Meld je opnieuw aan.",
+      "password_incorrect": "Onjuist wachtwoord.",
+      "account_locked": "Dit account is tijdelijk vergrendeld. Probeer het later opnieuw.",
       "unknown": "Aanmelden via de provider is mislukt. Probeer het opnieuw."
     }
   }

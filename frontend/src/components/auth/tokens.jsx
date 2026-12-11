@@ -80,6 +80,9 @@ export default function ApiTokensPage() {
     // Outcome of a link attempt, shown once in the sign-in section.
     const [linkNotice, setLinkNotice] = React.useState(null);
     const [pendingIntent, setPendingIntent] = React.useState(null);
+    const [linkOpen, setLinkOpen] = React.useState(false);
+    const [linkPassword, setLinkPassword] = React.useState('');
+    const [linkError, setLinkError] = React.useState('');
     const [tokens, setTokens] = React.useState([]);
     const [scopes, setScopes] = React.useState([]);
     const [loading, setLoading] = React.useState(true);
@@ -152,14 +155,30 @@ export default function ApiTokensPage() {
         if (pendingIntent === OIDC_INTENT_REAUTH) {
             setVerificationError(oidcErrorMessage(oidcStartError));
         } else if (pendingIntent === OIDC_INTENT_LINK) {
-            setLinkNotice({ errorCode: oidcStartError });
+            // The dialog stays open, so a mistyped entry can be corrected.
+            setLinkError(oidcErrorMessage(oidcStartError));
         }
     }, [oidcStartError, pendingIntent, oidcErrorMessage]);
 
-    const startLink = () => {
+    const openLink = () => {
         setLinkNotice(null);
+        setLinkError('');
+        setLinkPassword('');
+        setLinkOpen(true);
+    };
+
+    const closeLink = () => {
+        setLinkOpen(false);
+        setLinkError('');
+        setLinkPassword('');
+    };
+
+    // Linking adds a way to sign in, so the backend wants what the person typed in the dialog.
+    const startLink = (password) => {
+        setLinkError('');
         setPendingIntent(OIDC_INTENT_LINK);
-        dispatch(startOidcSignIn({ intent: OIDC_INTENT_LINK, returnTo: TOKENS_PAGE }));
+        dispatch(startOidcSignIn({ intent: OIDC_INTENT_LINK, returnTo: TOKENS_PAGE, password }));
+        setLinkPassword('');
     };
 
     const startReauth = () => {
@@ -298,12 +317,13 @@ export default function ApiTokensPage() {
                                         ? t('api_tokens.method_linked', { defaultValue: 'Linked' })
                                         : t('api_tokens.method_not_linked', { defaultValue: 'Not linked' })} />
                             </Stack>
-                            {!hasIdentity && (
+                            {/* Linking is confirmed with the password, so an account without one cannot start it. */}
+                            {!hasIdentity && hasPassword && (
                                 <Box>
                                     <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
                                         {t('api_tokens.link_help', { defaultValue: 'Link your provider account so you can also sign in with SSO. Your password keeps working.' })}
                                     </Typography>
-                                    <CapsButton size="small" variant="outlined" onClick={startLink} disabled={oidcStarting}>
+                                    <CapsButton size="small" variant="outlined" onClick={openLink} disabled={oidcStarting}>
                                         {t('api_tokens.link_provider', { defaultValue: 'Link provider account' })}
                                     </CapsButton>
                                 </Box>
@@ -411,6 +431,39 @@ export default function ApiTokensPage() {
                         {t('api_tokens.continue', { defaultValue: 'Continue' })}
                     </CapsButton>
                 </DialogActions>
+            </Dialog>
+
+            <Dialog open={linkOpen} onClose={closeLink} fullWidth maxWidth="xs" aria-labelledby="link-verification-title">
+                <Box component="form" onSubmit={(event) => {
+                    event.preventDefault();
+                    if (linkPassword && !oidcStarting) startLink(linkPassword);
+                }}>
+                    <DialogTitle id="link-verification-title" sx={{ pb: 1 }}>
+                        <Stack direction="row" spacing={1.5} alignItems="center">
+                            <Box sx={{ width: 40, height: 40, borderRadius: 2, display: 'grid', placeItems: 'center', bgcolor: 'warning.main', color: 'warning.contrastText' }}>
+                                <LockOutlinedIcon />
+                            </Box>
+                            <Typography variant="h6" component="span" fontWeight={700}>
+                                {t('api_tokens.verify_title', { defaultValue: 'Verify your identity' })}
+                            </Typography>
+                        </Stack>
+                    </DialogTitle>
+                    <DialogContent sx={{ pt: '24px !important' }}>
+                        <Alert severity="warning" variant="outlined" sx={{ mb: 2 }}>
+                            {t('api_tokens.link_verify_message', { defaultValue: 'Linking adds another way to sign in to your account. Enter your current password to confirm.' })}
+                        </Alert>
+                        {linkError && <Alert severity="error" sx={{ mb: 2 }}>{linkError}</Alert>}
+                        <TextField label={t('api_tokens.password', { defaultValue: 'Current password' })}
+                            type="password" autoComplete="current-password" value={linkPassword} autoFocus fullWidth size="small"
+                            onChange={(event) => setLinkPassword(event.target.value)} />
+                    </DialogContent>
+                    <DialogActions sx={{ px: 3, pb: 2 }}>
+                        <CapsButton onClick={closeLink} disabled={oidcStarting}>{t('api_tokens.cancel', { defaultValue: 'Cancel' })}</CapsButton>
+                        <CapsButton type="submit" variant="contained" disabled={oidcStarting || !linkPassword}>
+                            {t('api_tokens.link_provider', { defaultValue: 'Link provider account' })}
+                        </CapsButton>
+                    </DialogActions>
+                </Box>
             </Dialog>
 
             <Dialog open={verificationOpen} onClose={closeVerification} fullWidth maxWidth="xs" aria-labelledby="token-verification-title">
