@@ -32,6 +32,7 @@ from typing import Any, Dict, Optional
 import numpy as np
 from scipy.signal import butter, sosfilt
 
+from demodulators.decoderspec import DecoderCapabilities
 from vfos.state import VFOManager
 
 logger = logging.getLogger("morsedecoder")
@@ -612,3 +613,17 @@ class MorseDecoder(threading.Thread):
                 self.stats["data_messages_out"] += 1
         except queue.Full:
             pass
+
+
+# What the decoder registry needs to know about this decoder.
+DECODER = DecoderCapabilities(
+    name="morse",
+    decoder_class=MorseDecoder,
+    needs_raw_iq=False,
+    required_demodulator="ssb",  # Needs internal SSB demodulator
+    demodulator_mode="cw",  # CW mode specifically
+    default_bandwidth=2500,  # 2.5 kHz for CW
+    supports_transmitter_config=False,
+    restart_on_params=[],
+    description="Morse code (CW) decoder",
+)

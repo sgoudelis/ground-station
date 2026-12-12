@@ -15,7 +15,9 @@
 
 
 import logging
+import math
 import time
+from contextlib import contextmanager
 from typing import Any, Dict, List
 
 import numpy as np
@@ -111,6 +113,49 @@ def _apply_soapy_settings(
                 logger.info(f"Updated gain element {name}: {value} dB")
             except Exception as e:
                 logger.debug(f"Failed to update gain element {name}: {e}")
+
+
+# A readback further than this from the request means the device did not take the tune.
+TUNE_TOLERANCE_HZ = 100e3
+
+
+class TuningRecoveryError(RuntimeError):
+    """The previous tuning could not be verified; streaming must stop."""
+
+
+def tune_receiver(sdr, channel: int, frequency: float) -> float:
+    """Tune the RX channel and return the frequency the device reports.
+
+    Several drivers neither raise nor tune when asked for a frequency they cannot reach,
+    so the request is checked against the device's range and against the readback.
+    """
+    try:
+        ranges = sdr.getFrequencyRange(SOAPY_SDR_RX, channel)
+        highest = max((tuning_range.maximum() for tuning_range in ranges), default=None)
+    except Exception as e:
+        # No usable range: rely on the readback alone.
+        logger.debug(f"Could not read the frequency range: {e}")
+        highest = None
+
+    # Only the upper limit is enforced: some drivers tune below the minimum they report
+    # (direct sampling, for example).
+    if (
+        not math.isfinite(frequency)
+        or frequency < 0
+        or (highest is not None and frequency > highest)
+    ):
+        limit = "" if highest is None else f" (0 to {highest / 1e6:g} MHz)"
+        raise ValueError(
+            f"Frequency {frequency / 1e6:g} MHz is outside the device's tuning range{limit}"
+        )
+
+    sdr.setFrequency(SOAPY_SDR_RX, channel, frequency)
+    actual = float(sdr.getFrequency(SOAPY_SDR_RX, channel))
+    if not math.isfinite(actual) or abs(actual - frequency) > TUNE_TOLERANCE_HZ:
+        raise ValueError(
+            f"Device reports {actual / 1e6:g} MHz after a request for {frequency / 1e6:g} MHz"
+        )
+    return actual
 
 
 def soapysdr_local_worker_process(
@@ -253,8 +298,7 @@ def soapysdr_local_worker_process(
         logger.info(f"Sample rate set to {actual_sample_rate / 1e6} MHz")
 
         # Set center frequency
-        sdr.setFrequency(SOAPY_SDR_RX, channel, center_freq + offset_freq)
-        actual_freq = sdr.getFrequency(SOAPY_SDR_RX, channel)
+        actual_freq = tune_receiver(sdr, channel, center_freq + offset_freq)
         logger.info(
             f"Center frequency set: logical={logical_center_freq / 1e6} MHz, rf={actual_freq / 1e6} MHz"
         )
@@ -325,6 +369,15 @@ def soapysdr_local_worker_process(
         update_bandwidth(bandwidth_selection)
         report_receiver()
 
+        def restore_bandwidth(selection):
+            """Apply the selected policy, including clearing a previous override."""
+            nonlocal bandwidth_selection
+            requested = selection
+            if requested is None and bandwidth_selection is not None:
+                requested = "driver"
+            update_bandwidth(requested)
+            bandwidth_selection = selection
+
         # Enable DC offset correction for devices that support it (e.g., USRP B200/B210)
         try:
             if sdr.hasDCOffsetMode(SOAPY_SDR_RX, channel):
@@ -333,12 +386,80 @@ def soapysdr_local_worker_process(
         except Exception as e:
             logger.debug(f"DC offset correction not available or failed: {e}")
 
+        def open_stream():
+            # Read from the configured channel; the default would always be channel 0.
+            stream = sdr.setupStream(SOAPY_SDR_RX, SOAPY_SDR_CF32, [channel])
+            try:
+                # Activation reports a failure as a return code, not as an exception;
+                # ignoring it left the worker reading a stream that never started.
+                code = sdr.activateStream(stream)
+                if isinstance(code, int) and code != 0:
+                    raise RuntimeError(
+                        f"activateStream failed: {SoapySDR.errToStr(code)} (code {code})"
+                    )
+            except Exception:
+                # The handle was allocated; without this it would leak on every retry.
+                try:
+                    sdr.closeStream(stream)
+                except Exception as close_error:
+                    logger.debug(f"Could not close the stream that failed to start: {close_error}")
+                raise
+            return stream
+
+        def retune_receiver(next_channel, next_frequency):
+            """Reject a tune only after the previous channel is safe to resume."""
+            nonlocal actual_freq
+            try:
+                return tune_receiver(sdr, next_channel, next_frequency)
+            except Exception as tune_error:
+                try:
+                    # Range checks and ignored setters may leave RX untouched. Check
+                    # the active channel first, including after a failed channel switch.
+                    try:
+                        unchanged = float(sdr.getFrequency(SOAPY_SDR_RX, channel)) == actual_freq
+                    except Exception:
+                        unchanged = False
+                    if not unchanged:
+                        # A setter can clamp or even raise after changing the hardware.
+                        # Keep the verified readback for the resumed chunks' RF labels.
+                        actual_freq = tune_receiver(sdr, channel, actual_freq)
+                except Exception as restore_error:
+                    raise TuningRecoveryError(
+                        f"Tune failed ({tune_error}); could not restore the previous tuning: "
+                        f"{restore_error}"
+                    ) from restore_error
+                raise
+
+        @contextmanager
+        def reopened_stream():
+            """Flush RX around a device change and reopen only with verified tuning.
+
+            Reopening must not depend on the change succeeding: a setter that
+            raised used to leave the worker reading from the closed stream. An
+            unrecoverable tuning failure instead exits through worker cleanup.
+            """
+            nonlocal rx_stream
+            closing, rx_stream = rx_stream, None
+            # A previous reopen can still be failing when the next retune arrives.
+            if closing is not None:
+                try:
+                    sdr.deactivateStream(closing)
+                finally:
+                    sdr.closeStream(closing)
+            can_reopen = True
+            try:
+                yield
+            except TuningRecoveryError:
+                # The outer error/termination path must run without starting RX again.
+                can_reopen = False
+                raise
+            finally:
+                if can_reopen:
+                    rx_stream = open_stream()
+
         # Set up the streaming
         stage = "setting up RX stream"
-        rx_stream = sdr.setupStream(SOAPY_SDR_RX, SOAPY_SDR_CF32)
-
-        # Activate the stream
-        sdr.activateStream(rx_stream)
+        rx_stream = open_stream()
         logger.debug("SoapySDR stream activated")
 
         # if we reached here, we can set the UI to streaming
@@ -414,62 +535,143 @@ def soapysdr_local_worker_process(
                     update = None
                 if update is not None:
                     new_config = {**old_config, **update}
+                    # old_config follows each accepted change below, so the status
+                    # check after them compares against this copy of what was in
+                    # force before the update.
+                    previous_config = old_config
                     # Partial updates must not discard the chosen filter mode.
                     next_bandwidth = bandwidth_selection
                     if "sdr_settings" in new_config:
                         next_bandwidth = (new_config["sdr_settings"] or {}).get("bandwidth")
-                    previous_channel = channel
-                    channel = new_config.get("channel", channel)
-                    if previous_channel != channel:
-                        default_bandwidth = read_bandwidth(sdr, SOAPY_SDR_RX, channel)
-                    bandwidth_changed = (
-                        previous_channel != channel
-                        or actual_sample_rate != new_config.get("sample_rate", actual_sample_rate)
-                        or old_config.get("antenna")
-                        != new_config.get("antenna", old_config.get("antenna"))
-                        or bandwidth_selection != next_bandwidth
+                    requested_channel = new_config.get("channel", channel)
+                    channel_changed = requested_channel != channel
+                    antenna_changed = old_config.get("antenna") != new_config.get(
+                        "antenna", old_config.get("antenna")
                     )
+                    bandwidth_changed = antenna_changed or bandwidth_selection != next_bandwidth
 
-                    if "sample_rate" in new_config:
-                        if actual_sample_rate != new_config["sample_rate"]:
-                            # Deactivate stream before changing sample rate
-                            sdr.deactivateStream(rx_stream)
-                            sdr.closeStream(rx_stream)
+                    if channel_changed:
+                        # Settings belong to individual hardware channels. Configure
+                        # the destination while stopped, even when values are unchanged.
+                        with reopened_stream():
+                            next_rate = new_config.get("sample_rate", actual_sample_rate)
+                            next_center = new_config.get("center_freq", center_freq)
+                            next_offset = int(new_config.get("offset_freq", offset_freq))
+                            next_gain = new_config.get("gain", gain)
+                            next_antenna = new_config.get("antenna", antenna)
+                            next_ppm = float(new_config.get("ppm_error", ppm_error) or 0)
+                            next_agc = new_config.get("soapy_agc", False)
+                            sdr.setSampleRate(SOAPY_SDR_RX, requested_channel, next_rate)
+                            measured_rate = sdr.getSampleRate(SOAPY_SDR_RX, requested_channel)
+                            measured_freq = retune_receiver(
+                                requested_channel, next_center + next_offset
+                            )
+                            sdr.setGainMode(SOAPY_SDR_RX, requested_channel, next_agc)
+                            if not next_agc:
+                                sdr.setGain(SOAPY_SDR_RX, requested_channel, next_gain)
+                            if next_antenna:
+                                sdr.setAntenna(SOAPY_SDR_RX, requested_channel, next_antenna)
+                            try:
+                                sdr.setFrequencyCorrection(
+                                    SOAPY_SDR_RX, requested_channel, next_ppm
+                                )
+                            except Exception as e:
+                                logger.warning(f"Failed to apply frequency correction: {e}")
+                            _apply_soapy_settings(
+                                sdr,
+                                requested_channel,
+                                new_config.get("sdr_settings", {}),
+                                new_config.get("bias_t", None),
+                                bias_setting_keys,
+                                next_agc,
+                            )
+                            try:
+                                if sdr.hasDCOffsetMode(SOAPY_SDR_RX, requested_channel):
+                                    sdr.setDCOffsetMode(SOAPY_SDR_RX, requested_channel, True)
+                            except Exception as e:
+                                logger.debug(f"DC offset correction unavailable: {e}")
 
-                            sdr.setSampleRate(SOAPY_SDR_RX, channel, new_config["sample_rate"])
-                            actual_sample_rate = sdr.getSampleRate(SOAPY_SDR_RX, channel)
-                            if driver.lower() == "sdrplay":
-                                # This driver resets its filter when the rate changes.
-                                default_bandwidth = read_bandwidth(sdr, SOAPY_SDR_RX, channel)
-
-                            # Setup stream again with a new sample rate
-                            rx_stream = sdr.setupStream(SOAPY_SDR_RX, SOAPY_SDR_CF32)
-                            sdr.activateStream(rx_stream)
-
-                            # Number of samples required for each iteration
+                            # Until the required setters succeed, reopening still uses
+                            # the previous channel and its metadata. Once accepted,
+                            # retain the new state even if stream setup itself fails.
+                            channel = requested_channel
+                            actual_sample_rate = measured_rate
+                            center_freq = logical_center_freq = next_center
+                            offset_freq, actual_freq = next_offset, measured_freq
+                            gain, antenna, ppm_error = next_gain, next_antenna, next_ppm
                             num_samples = calculate_samples_per_scan(actual_sample_rate, fft_size)
+                            default_bandwidth = read_bandwidth(sdr, SOAPY_SDR_RX, channel)
+                            old_config = {
+                                **old_config,
+                                **{
+                                    key: new_config[key]
+                                    for key in (
+                                        "channel",
+                                        "sample_rate",
+                                        "center_freq",
+                                        "offset_freq",
+                                        "gain",
+                                        "antenna",
+                                        "ppm_error",
+                                        "soapy_agc",
+                                        "sdr_settings",
+                                        "bias_t",
+                                    )
+                                    if key in new_config
+                                },
+                            }
+                            restore_bandwidth(next_bandwidth)
+                        bandwidth_changed = False
+
+                    if not channel_changed and "sample_rate" in new_config:
+                        if actual_sample_rate != new_config["sample_rate"]:
+                            # The stream is closed while the sample rate changes.
+                            with reopened_stream():
+                                sdr.setSampleRate(SOAPY_SDR_RX, channel, new_config["sample_rate"])
+                                # Tracked before the stream reopens: if that fails, a
+                                # later unrelated update must not set the old rate again.
+                                old_config = {
+                                    **old_config,
+                                    "sample_rate": new_config["sample_rate"],
+                                }
+                                actual_sample_rate = sdr.getSampleRate(SOAPY_SDR_RX, channel)
+                                # Sized before the stream reopens: if that fails, the
+                                # chunks read after the recovery still use the new rate.
+                                num_samples = calculate_samples_per_scan(
+                                    actual_sample_rate, fft_size
+                                )
+                                if driver.lower() == "sdrplay":
+                                    # This driver resets its filter when the rate changes.
+                                    default_bandwidth = read_bandwidth(sdr, SOAPY_SDR_RX, channel)
+                                # Restore the filter before reopening: setup/activation
+                                # may fail after the new rate has already been accepted.
+                                restore_bandwidth(next_bandwidth)
+                                # An antenna change below may need another application.
+                                bandwidth_changed = antenna_changed
 
                             logger.info(f"Updated sample rate: {actual_sample_rate}")
 
-                    if "center_freq" in new_config:
-                        if center_freq != new_config["center_freq"]:
-                            # Deactivate stream to flush buffers
-                            sdr.deactivateStream(rx_stream)
-                            sdr.closeStream(rx_stream)
+                    next_center = new_config.get("center_freq", center_freq)
+                    next_offset = int(new_config.get("offset_freq", offset_freq))
+                    if next_center != center_freq or next_offset != offset_freq:
+                        # Center and offset form one RF target: validating an intermediate
+                        # combination can reject a valid converter-frequency change.
+                        with reopened_stream():
+                            actual_freq = retune_receiver(channel, next_center + next_offset)
+                            # Commit together before reopening. A failed reopen must not
+                            # undo a tune the device has already accepted.
+                            center_freq = logical_center_freq = next_center
+                            offset_freq = next_offset
+                            old_config = {
+                                **old_config,
+                                "center_freq": next_center,
+                                "offset_freq": next_offset,
+                            }
 
-                            # Set new frequency
-                            center_freq = new_config["center_freq"]
-                            logical_center_freq = center_freq
-                            sdr.setFrequency(SOAPY_SDR_RX, channel, center_freq + offset_freq)
-                            actual_freq = sdr.getFrequency(SOAPY_SDR_RX, channel)
-
-                            # Restart stream with new frequency
-                            rx_stream = sdr.setupStream(SOAPY_SDR_RX, SOAPY_SDR_CF32)
-                            sdr.activateStream(rx_stream)
-
-                            logger.info(
-                                f"Updated center frequency: logical={logical_center_freq}, rf={actual_freq}"
-                            )
+                        logger.info(
+                            f"Updated frequency: logical={logical_center_freq}, "
+                            f"offset={offset_freq}, rf={actual_freq}"
+                        )
 
                     if "fft_size" in new_config:
                         if old_config.get("fft_size", 0) != new_config["fft_size"]:
@@ -528,24 +730,6 @@ def soapysdr_local_worker_process(
                             selected_antenna = sdr.getAntenna(SOAPY_SDR_RX, channel)
                             logger.info(f"Updated antenna: {selected_antenna}")
 
-                    if "offset_freq" in new_config:
-                        if old_config.get("offset_freq", 0) != new_config["offset_freq"]:
-                            # Deactivate stream to flush buffers
-                            sdr.deactivateStream(rx_stream)
-                            sdr.closeStream(rx_stream)
-
-                            offset_freq = int(new_config["offset_freq"])
-                            sdr.setFrequency(SOAPY_SDR_RX, channel, center_freq + offset_freq)
-                            actual_freq = sdr.getFrequency(SOAPY_SDR_RX, channel)
-
-                            # Restart stream with new frequency
-                            rx_stream = sdr.setupStream(SOAPY_SDR_RX, SOAPY_SDR_CF32)
-                            sdr.activateStream(rx_stream)
-
-                            logger.info(
-                                f"Updated offset frequency: offset={offset_freq}, logical={logical_center_freq}, rf={actual_freq}"
-                            )
-
                     if "ppm_error" in new_config:
                         if old_config.get("ppm_error", 0) != new_config["ppm_error"]:
                             try:
@@ -569,18 +753,12 @@ def soapysdr_local_worker_process(
                             )
 
                     if bandwidth_changed:
-                        # setSampleRate resets SDRplay's filter even when its
-                        # saved bandwidth selection has not changed.
-                        # An older client's empty settings also restore the
-                        # driver policy after an explicit filter selection.
-                        selection = next_bandwidth
-                        if selection is None and bandwidth_selection is not None:
-                            selection = "driver"
-                        update_bandwidth(selection)
-                        bandwidth_selection = next_bandwidth
+                        # Rate/channel changes restore their filters while stopped;
+                        # antenna and filter-mode changes can still need work here.
+                        restore_bandwidth(next_bandwidth)
 
                     if any(
-                        old_config.get(key) != new_config.get(key)
+                        previous_config.get(key) != new_config.get(key)
                         for key in (
                             "gain",
                             "sample_rate",
@@ -604,6 +782,9 @@ def soapysdr_local_worker_process(
                         }
                     )
 
+            except TuningRecoveryError:
+                # Do not let the normal retry path reopen RX with unverified labels.
+                raise
             except Exception as e:
                 error_msg = f"Error processing configuration: {str(e)}"
                 logger.error(error_msg)
@@ -617,10 +798,18 @@ def soapysdr_local_worker_process(
                     read_soapy_receiver(sdr, SOAPY_SDR_RX, channel, logger),
                     error_msg,
                     offset=offset_freq,
+                    applied_config={
+                        "center_freq": logical_center_freq,
+                        "offset_freq": offset_freq,
+                        "channel": channel,
+                    },
                 )
-                center_freq = old_config.get("center_freq", center_freq)
 
             try:
+                if rx_stream is None:
+                    # Reopening failed after a device change; try again before reading.
+                    rx_stream = open_stream()
+
                 # Create a buffer for the samples - read directly the number of samples we need
                 samples_buffer = np.zeros(num_samples, dtype=np.complex64)
 
@@ -839,10 +1028,8 @@ def soapysdr_local_worker_process(
         )
 
     finally:
-        # Sleep for 0.5 second to allow the main process to read the data queue messages
-        time.sleep(0.5)
-
-        # Clean up resources
+        # Close the stream first: nothing reads it any more, and a device left
+        # streaming through the pause below only overflows.
         logger.info(f"Cleaning up resources for SDR {sdr_id}...")
         if rx_stream and sdr:
             try:
@@ -851,6 +1038,9 @@ def soapysdr_local_worker_process(
                 logger.info("SoapySDR stream closed")
             except Exception as e:
                 logger.error(f"Error closing SoapySDR stream: {str(e)}")
+
+        # Sleep for 0.5 second to allow the main process to read the data queue messages
+        time.sleep(0.5)
 
         # Send termination signal
         data_queue.put(

@@ -118,6 +118,7 @@
     "title": "FFT",
     "fft_size": "Taille FFT",
     "fft_window": "Fenêtre FFT",
+    "waterfall_update_rate": "Cadence de la cascade (lignes/s)",
     "fft_averaging": "Moyennage FFT",
     "averaging_none": "Aucun",
     "averaging_samples": "{{count}} échantillons",
@@ -481,6 +482,8 @@
     "longitude": "Longitude"
   },
   "settings_sdr": {
+    "synthetic": "SDR synthétique",
+    "synthetic_help": "Génère une tonalité à 100,01 MHz avec un bruit reproductible. Réglez la fréquence près de 100 MHz pour la voir.",
     "temperature": "Température",
     "not_configured": "[non configuré]",
     "clock_source": "Source d'horloge",

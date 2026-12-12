@@ -256,6 +256,23 @@ def test_channel_preserves_chunk_boundaries_and_signed_iq():
     assert len(whole) == 7500 * 4
 
 
+def test_channel_keeps_a_chunk_too_short_for_one_output_sample():
+    rng = np.random.default_rng(7)
+    samples = (rng.normal(0, 0.1, 10000) + 1j * rng.normal(0, 0.1, 10000)).astype(np.complex64)
+    # At 10 MS/s it takes several input samples to make one at the readsb rate.
+    whole = AdsbChannel(10_000_000, 100000).process(samples)
+    channel = AdsbChannel(10_000_000, 100000)
+    # The first input sample makes an output sample; the next two make none.
+    parts = [channel.process(samples[:1]), channel.process(samples[1:3])]
+    assert parts[1] == b""
+    parts.append(channel.process(samples[3:]))
+
+    # The two samples were kept for the next chunk, not lost.
+    np.testing.assert_allclose(
+        np.frombuffer(b"".join(parts), "<i2"), np.frombuffer(whole, "<i2"), atol=1
+    )
+
+
 def test_fleet_updates_are_batched_and_hidden_from_packet_history(tmp_path, monkeypatch):
     worker = decoder(tmp_path)
     worker.latest = {f"{i:06x}": report(STAMP, f"{i:06x}") for i in range(100)}
@@ -350,7 +367,13 @@ def test_retune_and_iq_gaps_restart_the_child(tmp_path, monkeypatch, caplog):
     worker._process_iq({**message, "iq_sequence": 4})
     assert len(starts) == 2
     assert "sequence 2 -> 4" in caplog.text
-    worker._process_iq({**message, "iq_sequence": 5, "center_freq": 1_080_000_000})
+    # Samples dropped before the broadcaster leave the sequence whole but are flagged.
+    worker._process_iq({**message, "iq_sequence": 5, "discontinuity": True})
+    assert len(starts) == 3
+    assert "IQ stream discontinuity" in caplog.text
+    worker._process_iq({**message, "iq_sequence": 6})
+    assert len(starts) == 3
+    worker._process_iq({**message, "iq_sequence": 7, "center_freq": 1_080_000_000})
     assert worker.status == "sleeping"
     assert worker.channel is None
-    assert len(stops) == 3
+    assert len(stops) == 4

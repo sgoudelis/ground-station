@@ -323,7 +323,8 @@ async def fetch_satellites_for_group_id(session: AsyncSession, group_id: Union[s
     Otherwise, return all satellite records with their associated transmitters.
     """
     try:
-        assert group_id is not None, "group_id is required"
+        if group_id is None:
+            raise ValueError("group_id is required")
         if isinstance(group_id, str):
             group_id = uuid.UUID(group_id)
         elif not isinstance(group_id, uuid.UUID):

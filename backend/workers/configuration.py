@@ -3,13 +3,18 @@
 from queue import Empty
 
 
-def report_configuration_failure(data_queue, config, status, message, offset=0, correction=1):
+def report_configuration_failure(
+    data_queue, config, status, message, offset=0, correction=1, applied_config=None
+):
     """Report measured tuning after a failed setter, keeping its request identity."""
     measured = {}
     if status.get("frequency_hz") is not None:
         measured["center_freq"] = (status["frequency_hz"] - offset) / correction
     if status.get("sample_rate") is not None:
         measured["sample_rate"] = status["sample_rate"]
+    # A worker that verified restoration knows the logical settings, including
+    # offsets that cannot be reconstructed from hardware readback alone.
+    measured.update(applied_config or {})
     data_queue.put(
         {
             "type": "config-failed",

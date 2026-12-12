@@ -22,6 +22,8 @@ from common.iqsamples import require_complex64
 from common.resampler import StreamResampler
 from common.sondestorage import SondeStorage
 from demodulators.basedecoderprocess import BaseDecoderProcess
+from demodulators.decoderspec import DecoderCapabilities
+from demodulators.dsp import Mixer
 from telemetry.context import ParseContext
 from telemetry.parser import TelemetryParser
 from telemetry.radiosonde import RadiosondeParser
@@ -47,7 +49,7 @@ class SondeChannel:
             raise ValueError("Radiosonde bandwidth must be below 80% of both sample rates")
         self.input_rate = input_rate
         self.offset = offset
-        self.phase = 0.0
+        self.mixer = Mixer()
         self.resampler = StreamResampler(input_rate, output_rate)
         # The polyphase filter rejects aliases before downsampling. Apply the
         # narrower VFO filter at the low output rate to keep wide SDR input cheap.
@@ -55,10 +57,7 @@ class SondeChannel:
         self.filter_state: np.ndarray = np.zeros(len(self.taps) - 1, dtype=np.complex128)
 
     def process(self, samples):
-        increment = -2 * np.pi * self.offset / self.input_rate
-        oscillator = np.exp(1j * (self.phase + increment * np.arange(len(samples))))
-        self.phase = (self.phase + increment * len(samples)) % (2 * np.pi)
-        resampled = self.resampler.process(samples * oscillator)
+        resampled = self.resampler.process(self.mixer.shift(samples, -self.offset, self.input_rate))
         if not len(resampled):
             return np.empty(0, dtype=np.complex64)
         filtered, self.filter_state = signal.lfilter(
@@ -589,6 +588,15 @@ class RadiosondeDecoder(BaseDecoderProcess):
         ):
             self._select_receiver(None)
 
+    def _samples_missing_before(self, message):
+        """True when samples were lost between the previous message and this one."""
+        sequence = message.get("iq_sequence")
+        previous, self.last_sequence = self.last_sequence, sequence
+        if sequence is not None and previous is not None and sequence != previous + 1:
+            return True
+        # Samples the SDR source dropped before they reached the broadcaster.
+        return bool(message.get("discontinuity"))
+
     def _process_iq(self, message):
         samples = require_complex64(message["samples"], "radiosonde")
         if not len(samples):
@@ -597,13 +605,7 @@ class RadiosondeDecoder(BaseDecoderProcess):
         self.stats["samples_in"] += len(samples)
         self.stats["last_activity"] = time.time()
         state = (message.get("vfo_states") or {}).get(self.vfo)
-        sequence = message.get("iq_sequence")
-        gap = (
-            sequence is not None
-            and self.last_sequence is not None
-            and sequence != self.last_sequence + 1
-        )
-        self.last_sequence = sequence
+        gap = self._samples_missing_before(message)
         rate = float(message["sample_rate"])
         center = float(message.get("logical_center_freq_hz") or message["center_freq"])
         offset = float(state["center_freq"]) - center if state else 0
@@ -704,3 +706,21 @@ class RadiosondeDecoder(BaseDecoderProcess):
             self.running.value = 0
             if self.status != "error":
                 self._send_status("stopped")
+
+
+# What the decoder registry needs to know about this decoder.
+DECODER = DecoderCapabilities(
+    name="radiosonde",
+    decoder_class=RadiosondeDecoder,
+    needs_raw_iq=True,
+    required_demodulator=None,
+    demodulator_mode=None,
+    default_bandwidth=20000,
+    supports_transmitter_config=False,
+    restart_on_params=[
+        "radiosonde_type",
+        "radiosonde_sample_rate",
+        "radiosonde_save_interval",
+    ],
+    description="Automatic RS41, DFM and M10/M20 telemetry from VFO-centered IQ (RS)",
+)

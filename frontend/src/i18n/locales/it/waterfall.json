@@ -118,6 +118,7 @@
     "title": "FFT",
     "fft_size": "Dimensione FFT",
     "fft_window": "Finestra FFT",
+    "waterfall_update_rate": "Frequenza della cascata (righe/s)",
     "fft_averaging": "Media FFT",
     "averaging_none": "Nessuna",
     "averaging_samples": "{{count}} campioni",
@@ -439,6 +440,8 @@
     "auto_db": "dB automatico"
   },
   "settings_sdr": {
+    "synthetic": "SDR sintetico",
+    "synthetic_help": "Genera un tono a 100,01 MHz con rumore riproducibile. Sintonizzati vicino a 100 MHz per visualizzarlo.",
     "temperature": "Temperatura",
     "not_configured": "[non configurato]",
     "clock_source": "Sorgente di clock",

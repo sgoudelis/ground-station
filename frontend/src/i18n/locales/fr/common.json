@@ -916,7 +916,12 @@
     "connection_info": "Informations de connexion",
     "session": "Session :",
     "user_agent": "User Agent :",
-    "messages": "Messages"
+    "messages": "Messages",
+    "overflows": "Débordements",
+    "lost": "Perdus",
+    "gaps": "Trous",
+    "missing": "Manquants",
+    "missing_chunks": "Blocs manquants"
   },
   "hardware_status": {
     "rotator": "Rotateur",
@@ -1296,7 +1301,17 @@
     "system_topology": "Topologie du système",
     "real_time_visualization_of_system_components_and_data_fl": "Visualisation en temps réel des composants du système et du flux de données",
     "auto_arrange": "Disposition automatique",
-    "waiting_for_metrics_data": "En attente des données de métriques..."
+    "waiting_for_metrics_data": "En attente des données de métriques...",
+    "loss_sdr": "SDR",
+    "loss_recording": "Enregistrement",
+    "loss_new": "Nouvelles pertes",
+    "loss_earlier_stream": "Plus tôt dans ce flux",
+    "loss_earlier_recording": "Plus tôt dans cet enregistrement",
+    "receiver_overflows": "Débordements du récepteur",
+    "samples_lost_at_receiver": "Échantillons perdus au récepteur",
+    "gaps": "Trous",
+    "missing_samples": "Échantillons manquants",
+    "missing_chunks": "Blocs manquants"
   },
   "dialog_navigation": {
     "discard_changes": "Vous avez des modifications non enregistrées. Les abandonner et fermer cette fenêtre ?"

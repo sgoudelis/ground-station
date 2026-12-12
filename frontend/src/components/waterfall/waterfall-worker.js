@@ -22,6 +22,7 @@
 import { getColorForPower } from './worker-modules/color-maps.js';
 import { updateSmoothedFftData } from './worker-modules/smoothing.js';
 import { storeFFTDataInHistory, autoScaleDbRange } from './worker-modules/auto-scaling.js';
+import { createFftRateMeter } from './fft-rate.js';
 import {
     drawBandscope as drawBandscopeModule,
     updateWaterfallLeftMargin as updateWaterfallLeftMarginModule
@@ -55,12 +56,8 @@ let dbRange = [-120, 30];
 let scrollOffset = 0;
 let imageData = null;
 // colorCache now in color-maps.js module
-let fftUpdateCount = 0;
-let fftRateStartTime = Date.now();
-let fftUpdatesPerSecond = 0;
+let fftRateMeter = createFftRateMeter();
 let fftRateIntervalId = null;
-let binsUpdateCount = 0;
-let binsPerSecond = 0;
 let lastBandscopeDrawTime = 0;
 let bandscopeDrawInterval = 200;
 // Internal switch: default is per-FFT updates (no rate limiting).
@@ -395,11 +392,7 @@ self.onmessage = function(eventMessage) {
             break;
 
         case 'updateFFTData': {
-            // Increment the counter for rate calculation
-            fftUpdateCount++;
-
-            // Increment the fft bin counter
-            binsUpdateCount += eventMessage.data.fft.length;
+            fftRateMeter.record(eventMessage.data.fft.length);
 
             // Store the new FFT data
             fftData = eventMessage.data.fft;
@@ -709,40 +702,26 @@ function throttledDrawBandscope(force = false) {
 function startFftRateMonitoring() {
     stopFftRateMonitoring();
 
-    // Reset counters
-    fftUpdateCount = 0;
-    renderWaterfallCount = 0; // Reset renderWaterfall counter
-    fftRateStartTime = Date.now();
+    fftRateMeter = createFftRateMeter();
+    renderWaterfallCount = 0;
+    let lastReport = performance.now();
 
     // Calculate and report rate every second
     fftRateIntervalId = setInterval(() => {
-        const now = Date.now();
-        const elapsedSeconds = (now - fftRateStartTime) / 1000;
-
-        // Calculate rates
-        fftUpdatesPerSecond = fftUpdateCount / elapsedSeconds;
+        const now = performance.now();
+        const elapsedSeconds = (now - lastReport) / 1000;
         const renderWaterfallPerSecond = renderWaterfallCount / elapsedSeconds;
 
-        // Calculate bins per second
-        binsPerSecond = binsUpdateCount / elapsedSeconds;
-
-        // Report the rates to the main thread
         self.postMessage({
             type: 'metrics',
             data: {
-                fftUpdatesPerSecond: parseFloat(fftUpdatesPerSecond.toFixed(1)),
-                binsPerSecond: binsPerSecond,
-                renderWaterfallPerSecond: parseFloat(renderWaterfallPerSecond.toFixed(1)),
-                totalUpdates: fftUpdateCount,
-                timeElapsed: elapsedSeconds,
+                ...fftRateMeter.read(now),
+                renderWaterfallPerSecond: Number(renderWaterfallPerSecond.toFixed(1)),
             }
         });
 
-        // Reset for next interval
-        fftUpdateCount = 0;
         renderWaterfallCount = 0;
-        binsUpdateCount = 0;
-        fftRateStartTime = now;
+        lastReport = now;
     }, 1000);
 }
 

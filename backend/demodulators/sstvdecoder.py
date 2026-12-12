@@ -32,6 +32,8 @@ except Exception:
     HAS_SETPROCTITLE = False
 
 from demodulators.basedecoderprocess import BaseDecoderProcess
+from demodulators.decoderspec import DecoderCapabilities
+from demodulators.dsp import Mixer
 from demodulators.sstvdsp import AudioResampler, ToneData
 
 logger = logging.getLogger("sstvdecoder")
@@ -292,11 +294,7 @@ class SSTVDecoder(BaseDecoderProcess):
 
     def _frequency_translate(self, samples, offset_freq, sample_rate):
         """Tune IQ while preserving oscillator phase across chunks and retunes."""
-        phase = getattr(self, "_tuning_phase", 0.0)
-        step = -2 * np.pi * offset_freq / sample_rate
-        shift = np.exp(1j * (phase + step * np.arange(len(samples))))
-        self._tuning_phase = (phase + step * len(samples)) % (2 * np.pi)
-        return samples * shift
+        return self.mixer.shift(samples, -offset_freq, sample_rate)
 
     def _design_decimation_filter(self, sdr_rate, bandwidth):
         """Design cascaded decimation filters for efficient multi-stage decimation."""
@@ -339,7 +337,7 @@ class SSTVDecoder(BaseDecoderProcess):
             pending.cancel()
         self._frame_future = None
         self._stream_generation = getattr(self, "_stream_generation", 0) + 1
-        self._tuning_phase = 0.0
+        self.mixer = Mixer()
         self.last_sample = None
         self.sdr_sample_rate = None
         self._stream_bandwidth = None
@@ -1428,3 +1426,17 @@ class SSTVDecoder(BaseDecoderProcess):
             self.data_queue.put(msg, block=False)
         except queue.Full:
             pass
+
+
+# What the decoder registry needs to know about this decoder.
+DECODER = DecoderCapabilities(
+    name="sstv",
+    decoder_class=SSTVDecoder,
+    needs_raw_iq=True,  # Receives IQ directly (integrated FM demod)
+    required_demodulator=None,  # Has integrated FM demodulator
+    demodulator_mode=None,
+    default_bandwidth=12500,  # 12.5 kHz for SSTV
+    supports_transmitter_config=True,  # SSTV now accepts satellite/transmitter metadata
+    restart_on_params=["sstv_mode"],
+    description="Slow-scan television image decoder (process-based with integrated FM demod)",
+)

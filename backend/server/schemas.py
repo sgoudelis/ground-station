@@ -113,7 +113,9 @@ class Pagination(BaseModel):
 
 
 class SdrMetadata(BaseModel):
-    id: str = Field(description="Configured UUID or the built-in `sigmf-playback` ID.")
+    id: str = Field(
+        description="Configured UUID or a built-in `sigmf-playback` or `synthetic-sdr` ID."
+    )
     name: str
     type: str | None
     antenna_labels: dict[str, Any]

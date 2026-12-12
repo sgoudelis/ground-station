@@ -1,4 +1,5 @@
 import { getColorForPower } from './worker-modules/color-maps.js';
+import { createFftRateMeter } from './fft-rate.js';
 
 export function createDomTileWaterfallRenderer({
     canvasA,
@@ -34,11 +35,9 @@ export function createDomTileWaterfallRenderer({
         rafId: null,
         timeoutId: null,
         latestFrame: null,
-        fftUpdateCount: 0,
-        binsUpdateCount: 0,
+        fftRateMeter: createFftRateMeter(),
         renderCount: 0,
         metricsStartTime: performance.now(),
-        lastMetricsTime: performance.now(),
     };
 
     if (!state.ctxA || !state.ctxB) {
@@ -111,19 +110,13 @@ export function createDomTileWaterfallRenderer({
 
         if (typeof onMetrics === 'function') {
             onMetrics({
-                fftUpdatesPerSecond: Number((state.fftUpdateCount / elapsedSeconds).toFixed(1)),
-                binsPerSecond: state.binsUpdateCount / elapsedSeconds,
+                ...state.fftRateMeter.read(now),
                 renderWaterfallPerSecond: Number((state.renderCount / elapsedSeconds).toFixed(1)),
-                totalUpdates: state.fftUpdateCount,
-                timeElapsed: elapsedSeconds,
             });
         }
 
-        state.fftUpdateCount = 0;
-        state.binsUpdateCount = 0;
         state.renderCount = 0;
         state.metricsStartTime = now;
-        state.lastMetricsTime = now;
     }
 
     function tick(now) {
@@ -216,8 +209,7 @@ export function createDomTileWaterfallRenderer({
             return;
         }
         state.latestFrame = fftData;
-        state.fftUpdateCount++;
-        state.binsUpdateCount += fftData.length;
+        state.fftRateMeter.record(fftData.length);
     }
 
     function setConfig({ colorMap, dbRange, backgroundColor }) {

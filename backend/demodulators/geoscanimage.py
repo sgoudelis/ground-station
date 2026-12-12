@@ -26,6 +26,8 @@ from scipy import signal
 
 from constants import FramingType
 from demodulators.basedecoderprocess import BaseDecoderProcess
+from demodulators.decoderspec import DecoderCapabilities
+from demodulators.dsp import Mixer
 
 try:  # Keep the pure frame parser testable on hosts without the DSP stack.
     from gnuradio import blocks, gr
@@ -188,6 +190,7 @@ class GeoscanImageDecoder(BaseDecoderProcess):
         self.sdr_sample_rate: Optional[float] = None
         self.sdr_center_freq: Optional[float] = None
         self.decimation = 1
+        self.mixer = Mixer()
         self.sample_buffer = np.empty(0, dtype=np.complex64)
         self.batch_vfo = None
         self.images: Dict[tuple[int, int], GeoscanImageAssembly] = {}
@@ -272,12 +275,12 @@ class GeoscanImageDecoder(BaseDecoderProcess):
         )
 
     def _translate_and_decimate(self, samples: np.ndarray, offset: float) -> np.ndarray:
-        if offset:
+        # After a retune to 0 Hz the mixer still holds its phase, so keep using it.
+        if offset or self.mixer.phase:
             sdr_sample_rate = self.sdr_sample_rate
             if sdr_sample_rate is None:
                 raise RuntimeError("received IQ before the SDR sample rate was configured")
-            time_axis = np.arange(len(samples), dtype=np.float64) / sdr_sample_rate
-            samples = samples * np.exp(-2j * np.pi * offset * time_axis)
+            samples = self.mixer.shift(samples, -offset, sdr_sample_rate)
         power = self._measure_signal_power(samples)
         self._update_power_measurement(power)
         if self.decimation > 1:
@@ -562,3 +565,19 @@ __all__ = [
     "GeoscanImageFragment",
     "parse_geoscan_image_fragment",
 ]
+
+
+# What the decoder registry needs to know about this decoder.
+DECODER = DecoderCapabilities(
+    name="geoscanimage",
+    decoder_class=GeoscanImageDecoder,
+    needs_raw_iq=True,
+    required_demodulator=None,
+    demodulator_mode=None,
+    default_bandwidth=20_000,
+    # Its PHY/framing parameters are explicit user choices.  A
+    # transmitter may select a frequency, never a receiver profile.
+    supports_transmitter_config=False,
+    restart_on_params=["baudrate", "deviation", "framing_params"],
+    description="Geoscan/Alferov JPEG image decoder over raw-IQ FSK",
+)
