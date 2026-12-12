@@ -220,6 +220,15 @@ module = [
 follow_imports = "skip"
 
 [[tool.mypy.overrides]]
+# The hook's environment has no alembic installed, and the migration scripts'
+# folder, also named alembic, would be taken for the package.
+module = [
+    "alembic",
+    "alembic.*",
+]
+follow_imports = "skip"
+
+[[tool.mypy.overrides]]
 module = [
     "tracker.*",
     "tlesync.*",

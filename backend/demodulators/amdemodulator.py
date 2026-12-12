@@ -25,6 +25,7 @@ import numpy as np
 from scipy import signal
 
 from common.audio_queue_config import get_audio_queue_config
+from demodulators.dsp import Mixer
 from monitoring.timing import TimingCollector, timestamp_ns
 from vfos.state import VFOManager
 
@@ -76,6 +77,7 @@ class AMDemodulator(threading.Thread):
         self.last_rf_power_db = None  # Cache last measured power
 
         # Processing state
+        self.mixer = Mixer()
         self.sdr_sample_rate = None
         self.current_center_freq = None
         self.current_bandwidth = None
@@ -240,13 +242,8 @@ class AMDemodulator(threading.Thread):
 
     def _frequency_translate(self, samples, offset_freq, sample_rate):
         """Translate frequency by offset (shift signal in frequency domain)."""
-        if offset_freq == 0:
-            return samples
-
-        # Generate complex exponential for frequency shift
-        t = np.arange(len(samples)) / sample_rate
-        shift = np.exp(-2j * np.pi * offset_freq * t)
-        return samples * shift
+        # The mixer keeps its phase continuous across chunks and retunes.
+        return self.mixer.shift(samples, -offset_freq, sample_rate)
 
     def _am_demodulate(self, samples):
         """

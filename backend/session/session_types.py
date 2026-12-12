@@ -28,6 +28,7 @@ class SessionConfig(TypedDict, total=False):
     fft_averaging: int
     fft_overlap_percent: int
     fft_overlap_depth: int
+    fft_target_rate: int
     antenna: Optional[str]
     recording_path: Optional[str]
     serial_number: Optional[str]

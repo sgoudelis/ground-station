@@ -39,6 +39,8 @@ import {
     setFFTSize,
     setFFTSizeOptions,
     setFFTAveraging,
+    setFFTTargetRate,
+    selectEffectiveFftTargetRate,
     setFFTOverlapPercent,
     setFFTOverlapDepth,
     setBandscopeSmoothing,
@@ -121,7 +123,7 @@ const PLAYBACK_DEFAULT_FFT_OVERLAP_PERCENT = 50;
 
 const SDR_SELECTION_FIELDS = [
     'selectedSDRId', 'centerFrequency', 'sampleRate', 'gain', 'fftSize',
-    'fftWindow', 'fftAveraging', 'fftOverlapPercent', 'fftOverlapDepth',
+    'fftWindow', 'fftAveraging', 'liveFftTargetRate', 'fftOverlapPercent', 'fftOverlapDepth',
     'selectedAntenna', 'selectedOffsetMode', 'selectedOffsetValue',
     'gainValues', 'sampleRateValues', 'fftSizeValues', 'fftWindowValues',
     'antennasList', 'sdrCapabilities', 'sdrSettingsById',
@@ -146,7 +148,7 @@ const WaterfallSettings = forwardRef(function WaterfallSettings({ playbackRemain
         const current = store.getState();
         const device = current.sdrs.sdrs.find((entry) => String(entry.id) === String(current.waterfall.selectedSDRId));
         if (!current.waterfall.isStreaming || current.waterfall.continuousObservation
-            || !device || device.id === 'sigmf-playback' || device.type === 'sigmfplayback') return;
+            || !device || device.id === 'sigmf-playback' || ['sigmfplayback', 'synthetic'].includes(device.type)) return;
         const name = t('sdr.continuous_observation_name', {
             name: device.name, frequency: (current.waterfall.centerFrequency / 1e6).toFixed(3),
         });
@@ -200,6 +202,7 @@ const WaterfallSettings = forwardRef(function WaterfallSettings({ playbackRemain
         selectedAntenna,
         hasSoapyAgc,
         fftAveraging,
+        fftTargetRate,
         bandscopeSmoothing,
         isRecording,
         recordingDuration,
@@ -256,6 +259,7 @@ const WaterfallSettings = forwardRef(function WaterfallSettings({ playbackRemain
             selectedAntenna: state.waterfall.selectedAntenna,
             hasSoapyAgc: state.waterfall.hasSoapyAgc,
             fftAveraging: state.waterfall.fftAveraging,
+            fftTargetRate: selectEffectiveFftTargetRate(state),
             bandscopeSmoothing: state.waterfall.bandscopeSmoothing,
             isRecording: state.waterfall.isRecording,
             recordingDuration: state.waterfall.recordingDuration,
@@ -607,6 +611,9 @@ const WaterfallSettings = forwardRef(function WaterfallSettings({ playbackRemain
                     soapyAgc: soapyAgc,
                     offsetFrequency: selectedOffsetValue,
                     fftAveraging: fftAveraging,
+                    ...(!store.getState().waterfall.isStreaming && {
+                        fftTargetRate: store.getState().waterfall.fftTargetRate,
+                    }),
                     recordingPath: effectivePlaybackRecordingPath,
                     sdrSettings: sdrSettingsById?.[targetSDRId]?.draft || {},
                 }
@@ -1350,6 +1357,30 @@ const WaterfallSettings = forwardRef(function WaterfallSettings({ playbackRemain
         sendSDRConfigToBackend({ fftAveraging: value });
     }, [dispatch, sendSDRConfigToBackend]);
 
+    const fftRateRequests = useRef({ requested: 0, saved: 0 });
+    const handleFFTTargetRateChange = useCallback(async (value) => {
+        const requests = fftRateRequests.current;
+        const request = ++requests.requested;
+        const current = store.getState().waterfall;
+        if (!current.isStreaming) {
+            requests.saved = request;
+            dispatch(setFFTTargetRate(value));
+            return;
+        }
+        const response = await callWithTakeoverConfirmation(
+            'sdr.set-fft-target-rate',
+            { selectedSDRId: current.selectedSDRId, fftTargetRate: value },
+            t('fft.waterfall_update_rate'),
+        );
+        // An older acknowledgement must not replace a newer saved choice.
+        if (response.success && request > requests.saved) {
+            requests.saved = request;
+            dispatch(setFFTTargetRate(value));
+        } else if (request === requests.requested && !response.canceled && response.error) {
+            toast.error(response.error);
+        }
+    }, [callWithTakeoverConfirmation, dispatch, store, t]);
+
     const handleFFTOverlapChange = useCallback((value) => {
         const overlapPercent = Number(value) || 0;
         dispatch(setFFTOverlapPercent(overlapPercent));
@@ -1851,6 +1882,9 @@ const WaterfallSettings = forwardRef(function WaterfallSettings({ playbackRemain
                     onFFTWindowChange={handleFFTWindowChange}
                     fftAveraging={fftAveraging}
                     onFFTAveragingChange={handleFFTAveragingChange}
+                    fftTargetRate={fftTargetRate}
+                    fftTargetRateDisabled={Boolean(continuousObservation)}
+                    onFFTTargetRateChange={handleFFTTargetRateChange}
                     fftOverlapPercent={fftOverlapPercent}
                     onFFTOverlapChange={handleFFTOverlapChange}
                     fftOverlapDepth={fftOverlapDepth}

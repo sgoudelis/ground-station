@@ -15,396 +15,280 @@
 
 
 import logging
+import math
 import time
-from typing import Any, Dict
+from collections import deque
+from queue import Empty, Full
+from typing import Any, NotRequired, TypedDict
 
 import numpy as np
 import psutil
 
+from common.sdrconfig import DEFAULT_FFT_TARGET_RATE
 from fft.averager import FFTAverager
+from fft.cadence import FFTCadence
 from monitoring.timing import TimingCollector, bind_enabled_event
 from workers.common import window_functions
 
 logger = logging.getLogger("fft-processor")
 
-
-# Waterfall frames allowed to wait in the shared output queue before new ones are dropped.
+# The output queue is shared with receiver and decoder messages.
 FFT_OUTPUT_BACKLOG_LIMIT = 64
+MAX_BUFFERED_ROWS = 64
+
+
+class _FFTStats(TypedDict):
+    iq_chunks_in: int
+    iq_samples_in: int
+    fft_results_out: int
+    queue_timeouts: int
+    output_drops: int
+    late_rows: int
+    last_activity: float | None
+    errors: int
+    cpu_percent: float
+    memory_mb: float
+    memory_percent: float
+    timing: NotRequired[dict[str, Any]]
 
 
 def _output_backlogged(data_queue) -> bool:
-    """Report whether the parent has fallen behind reading the shared output queue."""
     try:
         return bool(data_queue.qsize() >= FFT_OUTPUT_BACKLOG_LIMIT)
     except NotImplementedError:
-        # macOS cannot measure multiprocessing queues; keep the old behaviour there.
         return False
 
 
-def fft_processor_process(iq_queue, data_queue, stop_event, client_id, timing_enabled_event=None):
-    """
-    Separate process that consumes IQ data and produces FFT results.
+def _send_due_frame(pending, data_queue, stats: _FFTStats, interval):
+    now = time.monotonic()
+    # Skip expired slots after an overrun so the browser does not replay a burst
+    # of old spectra. A missing row is preferable to growing the display delay.
+    while pending and pending[0][0] + interval <= now:
+        pending.popleft()
+        stats["late_rows"] += 1
+    if pending and pending[0][0] <= now:
+        _, frame = pending.popleft()
+        if _output_backlogged(data_queue):
+            stats["output_drops"] += 1
+        else:
+            try:
+                data_queue.put_nowait(frame)
+            except Full:
+                stats["queue_timeouts"] += 1
 
-    This decouples FFT computation from SDR acquisition, allowing the SDR worker
-    to focus solely on reading samples without blocking.
 
-    Args:
-        iq_queue: Queue for receiving IQ samples from the SDR worker
-        data_queue: Queue for sending FFT results back to the main process
-        stop_event: Event to signal the process to stop
-        client_id: Client identifier for this processing session
-        timing_enabled_event: Shared event that enables detailed timings on demand
-    """
+def _spectrum(samples, window, stride, normalization, average_in_db):
+    size = len(window)
+    count = 1 + (len(samples) - size) // stride
+    accumulated = np.zeros(size)
+    # Align the most recent FFT with this row's scheduled sample position.
+    first = (len(samples) - size) % stride
+    for offset in range(first, len(samples) - size + 1, stride):
+        transformed = np.fft.fft(samples[offset : offset + size] * window)
+        power = np.abs(transformed) ** 2 / normalization
+        accumulated += 10 * np.log10(power + 1e-10) if average_in_db else power
+    accumulated /= count
+    if not average_in_db:
+        accumulated = 10 * np.log10(accumulated + 1e-10)
+    return np.fft.fftshift(accumulated).astype(np.float32)
 
-    logger.info(f"FFT processor started for client {client_id}")
+
+def _frame(client_id, averaged_fft, iq_message, seconds_before_block_end):
+    frame = {
+        "type": "fft_data",
+        "client_id": client_id,
+        "data": averaged_fft.tobytes(),
+        "timestamp": time.time(),
+    }
+    for key in ("recording_datetime", "playback_total_seconds"):
+        if key in iq_message:
+            frame[key] = iq_message[key]
+    if "playback_elapsed_seconds" in iq_message:
+        frame["playback_elapsed_seconds"] = max(
+            0.0, iq_message["playback_elapsed_seconds"] - seconds_before_block_end
+        )
+    if "playback_remaining_seconds" in iq_message:
+        frame["playback_remaining_seconds"] = max(
+            0.0, iq_message["playback_remaining_seconds"] + seconds_before_block_end
+        )
+    return frame
+
+
+def fft_processor_process(
+    iq_queue, data_queue, stop_event, client_id, timing_enabled_event=None, target_rate=None
+):
+    """Compute and pace waterfall rows independently of the SDR read size."""
+    logger.info("FFT processor started for client %s", client_id)
     if timing_enabled_event is not None:
         bind_enabled_event(timing_enabled_event)
     timing = TimingCollector()
-
-    # Configuration state
-    fft_size = 16384
-    fft_window = "hanning"
-    fft_averaging = 6
-    fft_overlap_percent = 50
-    fft_overlap_depth = 16
-
-    # Initialize FFT averager
-    fft_averager = FFTAverager(logger, averaging_factor=fft_averaging)
-
-    # Performance monitoring stats
-    stats: Dict[str, Any] = {
+    settings: dict[str, Any] = {
+        "fft_size": 16384,
+        "fft_window": "hanning",
+        "fft_averaging": 6,
+        "fft_overlap_percent": 50,
+        "fft_overlap_depth": 16,
+    }
+    averager = FFTAverager(logger, averaging_factor=settings["fft_averaging"])
+    pending: deque[tuple[float, dict[str, Any]]] = deque()
+    cadence = None
+    stream_key = None
+    rows_per_second = DEFAULT_FFT_TARGET_RATE
+    stats: _FFTStats = {
         "iq_chunks_in": 0,
         "iq_samples_in": 0,
         "fft_results_out": 0,
         "queue_timeouts": 0,
         "output_drops": 0,
+        "late_rows": 0,
         "last_activity": None,
         "errors": 0,
         "cpu_percent": 0.0,
         "memory_mb": 0.0,
         "memory_percent": 0.0,
     }
-    last_stats_send = time.time()
-    stats_send_interval = 1.0  # Send stats every second
-
-    # CPU and memory monitoring
     process = psutil.Process()
-    last_cpu_check = time.time()
-    cpu_check_interval = 0.5  # Update CPU usage every 0.5 seconds
+    last_stats_send = time.monotonic()
 
     try:
         while not stop_event.is_set():
             try:
-                # Update CPU and memory usage periodically
-                current_time = time.time()
-                if current_time - last_cpu_check >= cpu_check_interval:
-                    try:
-                        cpu_percent = process.cpu_percent()
+                rate = target_rate.value if target_rate is not None else DEFAULT_FFT_TARGET_RATE
+                if rate != rows_per_second:
+                    rows_per_second = rate
+                    cadence = None
+                    pending.clear()
+                    averager.reset()
 
-                        # Get memory usage
-                        mem_info = process.memory_info()
-                        memory_mb = mem_info.rss / (1024 * 1024)  # Convert bytes to MB
-                        memory_percent = process.memory_percent()
-
-                        stats["cpu_percent"] = cpu_percent
-                        stats["memory_mb"] = memory_mb
-                        stats["memory_percent"] = memory_percent
-                        last_cpu_check = current_time
-                    except Exception as e:
-                        logger.debug(f"Error updating CPU/memory usage: {e}")
-
-                # Get IQ data from queue with timeout
-                # Message format: {'samples': ndarray, 'center_freq': float,
-                #                  'sample_rate': float, 'timestamp': float, 'config': dict}
-                # Using a short timeout allows checking stop_event frequently
+                interval = 1 / rows_per_second
+                _send_due_frame(pending, data_queue, stats, interval)
+                timeout = 0.1
+                if pending:
+                    timeout = max(0.0, min(timeout, pending[0][0] - time.monotonic()))
                 try:
-                    iq_message = iq_queue.get(timeout=0.1)
-                except Exception:
-                    # Timeout or queue closed - check stop_event and continue
-                    continue
+                    iq_message = iq_queue.get(timeout=timeout)
+                except Empty:
+                    iq_message = None
 
-                # Update stats
-                stats["iq_chunks_in"] += 1
-                stats["last_activity"] = time.time()
+                if iq_message is not None:
+                    config = iq_message.get("config", {})
+                    if config.get("reset_averager"):
+                        cadence = None
+                        pending.clear()
+                        averager.reset()
+                        continue
 
-                captured_at_ns = iq_message.get("pipeline_captured_at_ns")
-                if captured_at_ns is not None:
-                    timing.record_duration(
-                        "queue_age", (time.perf_counter_ns() - captured_at_ns) / 1_000_000.0
+                    samples = iq_message.get("samples")
+                    sample_rate = float(iq_message.get("sample_rate") or 0)
+                    if samples is None or len(samples) == 0 or sample_rate <= 0:
+                        continue
+
+                    stats["iq_chunks_in"] += 1
+                    stats["iq_samples_in"] += len(samples)
+                    stats["last_activity"] = time.time()
+                    captured_at_ns = iq_message.get("pipeline_captured_at_ns")
+                    if captured_at_ns is not None:
+                        timing.record_duration(
+                            "queue_age", (time.perf_counter_ns() - captured_at_ns) / 1_000_000.0
+                        )
+                    processing_started = timing.start()
+                    arrival = time.monotonic()
+                    for name in settings:
+                        if config.get(name) is not None:
+                            settings[name] = config[name]
+
+                    fft_size = int(settings["fft_size"])
+                    fft_averaging = max(1, int(settings["fft_averaging"]))
+                    overlap = max(0, min(90, int(settings["fft_overlap_percent"])))
+                    overlap_depth = max(1, min(64, int(settings["fft_overlap_depth"])))
+                    key = (sample_rate, iq_message.get("center_freq"), *settings.values())
+                    first_sample = iq_message.get("stream_start_sample")
+                    if (
+                        cadence is None
+                        or key != stream_key
+                        or (first_sample is not None and first_sample != cadence.end)
+                    ):
+                        stream_key = key
+                        pending.clear()
+                        # Never carry IQ or smoothing history across a tune, seek or gap.
+                        averager.update_averaging_factor(fft_averaging)
+                        averager.reset()
+                        window_started = timing.start()
+                        window_func = window_functions.get(
+                            settings["fft_window"].lower(), np.hanning
+                        )
+                        window = window_func(fft_size)
+                        timing.record_since("window", window_started)
+                        stride = max(1, int(fft_size * (1 - overlap / 100)))
+                        # Preserve the existing FFT scaling used with multi-row averaging.
+                        average_in_db = fft_averaging > 1
+                        window_correction = 1.0 if average_in_db and overlap else np.mean(window**2)
+                        normalization = fft_size**2 * window_correction
+                        depth = overlap_depth if overlap else 1
+                        window_length = max(
+                            fft_size,
+                            min(math.ceil(sample_rate * interval), fft_size + (depth - 1) * stride),
+                        )
+                        cadence = FFTCadence(
+                            sample_rate,
+                            rows_per_second,
+                            fft_size,
+                            window_length,
+                            first_sample or 0,
+                            arrival,
+                        )
+                    elif not pending and cadence.next_presentation + interval <= arrival:
+                        # Re-anchor after an underrun. A stalled source or drifting
+                        # playback clock should not leave every future slot expired.
+                        cadence.first_presentation += arrival - cadence.next_presentation + interval
+
+                    for samples_for_row, due, seconds_before_end in cadence.windows(samples):
+                        if stop_event.is_set():
+                            break
+                        _send_due_frame(pending, data_queue, stats, interval)
+                        if due + interval <= time.monotonic():
+                            stats["late_rows"] += 1
+                            continue
+                        transform_started = timing.start()
+                        spectrum = _spectrum(
+                            samples_for_row, window, stride, normalization, average_in_db
+                        )
+                        averaged_fft = averager.add_fft(spectrum)
+                        timing.record_since("transform", transform_started)
+                        if len(pending) >= MAX_BUFFERED_ROWS:
+                            pending.popleft()
+                            stats["late_rows"] += 1
+                        pending.append(
+                            (due, _frame(client_id, averaged_fft, iq_message, seconds_before_end))
+                        )
+                        stats["fft_results_out"] += 1
+
+                    timing.record_since(
+                        "processing", processing_started, len(samples) / sample_rate
                     )
 
-                # Handle configuration updates
-                if "config" in iq_message:
-                    config = iq_message["config"]
-
-                    # Handle reset command (e.g., on sample rate change)
-                    if config.get("reset_averager", False):
-                        fft_averager.reset()
-                        logger.info("FFT averager reset due to sample rate change")
-                        continue  # Skip processing this empty message
-
-                    if (
-                        "fft_size" in config
-                        and config["fft_size"] is not None
-                        and config["fft_size"] != fft_size
-                    ):
-                        fft_size = config["fft_size"]
-                        logger.info(f"Updated FFT size: {fft_size}")
-
-                    if (
-                        "fft_window" in config
-                        and config["fft_window"] is not None
-                        and config["fft_window"] != fft_window
-                    ):
-                        fft_window = config["fft_window"]
-                        logger.info(f"Updated FFT window: {fft_window}")
-
-                    if (
-                        "fft_averaging" in config
-                        and config["fft_averaging"] is not None
-                        and config["fft_averaging"] != fft_averaging
-                    ):
-                        fft_averaging = config["fft_averaging"]
-                        fft_averager.update_averaging_factor(fft_averaging)
-                        logger.info(f"Updated FFT averaging: {fft_averaging}")
-
-                    if (
-                        "fft_overlap_percent" in config
-                        and config["fft_overlap_percent"] is not None
-                    ):
-                        raw_percent = config["fft_overlap_percent"]
-                        try:
-                            next_percent = int(raw_percent)
-                        except (TypeError, ValueError):
-                            next_percent = fft_overlap_percent
-                        next_percent = max(0, min(90, next_percent))
-                        if next_percent != fft_overlap_percent:
-                            fft_overlap_percent = next_percent
-                            logger.info(f"Updated FFT overlap percent: {fft_overlap_percent}%")
-
-                    if "fft_overlap_depth" in config and config["fft_overlap_depth"] is not None:
-                        raw_depth = config["fft_overlap_depth"]
-                        try:
-                            next_depth = int(raw_depth)
-                        except (TypeError, ValueError):
-                            next_depth = fft_overlap_depth
-                        next_depth = max(1, min(64, next_depth))
-                        if next_depth != fft_overlap_depth:
-                            fft_overlap_depth = next_depth
-                            logger.info(f"Updated FFT overlap depth: {fft_overlap_depth}")
-
-                # Extract samples
-                samples = iq_message.get("samples")
-                if samples is None or len(samples) == 0:
-                    continue
-
-                # Update sample count
-                stats["iq_samples_in"] += len(samples)
-
-                processing_started = timing.start()
-                input_duration_seconds = len(samples) / max(
-                    float(iq_message.get("sample_rate") or 0), 1.0
-                )
-
-                # Calculate the number of samples needed for the FFT
-                actual_fft_size = fft_size
-
-                # Apply window function
-                window_started = timing.start()
-                window_func = window_functions.get(fft_window.lower(), np.hanning)
-                window = window_func(actual_fft_size)
-                timing.record_since("window", window_started)
-
-                transform_started = timing.start()
-
-                # When UI FFT averaging is "None" (factor=1), avoid heavy hidden
-                # intra-block smoothing. Still honor overlap so the toggle has
-                # visible impact.
-                if fft_averaging <= 1:
-                    if len(samples) < actual_fft_size:
-                        logger.debug(
-                            f"Not enough samples for instantaneous FFT: {len(samples)} < {actual_fft_size}"
-                        )
-                        continue
-
-                    N = actual_fft_size
-                    window_correction = np.sum(window**2) / N
-                    normalization = (N**2) * window_correction
-
-                    overlap_enabled = fft_overlap_percent > 0
-                    if overlap_enabled:
-                        # Use a short trailing set of overlapped segments so overlap
-                        # remains visually meaningful without reintroducing heavy smoothing.
-                        overlap_step = max(
-                            1, int(actual_fft_size * (1 - (fft_overlap_percent / 100.0)))
-                        )
-                        num_segments = 1 + max(0, (len(samples) - actual_fft_size) // overlap_step)
-                        if num_segments <= 0:
-                            logger.debug(
-                                f"Not enough samples for instantaneous FFT with overlap: {len(samples)} < {actual_fft_size}"
-                            )
-                            continue
-
-                        # Use user-selected depth of recent overlapped segments.
-                        segments_to_use = min(num_segments, fft_overlap_depth)
-                        start_segment = num_segments - segments_to_use
-
-                        power_acc = np.zeros(actual_fft_size, dtype=np.float64)
-                        for i in range(start_segment, num_segments):
-                            start_idx = i * overlap_step
-                            segment = samples[start_idx : start_idx + actual_fft_size]
-                            windowed_segment = segment * window
-                            fft_segment = np.fft.fftshift(np.fft.fft(windowed_segment))
-                            power_acc += (np.abs(fft_segment) ** 2) / normalization
-
-                        avg_power = power_acc / segments_to_use
-                        fft_result = 10 * np.log10(avg_power + 1e-10)
-                    else:
-                        # No overlap: use only the most recent full segment.
-                        start_idx = len(samples) - actual_fft_size
-                        segment = samples[start_idx : start_idx + actual_fft_size]
-                        windowed_segment = segment * window
-                        fft_segment = np.fft.fftshift(np.fft.fft(windowed_segment))
-                        fft_result = 10 * np.log10(
-                            (np.abs(fft_segment) ** 2) / normalization + 1e-10
-                        )
-                else:
-                    # Calculate FFT segments based on overlap setting
-                    overlap_enabled = fft_overlap_percent > 0
-                    if overlap_enabled:
-                        overlap_step = max(
-                            1, int(actual_fft_size * (1 - (fft_overlap_percent / 100.0)))
-                        )
-                        num_segments = 1 + max(0, (len(samples) - actual_fft_size) // overlap_step)
-                    else:
-                        # No overlap - use non-overlapping segments
-                        overlap_step = actual_fft_size
-                        num_segments = len(samples) // actual_fft_size
-
-                    if num_segments <= 0:
-                        overlap_type = (
-                            f"with overlap ({fft_overlap_percent}%)"
-                            if overlap_enabled
-                            else "without overlap"
-                        )
-                        logger.debug(
-                            f"Not enough samples for FFT {overlap_type}: {len(samples)} < {actual_fft_size}"
-                        )
-                        continue
-
-                    fft_result = np.zeros(actual_fft_size)
-
-                    for i in range(num_segments):
-                        start_idx = i * overlap_step
-                        segment = samples[start_idx : start_idx + actual_fft_size]
-
-                        windowed_segment = segment * window
-
-                        # Perform FFT
-                        fft_segment = np.fft.fft(windowed_segment)
-
-                        # Shift DC to center
-                        fft_segment = np.fft.fftshift(fft_segment)
-
-                        # Proper power normalization
-                        N = len(fft_segment)
-                        if overlap_enabled:
-                            # Use simpler correction for overlapped FFTs
-                            window_correction = 1.0
-                        else:
-                            # Use proper window correction for non-overlapped FFTs
-                            window_correction = np.sum(window**2) / N
-
-                        # FFT output magnitude scales with N; use N^2 to keep power levels
-                        # normalized across FFT sizes.
-                        normalization = (N**2) * window_correction
-                        power = 10 * np.log10((np.abs(fft_segment) ** 2) / normalization + 1e-10)
-                        fft_result += power
-
-                    # Average the segments
-                    if num_segments > 0:
-                        fft_result /= num_segments
-
-                # Convert to Float32 for efficiency in transmission
-                fft_result = fft_result.astype(np.float32)
-                timing.record_since("transform", transform_started)
-
-                # Add FFT to averager and send only when ready
-                averaged_fft = fft_averager.add_fft(fft_result)
-                if averaged_fft is not None:
-                    # Update stats
-                    stats["fft_results_out"] += 1
-
-                    # Send the averaged result back to the main process
-                    # Use non-blocking put with timeout to avoid hanging if main process stops
-                    try:
-                        fft_message = {
-                            "type": "fft_data",
+                if time.monotonic() - last_stats_send >= 1.0:
+                    stats["cpu_percent"] = process.cpu_percent()
+                    stats["memory_mb"] = process.memory_info().rss / (1024 * 1024)
+                    stats["memory_percent"] = process.memory_percent()
+                    stats["timing"] = timing.snapshot()
+                    data_queue.put_nowait(
+                        {
+                            "type": "stats",
                             "client_id": client_id,
-                            "data": averaged_fft.tobytes(),
+                            "stats": stats.copy(),
                             "timestamp": time.time(),
                         }
-
-                        # Pass through playback timing info if present (for playback mode)
-                        if "recording_datetime" in iq_message:
-                            fft_message["recording_datetime"] = iq_message["recording_datetime"]
-                        if "playback_elapsed_seconds" in iq_message:
-                            fft_message["playback_elapsed_seconds"] = iq_message[
-                                "playback_elapsed_seconds"
-                            ]
-                        if "playback_remaining_seconds" in iq_message:
-                            fft_message["playback_remaining_seconds"] = iq_message[
-                                "playback_remaining_seconds"
-                            ]
-                        if "playback_total_seconds" in iq_message:
-                            fft_message["playback_total_seconds"] = iq_message[
-                                "playback_total_seconds"
-                            ]
-
-                        if _output_backlogged(data_queue):
-                            # The parent is not keeping up. Waterfall frames are
-                            # disposable; queueing them without limit only grows
-                            # memory and delays control messages on the same queue.
-                            stats["output_drops"] += 1
-                        else:
-                            data_queue.put(fft_message, timeout=0.5)
-                    except Exception as e:
-                        # Queue full or closed - log and continue
-                        # This prevents FFT processor from hanging if main process stops reading
-                        logger.debug(f"Failed to send FFT data to queue: {e}")
-                        stats["queue_timeouts"] += 1
-
-                timing.record_since("processing", processing_started, input_duration_seconds)
-
-                # Periodically send stats to main process
-                current_time = time.time()
-                if current_time - last_stats_send >= stats_send_interval:
-                    try:
-                        stats["timing"] = timing.snapshot()
-                        data_queue.put(
-                            {
-                                "type": "stats",
-                                "client_id": client_id,
-                                "stats": stats.copy(),
-                                "timestamp": current_time,
-                            },
-                            timeout=0.5,
-                        )
-                        last_stats_send = current_time
-                    except Exception as e:
-                        # Queue full or closed - log and continue
-                        logger.debug(f"Failed to send stats to queue: {e}")
-                        stats["queue_timeouts"] += 1
-
-            except Exception as e:
+                    )
+                    last_stats_send = time.monotonic()
+            except (OSError, EOFError):
                 if not stop_event.is_set():
-                    logger.error(f"Error processing IQ data for FFT: {str(e)}")
-                    logger.exception(e)
+                    logger.exception("FFT processor queue closed for client %s", client_id)
+                break
+            except Exception:
+                if not stop_event.is_set():
                     stats["errors"] += 1
-                time.sleep(0.1)
-
-    except Exception as e:
-        logger.error(f"Fatal error in FFT processor: {str(e)}")
-        logger.exception(e)
+                    logger.exception("Error processing IQ data for FFT")
+                    stop_event.wait(0.1)
     finally:
-        logger.info(f"FFT processor terminated for client {client_id}")
+        logger.info("FFT processor terminated for client %s", client_id)

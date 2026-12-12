@@ -20,7 +20,7 @@ from typing import Any, Dict, List, Optional, Union
 import crud
 from common.asynctasks import spawn
 from common.pathguard import resolve_sigmf_meta_path
-from common.sdrconfig import SDRConfig
+from common.sdrconfig import FFT_TARGET_RATES, SDRConfig
 from crud.preferences import fetch_integration_preferences_map
 from db import AsyncSessionLocal
 from demodulators.amdemodulator import AMDemodulator
@@ -232,6 +232,7 @@ def _live_sdr_config(sdr_id: str, process_info: Dict[str, Any]) -> Dict[str, Any
         "fft_averaging",
         "fft_overlap_percent",
         "fft_overlap_depth",
+        "fft_target_rate",
         "bias_t",
         "tuner_agc",
         "rtl_agc",
@@ -298,6 +299,36 @@ async def sdr_command_routing(
         )
         left = await process_manager.stop_sdr_join(target_id, client_id, sio=sio)
         return {"success": left, "data": {"sdr_id": target_id}}
+
+    if cmd == "set-fft-target-rate":
+        rate = data.get("fftTargetRate")
+        if type(rate) is not int or rate not in FFT_TARGET_RATES:
+            return {
+                "success": False,
+                "error": "Waterfall update rate must be an integer from 5 to 15.",
+            }
+        process_info = _running_sdr_info(target_id)
+        if not process_info or client_id not in process_info["clients"]:
+            return {"success": False, "error": "Join the SDR stream before changing its FFT rate."}
+        other_clients = _list_other_sdr_clients(target_id, client_id)
+        force_takeover = _coerce_bool(data.get("forceTakeover"), False, "forceTakeover", logger)
+        if (other_clients or _is_joiner(target_id, client_id)) and not force_takeover:
+            conflict = _build_sdr_in_use_conflict(target_id, other_clients, operation=cmd)
+            return {
+                "success": False,
+                "error": str(conflict["message"]),
+                "error_code": SDR_IN_USE_CONFLICT_CODE,
+                "data": conflict,
+            }
+        # An FFT-only update must not advance the hardware revision or enqueue
+        # a receiver configuration that could interrupt ongoing IQ consumers.
+        process_info["fft_target_rate"].value = rate
+        process_info["config"]["fft_target_rate"] = rate
+        session_config = session_service.get_session_config(client_id)
+        if session_config and session_config.get("sdr_id") == target_id:
+            session_config["fft_target_rate"] = rate
+        await sio.emit("sdr-config", {"sdr_id": target_id, "fft_target_rate": rate}, room=target_id)
+        return {"success": True}
 
     async with AsyncSessionLocal() as dbsession:
         reply: Dict[str, Union[bool, None, dict, list, str]] = {"success": False, "data": None}
@@ -687,6 +718,11 @@ async def sdr_command_routing(
                     data.get("fftOverlapDepth", 16), 16, "fftOverlapDepth", logger
                 )
                 fft_overlap_depth = max(1, min(64, fft_overlap_depth))
+                fft_target_rate = data.get("fftTargetRate")
+                if fft_target_rate is not None and (
+                    type(fft_target_rate) is not int or fft_target_rate not in FFT_TARGET_RATES
+                ):
+                    raise ValueError("Waterfall update rate must be an integer from 5 to 15.")
 
                 # Antenna port
                 antenna = data.get("antenna", None)
@@ -728,6 +764,7 @@ async def sdr_command_routing(
                     fft_averaging=fft_averaging,
                     fft_overlap_percent=fft_overlap_percent,
                     fft_overlap_depth=fft_overlap_depth,
+                    fft_target_rate=fft_target_rate,
                     sdr_id=sdr_id,
                     recording_path=recording_path,
                     serial_number=sdr_serial,
@@ -1530,6 +1567,7 @@ def register_handlers(registry):
     """Register SDR command handlers with the unified command registry."""
     commands = (
         "configure-sdr",
+        "set-fft-target-rate",
         "inspect-sdr",
         "set-background",
         "detach-streaming",

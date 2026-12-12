@@ -938,7 +938,12 @@
     "connection_info": "Πληροφορίες σύνδεσης",
     "session": "Συνεδρία:",
     "user_agent": "User Agent:",
-    "messages": "Μηνύματα"
+    "messages": "Μηνύματα",
+    "overflows": "Υπερχειλίσεις",
+    "lost": "Χαμένα",
+    "gaps": "Κενά",
+    "missing": "Ελλείποντα",
+    "missing_chunks": "Ελλείποντα τμήματα"
   },
   "hardware_status": {
     "rotator": "Περιστροφέας",
@@ -1292,7 +1297,17 @@
     "system_topology": "Τοπολογία συστήματος",
     "real_time_visualization_of_system_components_and_data_fl": "Οπτικοποίηση σε πραγματικό χρόνο των στοιχείων του συστήματος και της ροής δεδομένων",
     "auto_arrange": "Αυτόματη διάταξη",
-    "waiting_for_metrics_data": "Αναμονή για δεδομένα μετρήσεων..."
+    "waiting_for_metrics_data": "Αναμονή για δεδομένα μετρήσεων...",
+    "loss_sdr": "SDR",
+    "loss_recording": "Εγγραφή",
+    "loss_new": "Νέες απώλειες",
+    "loss_earlier_stream": "Νωρίτερα σε αυτή τη ροή",
+    "loss_earlier_recording": "Νωρίτερα σε αυτή την εγγραφή",
+    "receiver_overflows": "Υπερχειλίσεις δέκτη",
+    "samples_lost_at_receiver": "Δείγματα που χάθηκαν στον δέκτη",
+    "gaps": "Κενά",
+    "missing_samples": "Ελλείποντα δείγματα",
+    "missing_chunks": "Ελλείποντα τμήματα"
   },
   "dialog_navigation": {
     "discard_changes": "Έχετε μη αποθηκευμένες αλλαγές. Να απορριφθούν και να κλείσει αυτό το παράθυρο;"

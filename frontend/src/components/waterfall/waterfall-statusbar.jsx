@@ -6,12 +6,15 @@ import { useTranslation } from 'react-i18next';
 
 const STATUS_UPDATE_MS = 250;
 
-const WaterfallStatusBar = ({isStreaming, eventMetrics, centerFrequency, sampleRate, gain}) => {
+const WaterfallStatusBar = ({isStreaming, eventMetrics, centerFrequency, sampleRate, gain, fftTargetRate}) => {
     const { t } = useTranslation('waterfall');
     const [transformData, setTransformData] = useState(null);
     const [metrics, setMetrics] = useState(() => ({ ...eventMetrics.current }));
     const theme = useTheme();
     const isCompact = useMediaQuery(theme.breakpoints.down('lg'));
+    const fftRate = isStreaming
+        ? `${humanizeNumber(metrics.fftUpdatesPerSecond)}${fftTargetRate ? ` / ${fftTargetRate}` : ''}`
+        : '-';
 
     // Sample ref-based metrics into local state: worker updates must refresh
     // the status bar without re-rendering the entire waterfall for each FFT.
@@ -87,7 +90,7 @@ const WaterfallStatusBar = ({isStreaming, eventMetrics, centerFrequency, sampleR
                         <>
                             <Box component="span" sx={{ fontWeight: 500, display: 'inline-block', minWidth: '4ch', textAlign: 'right' }}>{isStreaming ? metrics.renderWaterfallPerSecond : '-'}</Box>
                             <Box component="span" sx={{ opacity: 0.6 }}>•</Box>
-                            <Box component="span" sx={{ fontWeight: 500, display: 'inline-block', minWidth: '4ch', textAlign: 'right' }}>{isStreaming ? humanizeNumber(metrics.fftUpdatesPerSecond) : '-'}</Box>
+                            <Box component="span" sx={{ fontWeight: 500, display: 'inline-block', minWidth: '4ch', textAlign: 'right' }}>{fftRate}</Box>
                             <Box component="span" sx={{ opacity: 0.6 }}>•</Box>
                             <Box component="span" sx={{ fontWeight: 500, display: 'inline-block', minWidth: '4ch', textAlign: 'right' }}>{isStreaming ? humanizeNumber(metrics.binsPerSecond) : '-'}</Box>
                             <Box component="span" sx={{ opacity: 0.6 }}>•</Box>
@@ -101,7 +104,7 @@ const WaterfallStatusBar = ({isStreaming, eventMetrics, centerFrequency, sampleR
                         <>
                             <Box component="span">{t('waterfall_statusbar.fps', { defaultValue: 'FPS:' })} <Box component="span" sx={{ fontWeight: 500, display: 'inline-block', minWidth: '4ch', textAlign: 'right' }}>{isStreaming ? metrics.renderWaterfallPerSecond : '-'}</Box></Box>
                             <Box component="span" sx={{ opacity: 0.6 }}>•</Box>
-                            <Box component="span">{t('waterfall_statusbar.ffts_s', { defaultValue: 'FFTs/s:' })} <Box component="span" sx={{ fontWeight: 500, display: 'inline-block', minWidth: '4ch', textAlign: 'right' }}>{isStreaming ? humanizeNumber(metrics.fftUpdatesPerSecond) : '-'}</Box></Box>
+                            <Box component="span">{t('waterfall_statusbar.ffts_s', { defaultValue: 'FFTs/s:' })} <Box component="span" sx={{ fontWeight: 500, display: 'inline-block', minWidth: '4ch', textAlign: 'right' }}>{fftRate}</Box></Box>
                             <Box component="span" sx={{ opacity: 0.6 }}>•</Box>
                             <Box component="span">bins/s: <Box component="span" sx={{ fontWeight: 500, display: 'inline-block', minWidth: '4ch', textAlign: 'right' }}>{isStreaming ? humanizeNumber(metrics.binsPerSecond) : '-'}</Box></Box>
                             <Box component="span" sx={{ opacity: 0.6 }}>•</Box>
