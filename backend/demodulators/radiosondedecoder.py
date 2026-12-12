@@ -23,6 +23,7 @@ from common.resampler import StreamResampler
 from common.sondestorage import SondeStorage
 from demodulators.basedecoderprocess import BaseDecoderProcess
 from demodulators.decoderspec import DecoderCapabilities
+from demodulators.dsp import Mixer
 from telemetry.context import ParseContext
 from telemetry.parser import TelemetryParser
 from telemetry.radiosonde import RadiosondeParser
@@ -48,7 +49,7 @@ class SondeChannel:
             raise ValueError("Radiosonde bandwidth must be below 80% of both sample rates")
         self.input_rate = input_rate
         self.offset = offset
-        self.phase = 0.0
+        self.mixer = Mixer()
         self.resampler = StreamResampler(input_rate, output_rate)
         # The polyphase filter rejects aliases before downsampling. Apply the
         # narrower VFO filter at the low output rate to keep wide SDR input cheap.
@@ -56,10 +57,7 @@ class SondeChannel:
         self.filter_state: np.ndarray = np.zeros(len(self.taps) - 1, dtype=np.complex128)
 
     def process(self, samples):
-        increment = -2 * np.pi * self.offset / self.input_rate
-        oscillator = np.exp(1j * (self.phase + increment * np.arange(len(samples))))
-        self.phase = (self.phase + increment * len(samples)) % (2 * np.pi)
-        resampled = self.resampler.process(samples * oscillator)
+        resampled = self.resampler.process(self.mixer.shift(samples, -self.offset, self.input_rate))
         if not len(resampled):
             return np.empty(0, dtype=np.complex64)
         filtered, self.filter_state = signal.lfilter(

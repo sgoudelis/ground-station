@@ -95,4 +95,5 @@ def test_frequency_translation_has_no_chunk_boundary_phase_jump():
     )
 
     expected = np.exp(2j * np.pi * 900 * indices / sample_rate)
-    np.testing.assert_allclose(translated, expected, atol=1e-11)
+    # The mixer works in complex64, so allow its rounding. A phase jump would be far larger.
+    np.testing.assert_allclose(translated, expected, atol=1e-6)

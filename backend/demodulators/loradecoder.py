@@ -3,7 +3,6 @@
 """Streaming LoRa PHY receiver, integrated with the standard decoder process."""
 
 import logging
-import math
 import os
 import queue
 import threading
@@ -26,6 +25,7 @@ from common.iqsamples import require_complex64  # noqa: E402
 from common.meshstorage import MeshStorage  # noqa: E402
 from demodulators.basedecoderprocess import BaseDecoderProcess  # noqa: E402
 from demodulators.decoderspec import DecoderCapabilities  # noqa: E402
+from demodulators.dsp import Mixer  # noqa: E402
 from demodulators.loraconfig import lora_bandwidth, lora_sync_symbols, normalize_lora  # noqa: E402
 from telemetry.parser import TelemetryParser  # noqa: E402
 
@@ -232,7 +232,7 @@ class LoRaDecoder(BaseDecoderProcess):
         self.current_power_dbfs = None
         self.is_sleeping = False
         self.graph: LoRaFlowgraph | None = None
-        self.phase = 0.0
+        self.mixer = Mixer()
         self.frame_info: dict[str, Any] = {}
         self.stream_key: tuple[float, float] | None = None
         self.previous_sequence: int | None = None
@@ -374,7 +374,7 @@ class LoRaDecoder(BaseDecoderProcess):
             self.stats["packet_queue_drops"] += graph.sink.dropped
             self._drain_packets()
             self.stats["stream_resets"] += 1
-        self.phase = 0.0
+        self.mixer.reset()
         self.stream_key = None
 
     def _consume(self, iq_message):
@@ -434,10 +434,7 @@ class LoRaDecoder(BaseDecoderProcess):
             self._status("listening")
         self.cached_vfo_state = state.copy()
         self.sdr_sample_rate, self.sdr_center_freq = rate, sdr_center
-        step = -2 * math.pi * offset / rate
-        phases = self.phase + step * np.arange(len(samples), dtype=np.float64)
-        shifted = (samples * np.exp(1j * phases)).astype(np.complex64)
-        self.phase = (self.phase + step * len(samples)) % (2 * math.pi)
+        shifted = self.mixer.shift(samples, -offset, rate)
         if self.params["invert_iq"]:
             shifted = np.conj(shifted)
         self._update_power_measurement(self._measure_signal_power(samples))
