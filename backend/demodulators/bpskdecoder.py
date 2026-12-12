@@ -94,7 +94,7 @@ from constants import FramingType  # noqa: E402
 from demodulators.basedecoderprocess import BaseDecoderProcess  # noqa: E402
 from demodulators.bpskdemodulator import create_bpsk_demodulator  # noqa: E402
 from demodulators.deframerfactory import create_bpsk_deframer  # noqa: E402
-from demodulators.dsp import Mixer  # noqa: E402
+from demodulators.dsp import Decimator, Mixer  # noqa: E402
 from telemetry.parser import TelemetryParser  # noqa: E402
 
 logger = logging.getLogger("bpskdecoder")
@@ -619,7 +619,7 @@ class BPSKDecoder(BaseDecoderProcess):
         return self.mixer.shift(samples, -offset_freq, sample_rate)
 
     def _design_decimation_filter(self, decimation_factor, bandwidth, sample_rate):
-        """Design low-pass filter for decimation."""
+        """Design the low-pass filter and return a decimator that applies it chunk by chunk."""
         # Cutoff at bandwidth/2 (Nyquist for target bandwidth)
         cutoff = bandwidth / 2
         # Transition band: 10% of bandwidth
@@ -628,17 +628,16 @@ class BPSKDecoder(BaseDecoderProcess):
         numtaps = int(sample_rate / transition) | 1  # Ensure odd
         if numtaps > 1001:  # Limit filter length
             numtaps = 1001
-        return signal.firwin(numtaps, cutoff, fs=sample_rate)
+        return Decimator(signal.firwin(numtaps, cutoff, fs=sample_rate), decimation_factor)
 
     def _decimate_iq(self, samples, decimation_factor):
         """Decimate IQ samples with filtering."""
         if decimation_factor == 1:
             return samples
 
-        # Apply low-pass filter
-        filtered = signal.lfilter(self.decimation_filter, 1, samples)
-        # Decimate
-        return filtered[::decimation_factor]
+        # The decimator carries its filter history and sample position across chunks.
+        assert self.decimation_filter is not None
+        return self.decimation_filter.process(samples)
 
     def _is_doka_signal(self):
         """
@@ -922,6 +921,7 @@ class BPSKDecoder(BaseDecoderProcess):
                         sdr_rate = iq_message.get("sample_rate")
 
                         if samples is None or len(samples) == 0:
+                            self._prepare_decimation(iq_message)
                             continue
 
                         # Update sample count
@@ -937,6 +937,7 @@ class BPSKDecoder(BaseDecoderProcess):
                         vfo_state_dict = vfo_states.get(self.vfo)
 
                         if not vfo_state_dict or not vfo_state_dict.get("active", False):
+                            self._reset_decimation()
                             continue  # VFO not active, skip
 
                         # Cache VFO state for metadata purposes
@@ -951,6 +952,7 @@ class BPSKDecoder(BaseDecoderProcess):
                         )
 
                         if not is_in_band:
+                            self._reset_decimation()
                             # VFO is outside SDR bandwidth - enter sleeping state
                             with self.stats_lock:
                                 self.stats["samples_dropped_out_of_band"] += len(samples)
@@ -995,6 +997,9 @@ class BPSKDecoder(BaseDecoderProcess):
                                     "sdr_center_mhz": round(sdr_center / 1e6, 3),
                                 },
                             )
+
+                        # Do not filter across receiver gaps or missing subscriber chunks.
+                        self._prepare_decimation(iq_message)
 
                         # Initialize on first message
                         if self.sdr_sample_rate is None:

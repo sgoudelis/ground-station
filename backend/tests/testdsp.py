@@ -6,14 +6,18 @@
 # (at your option) any later version.
 
 import ast
+import os
+import subprocess
 import sys
+import tracemalloc
 from pathlib import Path
 
 import numpy as np
 import pytest
+from scipy import signal
 
 import demodulators.dsp
-from demodulators.dsp import Mixer
+from demodulators.dsp import Decimator, Mixer
 
 pytestmark = pytest.mark.unit
 
@@ -130,3 +134,227 @@ def test_the_module_imports_only_the_standard_library_numpy_and_scipy():
             imported.add(node.module.split(".")[0] if node.level == 0 else ".")
 
     assert imported <= allowed, sorted(imported - allowed)
+
+
+# Chunk lengths: empty, shorter than the factor, longer, and not multiples of it.
+CHUNKS = [0, 1, 2, 30, 607, 0, 4097, 3, 10_000, 1_000_000]
+
+
+def decimate_in_chunks(decimator, samples):
+    pieces, start = [], 0
+    for length in CHUNKS:
+        pieces.append(decimator.process(samples[start : start + length]))
+        start += length
+    return np.concatenate(pieces)
+
+
+@pytest.mark.parametrize("tap_count", [1, 2, 101, 1001])
+@pytest.mark.parametrize("factor", [1, 2, 3, 31, 50])
+def test_decimating_in_chunks_matches_filtering_the_whole_stream(tap_count, factor):
+    taps = signal.firwin(tap_count, 0.8 / factor) if tap_count > 1 else np.array([0.7])
+    samples = noise(25_000)
+    expected = signal.lfilter(taps, 1, samples)[::factor]
+
+    decimated = decimate_in_chunks(Decimator(taps, factor), samples)
+
+    assert decimated.dtype == np.complex64
+    assert len(decimated) == len(expected)
+    assert np.max(np.abs(decimated - expected)) < 1e-5 * np.max(np.abs(expected))
+
+
+def test_reset_starts_a_new_stream():
+    taps = signal.firwin(101, 0.02)
+    decimator = Decimator(taps, 31)
+    decimator.process(noise(1000, seed=2))
+    samples = noise(5000)
+
+    decimator.reset()
+
+    np.testing.assert_array_equal(decimator.process(samples), Decimator(taps, 31).process(samples))
+
+
+def test_real_input_is_filtered_as_complex():
+    taps = signal.firwin(31, 0.1)
+    samples = np.random.default_rng(3).standard_normal(1000)
+
+    decimated = Decimator(taps, 5).process(samples)
+
+    assert decimated.dtype == np.complex64
+    np.testing.assert_allclose(decimated, signal.lfilter(taps, 1, samples)[::5], rtol=0, atol=1e-6)
+
+
+@pytest.mark.parametrize("limit", ["PRODUCT_TERMS", "BLOCK_SAMPLES", "BLOCK_PRODUCTS"])
+@pytest.mark.parametrize("tap_count, factor", [(81, 2), (1001, 3), (1001, 31), (200, 64)])
+def test_the_matrix_form_gives_the_same_output_in_small_pieces(
+    monkeypatch, limit, tap_count, factor
+):
+    monkeypatch.setattr(Decimator, limit, 50)
+    taps = signal.firwin(tap_count, 0.8 / factor)
+    samples = noise(25_000)
+    expected = signal.lfilter(taps, 1, samples)[::factor]
+
+    decimated = decimate_in_chunks(Decimator(taps, factor), samples)
+
+    assert np.max(np.abs(decimated - expected)) < 1e-5 * np.max(np.abs(expected))
+
+
+def test_the_matrix_form_is_used_from_a_factor_of_two(monkeypatch):
+    def refuse(*args):
+        raise AssertionError("not expected for this factor")
+
+    taps, samples = signal.firwin(31, 0.1), noise(1000)
+    monkeypatch.setattr(Decimator, "_filter_kept_samples", refuse)
+    Decimator(taps, 1).process(samples)
+    monkeypatch.undo()
+    monkeypatch.setattr(Decimator, "_filter_every_sample", refuse)
+    Decimator(taps, 2).process(samples)
+
+
+def record_products(monkeypatch):
+    """Record (matrix rows, factor, input rows, products) of every matrix product."""
+    recorded = []
+    multiply = np.matmul
+
+    def recording(matrix, inputs, out):
+        assert matrix.dtype == inputs.dtype == out.dtype == np.float32
+        recorded.append((*matrix.shape[-2:], inputs.shape[-1], len(inputs) * matrix.shape[1]))
+        return multiply(matrix, inputs, out=out)
+
+    monkeypatch.setattr(np, "matmul", recording)
+    return recorded
+
+
+# Tap count, factor, and the (matrix rows, input rows) of the products it should use.
+PRODUCT_SHAPES = [
+    (1001, 31, (33, 64)),
+    (1001, 260, (4, 63)),
+    (101, 5, (21, 624)),
+    (81, 2, (41, 799)),
+    (1700, 416, (5, 31)),
+    (7, 10, (2, 3276)),  # One row of taps, and a row of zeros to make two.
+    (1, 50, (2, 655)),
+    (40_000, 1500, (14, 3)),  # 27 rows of taps, in two groups.
+    (5000, 20_000, (2, 2)),  # The smallest product there is.
+]
+
+
+@pytest.mark.parametrize("tap_count, factor, shape", PRODUCT_SHAPES)
+def test_every_product_is_a_small_real_matrix_product(monkeypatch, tap_count, factor, shape):
+    taps = np.random.default_rng(4).standard_normal(tap_count)
+    decimator = Decimator(taps, factor)
+    samples = noise(max(30_000, 6 * factor))
+    recorded = record_products(monkeypatch)
+
+    decimator.process(samples)
+    decimator.process(samples[:1])
+
+    assert recorded
+    assert {(rows, columns) for rows, _, columns, _ in recorded} <= {
+        shape,
+        (shape[0], len(samples[::factor]) + decimator._matrix.shape[0] - 1),
+        (shape[0], decimator._matrix.shape[0]),
+    }
+    for rows, width, columns, _ in recorded:
+        assert width == factor
+        assert rows >= 2 and columns >= 2
+        assert rows * width * columns <= max(Decimator.PRODUCT_TERMS, 4 * factor)
+
+
+def test_the_input_rows_left_over_get_one_more_product(monkeypatch):
+    # 101 taps at a factor of 5 are 21 matrix rows, multiplied by 624 input rows at a time.
+    decimator = Decimator(signal.firwin(101, 0.1), 5)
+    whole, left_over = noise(5 * (2 * 624 - 20)), noise(5 * (2 * 624 - 19))
+    recorded = record_products(monkeypatch)
+
+    decimator.process(whole)
+    assert recorded == [(21, 5, 624, 2)] * 2  # The real part, then the imaginary part.
+
+    del recorded[:]
+    decimator.process(left_over)
+    assert recorded == [(21, 5, 624, 2), (21, 5, 624, 1)] * 2
+
+
+@pytest.mark.parametrize(
+    "tap_count, factor, bound, per_kept_sample",
+    [(101, 50, "BLOCK_SAMPLES", 50), (1001, 2, "BLOCK_PRODUCTS", 501)],
+)
+def test_a_block_is_bounded_by_its_input_and_by_its_products(
+    tap_count, factor, bound, per_kept_sample
+):
+    block = getattr(Decimator, bound) // per_kept_sample
+
+    assert Decimator(np.ones(tap_count), factor)._block == block
+
+
+def test_a_block_holds_at_least_one_kept_sample(monkeypatch):
+    monkeypatch.setattr(Decimator, "BLOCK_PRODUCTS", 500)
+
+    assert Decimator(np.ones(1001), 2)._block == 1
+
+
+def test_a_short_chunk_does_not_allocate_a_whole_block():
+    # A block of this decimator is 131,072 input samples, 1 MB as complex64.
+    decimator = Decimator(signal.firwin(1001, 0.02), 31)
+    samples = noise(310)
+    decimator.process(samples)
+
+    tracemalloc.start()
+    try:
+        decimator.process(samples)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+
+    assert peak < 100_000
+
+
+OTHER_THREADS = """
+import sys
+import time
+
+import numpy as np
+
+from demodulators.dsp import Decimator
+
+
+def other_threads():
+    return time.process_time() - time.thread_time()
+
+
+tap_count, factor = int(sys.argv[1]), int(sys.argv[2])
+rng = np.random.default_rng(1)
+samples = (rng.standard_normal(262_144) + 1j * rng.standard_normal(262_144)).astype(np.complex64)
+decimator = Decimator(np.ones(tap_count) / tap_count, factor)
+decimator.process(samples)
+# The threads of a BLAS spin for a moment when it starts. Wait until they are asleep.
+before = -1.0
+while other_threads() - before > 0.001:
+    before = other_threads()
+    time.sleep(0.1)
+before, thread = other_threads(), time.thread_time()
+for _ in range(25):
+    decimator.process(samples)
+    time.sleep(0.01)  # The next chunk is a moment away, as in a live stream.
+print(other_threads() - before, time.thread_time() - thread)
+"""
+
+
+@pytest.mark.parametrize("tap_count, factor", [(1001, 31), (1001, 260), (101, 5), (1001, 1)])
+def test_decimating_keeps_the_other_cores_idle(tap_count, factor):
+    # A BLAS that hands a product to its worker threads keeps them spinning between
+    # chunks. Measured in a new process, on the library's own defaults.
+    limits = ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS", "PYTHONPATH")
+    environment = {name: value for name, value in os.environ.items() if name not in limits}
+    environment["PYTHONPATH"] = str(Path(demodulators.dsp.__file__).parents[1])
+
+    result = subprocess.run(
+        [sys.executable, "-c", OTHER_THREADS, str(tap_count), str(factor)],
+        capture_output=True,
+        text=True,
+        env=environment,
+        timeout=120,
+    )
+
+    assert result.returncode == 0, result.stderr
+    others, thread = (float(value) for value in result.stdout.split())
+    assert others < 0.5 * thread

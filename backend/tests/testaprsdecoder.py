@@ -119,7 +119,7 @@ def test_chunked_sdr_translation_and_decimation_preserve_aprs_frame(tmp_path):
     decoder.decimation_factor = int(sdr_sample_rate / output_sample_rate)
     decoder.sample_rate = output_sample_rate
     decoder.decimation_filter = decoder._design_decimation_filter(
-        decoder.INTERNAL_RF_BANDWIDTH, sdr_sample_rate
+        decoder.INTERNAL_RF_BANDWIDTH, sdr_sample_rate, decoder.decimation_factor
     )
 
     decimated_chunks = []

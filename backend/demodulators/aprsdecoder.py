@@ -33,7 +33,7 @@ from satellites.components.demodulators.afsk_demodulator import afsk_demodulator
 
 from constants import FramingType  # noqa: E402
 from demodulators.basedecoderprocess import BaseDecoderProcess  # noqa: E402
-from demodulators.dsp import Mixer  # noqa: E402
+from demodulators.dsp import Decimator, Mixer  # noqa: E402
 from telemetry.parser import TelemetryParser  # noqa: E402
 
 logger = logging.getLogger("aprsdecoder")
@@ -295,8 +295,6 @@ class APRSDecoder(BaseDecoderProcess):
         self.sdr_center_freq = None
         self.decimation_factor = 1
         self.decimation_filter = None
-        self.decimation_filter_state = None
-        self.decimation_phase = 0
         self.mixer = Mixer()
         self.flowgraph = None
         self.cached_vfo_state = None
@@ -378,10 +376,11 @@ class APRSDecoder(BaseDecoderProcess):
         return self.mixer.shift(samples, -offset_frequency, sample_rate)
 
     @staticmethod
-    def _design_decimation_filter(bandwidth, sample_rate):
+    def _design_decimation_filter(bandwidth, sample_rate, decimation_factor):
         transition = bandwidth * 0.1
         tap_count = min(1001, int(sample_rate / transition) | 1)
-        return signal.firwin(tap_count, bandwidth / 2, fs=sample_rate)
+        taps = signal.firwin(tap_count, bandwidth / 2, fs=sample_rate)
+        return Decimator(taps, decimation_factor)
 
     def _decimate_iq(self, samples):
         if self.decimation_factor == 1:
@@ -391,19 +390,7 @@ class APRSDecoder(BaseDecoderProcess):
         # and the global downsampling phase so chunk boundaries do not insert
         # timing slips into an AX.25 frame.
         assert self.decimation_filter is not None
-        if self.decimation_filter_state is None:
-            self.decimation_filter_state = np.zeros(
-                len(self.decimation_filter) - 1, dtype=np.complex128
-            )
-        filtered, self.decimation_filter_state = signal.lfilter(
-            self.decimation_filter,
-            1,
-            samples,
-            zi=self.decimation_filter_state,
-        )
-        start = self.decimation_phase
-        self.decimation_phase = (start - len(samples)) % self.decimation_factor
-        return np.asarray(filtered[start :: self.decimation_factor], dtype=np.complex64)
+        return self.decimation_filter.process(samples)
 
     def _initialize_dsp(self, sdr_rate, sdr_center, vfo_state):
         """Create decimation state and the raw-IQ APRS batch graph."""
@@ -412,10 +399,8 @@ class APRSDecoder(BaseDecoderProcess):
         self.decimation_factor = max(1, int(self.sdr_sample_rate / self.TARGET_SAMPLE_RATE))
         self.sample_rate = self.sdr_sample_rate / self.decimation_factor
         self.decimation_filter = self._design_decimation_filter(
-            self.INTERNAL_RF_BANDWIDTH, self.sdr_sample_rate
+            self.INTERNAL_RF_BANDWIDTH, self.sdr_sample_rate, self.decimation_factor
         )
-        self.decimation_filter_state = None
-        self.decimation_phase = 0
         self.mixer.reset()
         self.flowgraph = APRSFlowgraph(
             sample_rate=self.sample_rate,
@@ -576,6 +561,7 @@ class APRSDecoder(BaseDecoderProcess):
                             vfo_center, sdr_center, sdr_rate
                         )
                         if not in_band:
+                            self._reset_decimation()
                             with self.stats_lock:
                                 self.stats["samples_dropped_out_of_band"] += len(samples)
                             if not self.is_sleeping:
@@ -590,6 +576,7 @@ class APRSDecoder(BaseDecoderProcess):
                                     },
                                 )
                         else:
+                            self._prepare_decimation(iq_message)
                             if self.is_sleeping:
                                 self.is_sleeping = False
                                 self.sleep_reason = None
@@ -616,6 +603,12 @@ class APRSDecoder(BaseDecoderProcess):
                                 )
                             if chunks_processed % 100 == 0:
                                 self._monitor_shared_memory()
+                    elif samples is None or len(samples) == 0:
+                        # Empty chunks can carry a gap marker without losing continuity
+                        # when they are just empty, consecutive pieces of the stream.
+                        self._prepare_decimation(iq_message)
+                    else:
+                        self._reset_decimation()
 
                 now = time.time()
                 if now - last_resource_time >= 2.0:
