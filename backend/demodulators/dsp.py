@@ -78,24 +78,47 @@ class Decimator:
     the whole stream at once: the input history and the position of the next kept sample
     carry over from one chunk to the next.
 
-    From a factor of ``MATRIX_FROM_FACTOR`` up, only the kept samples are computed, as one
-    matrix product per block of output (the polyphase form). At a factor of 1 there is
-    nothing to skip and that product has a single column, so it moves more memory than it
-    saves work, and plain convolution of every input sample is faster.
+    From a factor of ``MATRIX_FROM_FACTOR`` up, only the kept samples are computed, as
+    matrix products (the polyphase form). At a factor of 1 there is nothing to skip and
+    such a product has a single column, so it moves more memory than it saves work, and
+    plain convolution of every input sample is faster.
+
+    The work is split into many small real products instead of one large complex one. A
+    BLAS library hands a large product to all of its threads, and those then keep a core
+    busy each for a while after it, waiting for the next. With a chunk every few
+    milliseconds they never stop. OpenBLAS runs a real product on the calling thread up
+    to 262,144 multiplications, or 125,000 on some ARM server cores, and a complex one
+    only up to 32,768. So the real and the imaginary part are filtered separately, in
+    products of at most ``PRODUCT_TERMS`` multiplications. That holds up to a factor of
+    ``PRODUCT_TERMS / 4``, because the smallest product has two rows and two columns.
     """
 
     MATRIX_FROM_FACTOR = 2
-    # Size of the matrix product's result per block, about 8 MB of complex64.
-    MATRIX_ENTRIES = 1 << 20
+    # Most multiplications in one matrix product.
+    PRODUCT_TERMS = 1 << 16
+    # Input samples filtered per block, about 1 MB of complex64.
+    BLOCK_SAMPLES = 1 << 17
+    # Most entries in the products of one block, about 8 MB of float32.
+    BLOCK_PRODUCTS = 1 << 21
 
     def __init__(self, taps, factor):
         self.taps = np.asarray(taps, dtype=np.float32)
         self.factor = int(factor)
         rows = -(-len(self.taps) // self.factor)
+        # One product takes a group of matrix rows and a run of input rows, at least two
+        # of each. numpy hands a product with one row or one column to another BLAS
+        # routine, which some OpenBLAS versions thread from 9,216 multiplications.
+        area = max(4, self.PRODUCT_TERMS // self.factor)
+        self._groups = -(-rows // (area // 2))
+        group_rows = max(2, -(-rows // self._groups))
+        self._input_rows = area // group_rows
+        rows = self._groups * group_rows
         padded = np.zeros(rows * self.factor, dtype=np.float32)
         padded[: len(self.taps)] = self.taps
         # Row j holds taps j * factor to (j + 1) * factor - 1, last first.
-        self._matrix = padded.reshape(rows, self.factor)[:, ::-1].astype(np.complex64)
+        self._matrix = np.ascontiguousarray(padded.reshape(rows, self.factor)[:, ::-1])
+        # Kept samples computed per block.
+        self._block = max(1, min(self.BLOCK_SAMPLES // self.factor, self.BLOCK_PRODUCTS // rows))
         self.reset()
 
     def reset(self):
@@ -124,24 +147,49 @@ class Decimator:
 
     def _filter_kept_samples(self, data, first, count):
         # Input row r is the factor samples from start + r * factor. Output m is the sum
-        # over the matrix rows j of row j times input row m + rows - 1 - j. One product
-        # gives every matrix row against every input row, and each output is the sum
-        # along one diagonal of it.
+        # over the matrix rows j of row j times input row m + rows - 1 - j. The products
+        # give every matrix row against every input row, and each output is the sum
+        # along one diagonal of them.
         rows, factor = self._matrix.shape
         start = first - self._matrix.size + 1
-        block = max(1, self.MATRIX_ENTRIES // rows)
+        widest = min(self._block, count) + rows - 1  # Input rows of the largest block.
+        part = np.empty((widest, factor), dtype=np.float32)
+        products = np.empty((rows, widest), dtype=np.float32)
         out = np.empty(count, dtype=np.complex64)
-        for done in range(0, count, block):
-            size = min(block, count - done)
+        parts = out.view(np.float32).reshape(count, 2)
+        for done in range(0, count, self._block):
+            size = min(self._block, count - done)
             width = size + rows - 1
             begin = start + done * factor
             inputs = data[begin : begin + width * factor].reshape(width, factor)
-            products = self._matrix @ inputs.T
-            # products[j, m + rows - 1 - j] for every j and m, without a loop over j.
-            diagonals = np.lib.stride_tricks.as_strided(
-                products.reshape(-1)[rows - 1 :],
-                shape=(rows, size),
-                strides=((width - 1) * products.itemsize, products.itemsize),
-            )
-            out[done : done + size] = diagonals.sum(axis=0)
+            for index, source in enumerate((inputs.real, inputs.imag)):
+                part[:width] = source
+                self._multiply(part[:width], products[:, :width])
+                # products[j, m + rows - 1 - j] for every j and m, without a loop over j.
+                diagonals = np.lib.stride_tricks.as_strided(
+                    products.reshape(-1)[rows - 1 :],
+                    shape=(rows, size),
+                    strides=((widest - 1) * products.itemsize, products.itemsize),
+                )
+                parts[done : done + size, index] = diagonals.sum(axis=0)
         return out
+
+    def _multiply(self, inputs, products):
+        """Set ``products`` to every matrix row times every input row, in small products."""
+        rows, factor = self._matrix.shape
+        matrix = self._matrix.reshape(1, self._groups, rows // self._groups, factor)
+        width = len(inputs)
+        step = min(self._input_rows, width)
+        runs = [(0, width - width % step)]
+        if width % step:
+            # The input rows left over go in one more product, with the rows before them
+            # to make a full run.
+            runs.append((width - step, width))
+        for begin, end in runs:
+            np.matmul(
+                matrix,
+                inputs[begin:end].reshape(-1, 1, step, factor).swapaxes(2, 3),
+                out=products[:, begin:end]
+                .reshape(self._groups, rows // self._groups, -1, step)
+                .transpose(2, 0, 1, 3),
+            )
