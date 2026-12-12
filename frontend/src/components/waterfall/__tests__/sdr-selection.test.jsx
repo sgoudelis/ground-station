@@ -22,7 +22,11 @@ vi.mock('../../common/common.jsx', () => ({
 }));
 vi.mock('../background-stream-control.jsx', () => ({ default: () => null }));
 vi.mock('../settings-frequency.jsx', () => ({ default: ({ readOnly }) => <input aria-label="Frequency" disabled={readOnly} /> }));
-vi.mock('../settings-fft.jsx', () => ({ default: () => null }));
+vi.mock('../settings-fft.jsx', () => ({
+    default: ({ onFFTTargetRateChange }) => (
+        <button type="button" onClick={() => onFFTTargetRateChange(11)}>Set FFT rate</button>
+    ),
+}));
 vi.mock('../vfo-settings/settings-vfo.jsx', () => ({ default: () => <div>VFO controls</div> }));
 vi.mock('../settings-recording.jsx', () => ({ default: () => null }));
 vi.mock('../settings-playback.jsx', () => ({ default: () => null }));
@@ -87,6 +91,22 @@ const loraSession = () => ({
         1: { frequency: 869525000, bandwidth: 500000, mode: 'FM', decoder: 'lora',
             parameters: { lora_sf: 11, lora_bw: 250000, lora_cr: 1, lora_sync_word: [43], lora_preamble_len: 16 } },
     } },
+});
+
+it('remembers a live FFT rate choice once the SDR accepts it', async () => {
+    const { store } = receiver({ config: { fft_target_rate: 15 } });
+    let acknowledge;
+    socket.emit.mockImplementationOnce((_event, _request, reply) => { acknowledge = reply; });
+    fireEvent.click(screen.getByRole('button', { name: 'Set FFT rate' }));
+
+    expect(socket.emit).toHaveBeenCalledWith('api.call', {
+        cmd: 'sdr.set-fft-target-rate',
+        data: { selectedSDRId: 'sdr-a', fftTargetRate: 11 },
+    }, expect.any(Function));
+    expect(store.getState().waterfall.fftTargetRate).toBe(8);
+
+    await act(async () => acknowledge({ success: true }));
+    expect(store.getState().waterfall.fftTargetRate).toBe(11);
 });
 
 it('opens a prefilled continuous observation from the live session and cancels without changing the stream', async () => {

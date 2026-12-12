@@ -83,6 +83,7 @@ function selectSDR(state, sdrId) {
         state.hasRtlAgc = false;
         state.hasSoapyAgc = false;
         state.gettingSDRParameters = false;
+        state.liveFftTargetRate = null;
     }
     state.selectedSDRId = sdrId;
 }
@@ -181,6 +182,8 @@ const initialState = {
     fftWindow: 'hanning',
     fftWindows: ['hanning', 'hamming', 'blackman', 'kaiser', 'bartlett'],
     fftAveraging: 1,
+    fftTargetRate: 8,
+    liveFftTargetRate: null,
     fftOverlapPercent: 50,
     fftOverlapDepth: 16,
     bandscopeSmoothing: 'medium',
@@ -205,7 +208,7 @@ const initialState = {
     receivingSessionId: null,
     backgroundStreaming: false,
     isPlaying: false,
-    targetFPS: 10,
+    targetFPS: 15,
     settingsDialogOpen: false,
     autoDBRange: false,
     gridEditable: false,
@@ -351,6 +354,7 @@ export const waterfallSlice = createSlice({
         setIsStreaming: (state, action) => {
             state.isStreaming = action.payload;
             if (!action.payload) {
+                state.liveFftTargetRate = null;
                 state.continuousObservation = null;
                 state.receivingSessionId = null;
                 state.backgroundStreaming = false;
@@ -582,6 +586,9 @@ export const waterfallSlice = createSlice({
         setFFTAveraging: (state, action) => {
             state.fftAveraging = action.payload;
         },
+        setFFTTargetRate: (state, action) => {
+            state.fftTargetRate = action.payload;
+        },
         setFFTOverlapPercent: (state, action) => {
             state.fftOverlapPercent = action.payload;
         },
@@ -654,6 +661,10 @@ export const waterfallSlice = createSlice({
             }
             if (config.fft_overlap_depth !== undefined) {
                 state.fftOverlapDepth = config.fft_overlap_depth;
+            }
+            if (config.fft_target_rate !== undefined) {
+                // The shared stream's rate does not replace this browser's preference.
+                state.liveFftTargetRate = config.fft_target_rate;
             }
             if (config.antenna !== undefined) {
                 // Config echoes describe a selection, not hardware capabilities.
@@ -863,6 +874,9 @@ export const waterfallSlice = createSlice({
     }
 });
 
+export const selectEffectiveFftTargetRate = ({ waterfall }) =>
+    (waterfall.isStreaming ? waterfall.liveFftTargetRate : null) ?? waterfall.fftTargetRate;
+
 export const {
     beginSDRConfigRequest,
     finishSDRConfigRequest,
@@ -874,6 +888,7 @@ export const {
     setFFTSize,
     setFFTSizeOptions,
     setFFTAveraging,
+    setFFTTargetRate,
     setFFTOverlapPercent,
     setFFTOverlapDepth,
     setBandscopeSmoothing,

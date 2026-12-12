@@ -76,6 +76,7 @@ dependencies = [
     "Pillow>=13.0.0",
     "propcache>=0.3.1",
     "protobuf>=6.33.6,<8",
+    "psutil>=7.0.0",
     "pycparser>=2.22",
     "pydantic>=2.12.5",
     "pydantic_core>=2.41.5",
@@ -215,6 +216,15 @@ follow_imports = "skip"
 module = [
     "db",
     "db.*",
+]
+follow_imports = "skip"
+
+[[tool.mypy.overrides]]
+# The hook's environment has no alembic installed, and the migration scripts'
+# folder, also named alembic, would be taken for the package.
+module = [
+    "alembic",
+    "alembic.*",
 ]
 follow_imports = "skip"
 

@@ -314,13 +314,21 @@ async def test_worker_failure_only_reconciles_the_latest_tune(failed_revision):
             "pending_decoder_restart": 2,
         }
     )
-    info["config"].update({"config_revision": 2, "center_freq": 147e6})
+    request = {"origin": "controller", "sequence": 12}
+    info["config"].update(
+        {
+            "config_revision": 2,
+            "center_freq": 147e6,
+            "offset_freq": 10e6,
+            "config_request": request,
+        }
+    )
     info["data_queue"].put(
         {
             "type": "config-failed",
             "config_revision": failed_revision,
-            "measured_config": {"center_freq": 145e6},
-            "receiver_status": {"frequency_hz": 145e6},
+            "measured_config": {"center_freq": 145e6, "offset_freq": 5e6},
+            "receiver_status": {"frequency_hz": 150e6},
             "message": "Device rejected tune",
         }
     )
@@ -329,11 +337,22 @@ async def test_worker_failure_only_reconciles_the_latest_tune(failed_revision):
     configs = [args[1] for args, _kwargs in manager.sio.emitted if args[0] == "sdr-config"]
     if failed_revision == 2:
         assert configs[0]["center_freq"] == 145e6
+        assert configs[0]["offset_freq"] == 5e6
+        assert configs[0]["receiver_status"] == {"frequency_hz": 150e6}
+        assert configs[0]["config_request"] == request
         assert configs[0]["config_revision"] == 3
+        assert info["config"]["offset_freq"] == 5e6
+        assert info["receiver_status"] == {"frequency_hz": 150e6}
+        assert any(
+            args[0] == "sdr-config" and kwargs == {"room": "radio"}
+            for args, kwargs in manager.sio.emitted
+        )
         assert info["pending_decoder_restart"] is None
     else:
         assert configs == []
         assert info["config"]["center_freq"] == 147e6
+        assert info["config"]["offset_freq"] == 10e6
+        assert "receiver_status" not in info
 
 
 @pytest.mark.asyncio

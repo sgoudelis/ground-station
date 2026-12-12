@@ -89,3 +89,23 @@ it('cancels a pending Bias-T change when the receiver becomes view only', async 
     expect(screen.getByRole('switch', { name: 'Enable Bias T' })).toBeDisabled();
     expect(changed).not.toHaveBeenCalled();
 });
+
+it('offers the synthetic receiver and explains where to find its signal', () => {
+    const changed = vi.fn();
+    const props = {
+        selectedSDRId: 'none',
+        sdrs: [{ id: 'synthetic-sdr', name: 'Synthetic SDR', type: 'synthetic' }],
+        onSDRChange: changed,
+        hasBiasT: false, hasTunerAgc: false, hasSoapyAgc: false, hasRtlAgc: false,
+        onCreateContinuousObservation: vi.fn(),
+    };
+    const view = render(receiver(props));
+    fireEvent.mouseDown(screen.getByRole('combobox', { name: 'SDR' }));
+    fireEvent.click(screen.getByRole('option', { name: 'Synthetic SDR synthetic' }));
+    expect(changed.mock.calls[0][0].target.value).toBe('synthetic-sdr');
+
+    view.rerender(receiver({ ...props, selectedSDRId: 'synthetic-sdr', isStreaming: true }));
+    expect(screen.getByText(/Generates a tone at 100.01 MHz/)).toBeVisible();
+    expect(screen.queryByRole('switch', { name: 'Enable Bias T' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /continuous observation/i })).toBeDisabled();
+});

@@ -140,7 +140,7 @@ export const validateContinuousObservation = (observation, devices, parameters) 
     const tuningRange = getSdrTuningRangeHz(device);
     return {
         name: !observation.name.trim(),
-        sdr: !device || device.type === 'sigmfplayback' || device.id === 'sigmf-playback',
+        sdr: !device || ['sigmfplayback', 'synthetic'].includes(device.type) || device.id === 'sigmf-playback',
         center: !positive(center) || center < tuningRange.min || center > tuningRange.max,
         sampleRate: !positive(observation.sdr.sample_rate),
         gain: observation.sdr.gain === '' || observation.sdr.gain == null,

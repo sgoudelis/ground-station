@@ -118,6 +118,7 @@
     "title": "FFT",
     "fft_size": "FFT 大小",
     "fft_window": "FFT 窗口",
+    "waterfall_update_rate": "瀑布图更新速率（行/秒）",
     "fft_averaging": "FFT 平均",
     "averaging_none": "无",
     "averaging_samples": "{{count}} 个样本",
@@ -381,6 +382,8 @@
     "manual_control": "手动控制"
   },
   "settings_sdr": {
+    "synthetic": "合成 SDR",
+    "synthetic_help": "生成带有可重复噪声的 100.01 MHz 音调。调谐到 100 MHz 附近即可查看。",
     "bit_packing": "位打包",
     "clock_source": "时钟源",
     "ref_clock_lock": "参考时钟锁定",

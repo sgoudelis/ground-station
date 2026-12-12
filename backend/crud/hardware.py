@@ -24,6 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from common.common import logger, serialize_object
 from db.models import Cameras, ContinuousObservations, Rigs, Rotators, SDRs
+from hardware.synthetic import SYNTHETIC_SDR_ID, synthetic_device
 
 VALID_AZIMUTH_MODES = {"0_360", "-180_180", "0_450"}
 SUPPORTED_CAMERA_TYPES = {"hls", "mjpeg"}
@@ -139,14 +140,12 @@ async def add_rotator(session: AsyncSession, data: dict) -> dict:
     """
     try:
         azimuth_mode = data.get("azimuth_mode", "0_360")
-        assert (
-            azimuth_mode in VALID_AZIMUTH_MODES
-        ), "azimuth_mode must be one of: 0_360, -180_180, 0_450"
+        if azimuth_mode not in VALID_AZIMUTH_MODES:
+            raise ValueError("azimuth_mode must be one of: 0_360, -180_180, 0_450")
         parkaz = _normalize_optional_float(data.get("parkaz"))
         parkel = _normalize_optional_float(data.get("parkel"))
-        assert (parkaz is None) == (
-            parkel is None
-        ), "parkaz and parkel must either both be set or both be null"
+        if (parkaz is None) != (parkel is None):
+            raise ValueError("parkaz and parkel must either both be set or both be null")
         tracking_lead_seconds = _normalize_tracking_lead_seconds(
             data.get("tracking_lead_seconds", DEFAULT_TRACKING_LEAD_SECONDS)
         )
@@ -205,9 +204,8 @@ async def edit_rotator(session: AsyncSession, data: dict) -> dict:
 
         if "azimuth_mode" in data:
             azimuth_mode = data["azimuth_mode"]
-            assert (
-                azimuth_mode in VALID_AZIMUTH_MODES
-            ), "azimuth_mode must be one of: 0_360, -180_180, 0_450"
+            if azimuth_mode not in VALID_AZIMUTH_MODES:
+                raise ValueError("azimuth_mode must be one of: 0_360, -180_180, 0_450")
 
         if "parkaz" in data:
             data["parkaz"] = _normalize_optional_float(data.get("parkaz"))
@@ -232,9 +230,8 @@ async def edit_rotator(session: AsyncSession, data: dict) -> dict:
 
         effective_parkaz = data["parkaz"] if "parkaz" in data else rotator.parkaz
         effective_parkel = data["parkel"] if "parkel" in data else rotator.parkel
-        assert (effective_parkaz is None) == (
-            effective_parkel is None
-        ), "parkaz and parkel must either both be set or both be null"
+        if (effective_parkaz is None) != (effective_parkel is None):
+            raise ValueError("parkaz and parkel must either both be set or both be null")
 
         # Add updated timestamp
         data["updated"] = datetime.now(timezone.utc)
@@ -314,30 +311,28 @@ async def add_rig(session: AsyncSession, data: dict) -> dict:
     Create and add a new rig record.
     """
     try:
-        assert data.get("name", "") != "", "name is required"
-        assert data.get("host", "") != "", "host is required"
-        assert data.get("port", "") != "", "port is required"
-        assert data.get("radiotype", "") != "", "radiotype is required"
+        if data.get("name", "") == "":
+            raise ValueError("name is required")
+        if data.get("host", "") == "":
+            raise ValueError("host is required")
+        if data.get("port", "") == "":
+            raise ValueError("port is required")
+        if data.get("radiotype", "") == "":
+            raise ValueError("radiotype is required")
         vfotype = data.get("vfotype", 0)
         radio_mode = data.get("radio_mode", "duplex")
-        assert radio_mode in {
-            "monitor",
-            "uplink_only",
-            "simplex",
-            "duplex",
-            "ptt_guarded",
-        }, "radio_mode must be monitor, uplink_only, simplex, duplex, or ptt_guarded"
+        if radio_mode not in {"monitor", "uplink_only", "simplex", "duplex", "ptt_guarded"}:
+            raise ValueError(
+                "radio_mode must be monitor, uplink_only, simplex, duplex, or ptt_guarded"
+            )
         tx_control_mode = data.get("tx_control_mode", "auto")
-        assert tx_control_mode in {
-            "auto",
-            "vfo_switch",
-            "split_tx_cmd",
-            "vfo_explicit",
-        }, "tx_control_mode must be auto, vfo_switch, split_tx_cmd, or vfo_explicit"
+        if tx_control_mode not in {"auto", "vfo_switch", "split_tx_cmd", "vfo_explicit"}:
+            raise ValueError(
+                "tx_control_mode must be auto, vfo_switch, split_tx_cmd, or vfo_explicit"
+            )
         retune_interval_ms = int(data.get("retune_interval_ms", 2000))
-        assert (
-            100 <= retune_interval_ms <= 60000
-        ), "retune_interval_ms must be between 100 and 60000"
+        if retune_interval_ms < 100 or retune_interval_ms > 60000:
+            raise ValueError("retune_interval_ms must be between 100 and 60000")
         follow_downlink_tuning = bool(data.get("follow_downlink_tuning", False))
 
         new_id = uuid.uuid4()
@@ -645,6 +640,9 @@ async def fetch_sdr(session: AsyncSession, sdr_id: Optional[Union[uuid.UUID, str
         exception occurred.
     :rtype: dict
     """
+    # The synthetic receiver has a stable identity without a saved hardware row.
+    if sdr_id == SYNTHETIC_SDR_ID:
+        return {"success": True, "data": synthetic_device(), "error": None}
     try:
         if sdr_id == "none":
             return {"success": False, "data": None, "error": "'none' was given as sdr_id"}

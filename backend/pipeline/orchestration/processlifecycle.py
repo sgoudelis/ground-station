@@ -27,7 +27,7 @@ import numpy as np
 from common.asynctasks import spawn
 from common.constants import DictKeys, QueueMessageTypes, SocketEvents
 from common.events import public_events
-from common.sdrconfig import SDRConfig
+from common.sdrconfig import DEFAULT_FFT_TARGET_RATE, SDRConfig
 from db import AsyncSessionLocal
 from fft.processor import fft_processor_process
 from handlers.entities.filebrowser import emit_file_browser_state, refresh_file_browser_library
@@ -47,6 +47,7 @@ from workers.airspyhfworker import airspyhf_worker_process
 from workers.airspyworker import airspy_worker_process
 from workers.rtlsdrworker import rtlsdr_worker_process
 from workers.sigmfplaybackworker import sigmf_playback_worker_process
+from workers.syntheticworker import synthetic_worker_process
 from workers.uhdworker import uhd_worker_process
 
 # Add setproctitle import for process naming
@@ -571,6 +572,7 @@ class ProcessLifecycleManager:
             "soapysdrlocal",
             "uhd",
             "sigmfplayback",
+            "synthetic",
         ]
         assert sdr_device["id"]
 
@@ -648,6 +650,12 @@ class ProcessLifecycleManager:
             worker_process = sigmf_playback_worker_process
             process_name = f"Ground Station - SigMF-Playback-{sdr_id}"
 
+        elif sdr_device["type"] == "synthetic":
+            connection_type = "synthetic"
+            driver = "synthetic"
+            worker_process = synthetic_worker_process
+            process_name = f"Ground Station - Synthetic-SDR-{sdr_id}"
+
         # Check if a process for this device already exists
         if sdr_id in self.processes and self.processes[sdr_id]["process"].is_alive():
             process_info = self.processes[sdr_id]
@@ -695,6 +703,7 @@ class ProcessLifecycleManager:
 
             # Send configuration to the process
             starting_revision = process_info.get("config_revision", 0)
+            starting_fft_rate = process_info.get("config", {}).get("fft_target_rate")
             process_info["config_queue"].put(config)
 
             try:
@@ -715,6 +724,13 @@ class ProcessLifecycleManager:
             # A browser can tune while this startup call awaits fresh IQ. Do
             # not restore its older snapshot over that newer configuration.
             if process_info.get("config_revision", 0) == starting_revision:
+                fft_target_rate = sdr_config.get("fft_target_rate")
+                if (
+                    fft_target_rate is not None
+                    and process_info.get("config", {}).get("fft_target_rate") == starting_fft_rate
+                ):
+                    config["fft_target_rate"] = fft_target_rate
+                    process_info["fft_target_rate"].value = fft_target_rate
                 process_info["config"] = {**process_info.get("config", {}), **config}
             await self.sio.emit(
                 "sdr-config", {"sdr_id": sdr_id, **process_info["config"]}, room=sdr_id
@@ -755,6 +771,7 @@ class ProcessLifecycleManager:
             config = SDRConfig(
                 fft_overlap_percent=sdr_config.get("fft_overlap_percent", 0),
                 fft_overlap_depth=sdr_config.get("fft_overlap_depth", 16),
+                fft_target_rate=sdr_config.get("fft_target_rate", DEFAULT_FFT_TARGET_RATE),
                 sdr_id=sdr_id,
                 center_freq=sdr_config.get("center_freq", 100e6),
                 sample_rate=sdr_config.get("sample_rate", 2.048e6),
@@ -825,11 +842,21 @@ class ProcessLifecycleManager:
             )
 
             # Create and start FFT processor process
+            # Share the display setting directly with the FFT process so capture
+            # workers can keep using their native read sizes.
+            fft_target_rate = multiprocessing.Value("i", config["fft_target_rate"])
             fft_process_name = f"Ground Station - FFT-Processor-{sdr_id}"
             fft_named_worker = _create_named_worker_process(fft_processor_process, fft_process_name)
             fft_process = multiprocessing.Process(
                 target=fft_named_worker,
-                args=(iq_queue_fft, data_queue, stop_event, client_id, get_enabled_event()),
+                args=(
+                    iq_queue_fft,
+                    data_queue,
+                    stop_event,
+                    client_id,
+                    timing_enabled_event,
+                    fft_target_rate,
+                ),
                 name=fft_process_name,
                 daemon=True,
             )
@@ -866,13 +893,15 @@ class ProcessLifecycleManager:
                 "recorders": {},  # Will store recorder threads per session (separate from demodulators)
                 "decoders": {},  # Will store decoder threads per session (SSTV, AFSK, Morse, etc.)
                 "fft_stats": {},  # Latest stats from FFT processor
+                "fft_target_rate": fft_target_rate,
                 "device": sdr_device,  # Store device info for runtime snapshots
                 # Keep the capabilities of this running worker if its saved SDR
                 # definition is edited and the shared cache must be invalidated.
                 "parameters": capabilities,
                 # Keep full applied SDR config for change detection in update_configuration().
                 "config": dict(config),
-                "worker_config_ack": connection_type in ("soapysdrlocal", "soapysdrremote", "uhd"),
+                "worker_config_ack": connection_type
+                in ("soapysdrlocal", "soapysdrremote", "uhd", "synthetic"),
                 # Startup succeeds only after STREAMING_START and a worker stats
                 # update proving that at least one IQ sample was read.
                 "streaming_started": False,
@@ -1249,6 +1278,9 @@ class ProcessLifecycleManager:
                     self.logger.info(f"Flushed {flushed_count} stale FFT messages from data_queue")
 
         # Send configuration to the process
+        fft_target_rate = config.pop("fft_target_rate", None)
+        if fft_target_rate is not None:
+            process_info["fft_target_rate"].value = fft_target_rate
         process_info["config_queue"].put(config)
 
         # Store the full effective config for future comparisons.
@@ -1491,7 +1523,15 @@ class ProcessLifecycleManager:
                                 process_info["receiver_status"] = data["receiver_status"]
                                 process_info["pending_decoder_restart"] = None
                                 await self.sio.emit(
-                                    "sdr-config", {"sdr_id": sdr_id, **config}, room=sdr_id
+                                    "sdr-config",
+                                    {
+                                        "sdr_id": sdr_id,
+                                        **config,
+                                        # Reconcile the controls and measured hardware
+                                        # together in every controller/joiner's store.
+                                        "receiver_status": data["receiver_status"],
+                                    },
+                                    room=sdr_id,
                                 )
                                 await self.sio.emit(
                                     SocketEvents.SDR_ERROR,

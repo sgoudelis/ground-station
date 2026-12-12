@@ -54,6 +54,7 @@ import {
     setSelectedSDRId,
     setSelectedOffsetValue,
     setFFTAveraging,
+    selectEffectiveFftTargetRate,
     setShowRotatorDottedLines,
     setAutoScalePreset,
     saveWaterfallSnapshot,
@@ -198,6 +199,7 @@ const MainWaterfallDisplay = React.memo(function MainWaterfallDisplay({
         gridEditable,
         fftWindow,
         fftAveraging,
+        fftTargetRate,
         dBRange,
         waterFallVisualWidth,
         waterFallCanvasWidth,
@@ -243,6 +245,7 @@ const MainWaterfallDisplay = React.memo(function MainWaterfallDisplay({
             gridEditable: state.waterfall.gridEditable,
             fftWindow: state.waterfall.fftWindow,
             fftAveraging: state.waterfall.fftAveraging,
+            fftTargetRate: selectEffectiveFftTargetRate(state),
             dBRange: state.waterfall.dBRange,
             waterFallVisualWidth: state.waterfall.waterFallVisualWidth,
             waterFallCanvasWidth: state.waterfall.waterFallCanvasWidth,
@@ -1446,7 +1449,7 @@ const MainWaterfallDisplay = React.memo(function MainWaterfallDisplay({
                         </Box>
                     </Box>
                 )}
-                <WaterfallStatusBar isStreaming={isStreaming} eventMetrics={eventMetrics} centerFrequency={centerFrequency} sampleRate={sampleRate} gain={gain} />
+                <WaterfallStatusBar isStreaming={isStreaming} eventMetrics={eventMetrics} centerFrequency={centerFrequency} sampleRate={sampleRate} gain={gain} fftTargetRate={fftTargetRate} />
             </Box>
         </div>
     );

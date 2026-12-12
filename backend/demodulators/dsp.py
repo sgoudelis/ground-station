@@ -1,0 +1,195 @@
+# Copyright (c) 2026 Efstratios Goudelis
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+"""DSP building blocks for the demodulators and decoders.
+
+This module imports only the standard library, numpy and scipy, nothing else from the
+backend, so a decoder kept outside this repository can use it as well.
+"""
+
+import numpy as np
+
+TWO_PI = 2.0 * np.pi
+
+
+class Mixer:
+    """Shift complex samples in frequency, continuing the oscillator from one chunk to the next.
+
+    A new oscillator that starts at phase zero on every chunk puts a phase step at each
+    chunk boundary. Here the phase carries on, also when the frequency changes, so the
+    output is one continuous signal.
+
+    The oscillator is built from two short tables instead of one ``np.exp`` per sample:
+    ``BLOCK`` steps within a block, and one value per block start. Their product is
+    accurate to a few parts in ten million, well below the noise of an 8 to 16 bit SDR.
+    """
+
+    BLOCK = 1024
+
+    def __init__(self):
+        self.phase = 0.0
+        self._step = 0.0
+        self._steps = np.ones(self.BLOCK, dtype=np.complex64)
+
+    def reset(self):
+        """Start the oscillator again at phase zero, for a new stream."""
+        self.phase = 0.0
+
+    def shift(self, samples, frequency, sample_rate):
+        """Return ``samples`` shifted up by ``frequency`` Hz, as complex64.
+
+        A negative ``frequency`` shifts down: ``shift(x, -offset, rate)`` moves a signal
+        at ``offset`` Hz to 0 Hz.
+        """
+        count = len(samples)
+        step = TWO_PI * frequency / sample_rate
+        if not step:
+            if not self.phase:
+                return np.asarray(samples, dtype=np.complex64)
+            # Hold the phase reached so far, so a retune to 0 Hz doesn't jump.
+            return np.multiply(samples, np.complex64(np.exp(1j * self.phase)), dtype=np.complex64)
+
+        if step != self._step:
+            self._step = step
+            self._steps = np.exp(1j * step * np.arange(self.BLOCK)).astype(np.complex64)
+        blocks = -(-count // self.BLOCK)
+        starts = np.exp(1j * (self.phase + step * self.BLOCK * np.arange(blocks)))
+        oscillator = (starts.astype(np.complex64)[:, None] * self._steps).reshape(-1)[:count]
+        self.phase = float((self.phase + step * count) % TWO_PI)
+        return np.multiply(samples, oscillator, dtype=np.complex64)
+
+
+class Decimator:
+    """Low-pass filter complex samples and keep every ``factor``-th one, chunk by chunk.
+
+    The output is the same as ``scipy.signal.lfilter(taps, 1, stream)[::factor]`` run over
+    the whole stream at once: the input history and the position of the next kept sample
+    carry over from one chunk to the next.
+
+    From a factor of ``MATRIX_FROM_FACTOR`` up, only the kept samples are computed, as
+    matrix products (the polyphase form). At a factor of 1 there is nothing to skip and
+    such a product has a single column, so it moves more memory than it saves work, and
+    plain convolution of every input sample is faster.
+
+    The work is split into many small real products instead of one large complex one. A
+    BLAS library hands a large product to all of its threads, and those then keep a core
+    busy each for a while after it, waiting for the next. With a chunk every few
+    milliseconds they never stop. OpenBLAS runs a real product on the calling thread up
+    to 262,144 multiplications, or 125,000 on some ARM server cores, and a complex one
+    only up to 32,768. So the real and the imaginary part are filtered separately, in
+    products of at most ``PRODUCT_TERMS`` multiplications. That holds up to a factor of
+    ``PRODUCT_TERMS / 4``, because the smallest product has two rows and two columns.
+    """
+
+    MATRIX_FROM_FACTOR = 2
+    # Most multiplications in one matrix product.
+    PRODUCT_TERMS = 1 << 16
+    # Input samples filtered per block, about 1 MB of complex64.
+    BLOCK_SAMPLES = 1 << 17
+    # Most entries in the products of one block, about 8 MB of float32.
+    BLOCK_PRODUCTS = 1 << 21
+
+    def __init__(self, taps, factor):
+        self.taps = np.asarray(taps, dtype=np.float32)
+        self.factor = int(factor)
+        rows = -(-len(self.taps) // self.factor)
+        # One product takes a group of matrix rows and a run of input rows, at least two
+        # of each. numpy hands a product with one row or one column to another BLAS
+        # routine, which some OpenBLAS versions thread from 9,216 multiplications.
+        area = max(4, self.PRODUCT_TERMS // self.factor)
+        self._groups = -(-rows // (area // 2))
+        group_rows = max(2, -(-rows // self._groups))
+        self._input_rows = area // group_rows
+        rows = self._groups * group_rows
+        padded = np.zeros(rows * self.factor, dtype=np.float32)
+        padded[: len(self.taps)] = self.taps
+        # Row j holds taps j * factor to (j + 1) * factor - 1, last first.
+        self._matrix = np.ascontiguousarray(padded.reshape(rows, self.factor)[:, ::-1])
+        # Kept samples computed per block.
+        self._block = max(1, min(self.BLOCK_SAMPLES // self.factor, self.BLOCK_PRODUCTS // rows))
+        self.reset()
+
+    def reset(self):
+        """Forget the input history, for a new stream."""
+        # The input before the first kept sample that its filter needs, for either form.
+        self._history = np.zeros(self._matrix.size - 1, dtype=np.complex64)
+        self._next = 0  # Index in the next chunk of the first sample to keep.
+
+    def process(self, samples):
+        """Return the kept samples of the filtered chunk, as complex64."""
+        samples = np.asarray(samples, dtype=np.complex64)
+        data = np.concatenate((self._history, samples))
+        first = len(self._history) + self._next  # Index in data of the first sample to keep.
+        count = len(range(self._next, len(samples), self.factor))
+        self._next = (self._next - len(samples)) % self.factor
+        self._history = data[len(data) - len(self._history) :]
+        if not count:
+            return np.zeros(0, dtype=np.complex64)
+        if self.factor < self.MATRIX_FROM_FACTOR:
+            return self._filter_every_sample(data, first)
+        return self._filter_kept_samples(data, first, count)
+
+    def _filter_every_sample(self, data, first):
+        window = data[first - (len(self.taps) - 1) :]
+        return np.convolve(window, self.taps, mode="valid")[:: self.factor]
+
+    def _filter_kept_samples(self, data, first, count):
+        # Input row r is the factor samples from start + r * factor. Output m is the sum
+        # over the matrix rows j of row j times input row m + rows - 1 - j. The products
+        # give every matrix row against every input row, and each output is the sum
+        # along one diagonal of them.
+        rows, factor = self._matrix.shape
+        start = first - self._matrix.size + 1
+        widest = min(self._block, count) + rows - 1  # Input rows of the largest block.
+        part = np.empty((widest, factor), dtype=np.float32)
+        products = np.empty((rows, widest), dtype=np.float32)
+        out = np.empty(count, dtype=np.complex64)
+        parts = out.view(np.float32).reshape(count, 2)
+        for done in range(0, count, self._block):
+            size = min(self._block, count - done)
+            width = size + rows - 1
+            begin = start + done * factor
+            inputs = data[begin : begin + width * factor].reshape(width, factor)
+            for index, source in enumerate((inputs.real, inputs.imag)):
+                part[:width] = source
+                self._multiply(part[:width], products[:, :width])
+                # products[j, m + rows - 1 - j] for every j and m, without a loop over j.
+                diagonals = np.lib.stride_tricks.as_strided(
+                    products.reshape(-1)[rows - 1 :],
+                    shape=(rows, size),
+                    strides=((widest - 1) * products.itemsize, products.itemsize),
+                )
+                parts[done : done + size, index] = diagonals.sum(axis=0)
+        return out
+
+    def _multiply(self, inputs, products):
+        """Set ``products`` to every matrix row times every input row, in small products."""
+        rows, factor = self._matrix.shape
+        matrix = self._matrix.reshape(1, self._groups, rows // self._groups, factor)
+        width = len(inputs)
+        step = min(self._input_rows, width)
+        runs = [(0, width - width % step)]
+        if width % step:
+            # The input rows left over go in one more product, with the rows before them
+            # to make a full run.
+            runs.append((width - step, width))
+        for begin, end in runs:
+            np.matmul(
+                matrix,
+                inputs[begin:end].reshape(-1, 1, step, factor).swapaxes(2, 3),
+                out=products[:, begin:end]
+                .reshape(self._groups, rows // self._groups, -1, step)
+                .transpose(2, 0, 1, 3),
+            )

@@ -17,7 +17,7 @@ import asyncio
 import logging
 import threading
 import time
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, cast
 
 from audio.deepgramtranscriptionworker import DeepgramTranscriptionWorker
 from audio.geminitranscriptionworker import GeminiTranscriptionWorker
@@ -285,12 +285,12 @@ class TranscriptionManager:
                 try:
                     transcription_worker: TranscriptionWorker
                     if provider == "gemini":
-                        assert api_key is not None
                         transcription_worker = GeminiTranscriptionWorker(
                             transcription_queue=transcription_queue,
                             sio=self.sio,
                             loop=self.event_loop,
-                            api_key=api_key,
+                            # Checked at the top of this method.
+                            api_key=cast(str, api_key),
                             session_id=session_id,
                             vfo_number=vfo_number,
                             language=language,
@@ -300,12 +300,12 @@ class TranscriptionManager:
                             output_dir=output_dir,
                         )
                     elif provider == "deepgram":
-                        assert api_key is not None
                         transcription_worker = DeepgramTranscriptionWorker(
                             transcription_queue=transcription_queue,
                             sio=self.sio,
                             loop=self.event_loop,
-                            api_key=api_key,
+                            # Checked at the top of this method.
+                            api_key=cast(str, api_key),
                             session_id=session_id,
                             vfo_number=vfo_number,
                             language=language,

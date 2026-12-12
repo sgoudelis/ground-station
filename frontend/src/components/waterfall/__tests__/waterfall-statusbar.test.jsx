@@ -37,6 +37,7 @@ it.each([false, true])('refreshes live counters independently of zoom changes (c
     } };
     const view = render(<WaterfallStatusBar
         isStreaming eventMetrics={eventMetrics} centerFrequency={253000000} sampleRate={4000000} gain={20}
+        fftTargetRate={12}
     />);
 
     act(() => {
@@ -45,7 +46,7 @@ it.each([false, true])('refreshes live counters independently of zoom changes (c
         };
         vi.advanceTimersByTime(1000);
     });
-    expect(screen.getByText('7.6')).toBeInTheDocument();
+    expect(screen.getByText('7.6 / 12')).toBeInTheDocument();
     expect(screen.getByText('7.5')).toBeInTheDocument();
     expect(screen.getByText('124518')).toBeInTheDocument();
 
@@ -57,7 +58,7 @@ it.each([false, true])('refreshes live counters independently of zoom changes (c
         };
         vi.advanceTimersByTime(1000);
     });
-    expect(screen.getByText('8')).toBeInTheDocument();
+    expect(screen.getByText('8 / 12')).toBeInTheDocument();
     expect(screen.getByText('7.8')).toBeInTheDocument();
     expect(screen.getByText('131072')).toBeInTheDocument();
 

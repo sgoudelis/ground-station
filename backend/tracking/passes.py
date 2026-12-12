@@ -296,14 +296,12 @@ def calculate_next_events(
     logger.info(f"Calculating passes for {satellites_count} satellites for the next {hours} hours.")
 
     try:
-        assert isinstance(tle_groups, list), "tle_groups must be a list of lists"
-        assert all(
-            len(group) == 3 for group in tle_groups
-        ), "Each orbit group must contain a NORAD ID"
-        assert isinstance(home_location, dict), "home_location must be a dictionary"
-        assert (
-            "lat" in home_location and "lon" in home_location
-        ), "home_location must contain 'lat' and 'lon' keys"
+        if any(len(group) != 3 for group in tle_groups):
+            raise ValueError("Each orbit group must contain a NORAD ID")
+        if not isinstance(home_location, dict):
+            raise ValueError("home_location must be a dictionary")
+        if "lat" not in home_location or "lon" not in home_location:
+            raise ValueError("home_location must contain 'lat' and 'lon' keys")
 
         # The built-in timescale needs no data directory.
         ts = load.timescale()
