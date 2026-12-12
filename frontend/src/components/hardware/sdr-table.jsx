@@ -2099,7 +2099,7 @@ export default function SDRsPage() {
                     <DataGrid
                         loading={loading}
                         rows={sdrs
-                            .filter(row => row.type !== 'sigmfplayback')}
+                            .filter(row => !['sigmfplayback', 'synthetic'].includes(row.type))}
                         columns={columns}
                         checkboxSelection
                         disableRowSelectionExcludeModel

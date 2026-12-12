@@ -313,11 +313,15 @@ async def test_public_sdr_and_rotator_metadata_is_scoped_and_sanitized(token_sto
 
         playback_page = await client.get("/api/v1/sdrs?limit=1", headers=sdr_headers)
         assert playback_page.status_code == 200
-        assert playback_page.json()["pagination"]["total"] == 3
+        assert playback_page.json()["pagination"]["total"] == 4
         assert [item["id"] for item in playback_page.json()["data"]] == ["sigmf-playback"]
-        first_sdr_page = await client.get("/api/v1/sdrs?limit=1&offset=1", headers=sdr_headers)
+        synthetic_page = await client.get("/api/v1/sdrs?limit=1&offset=1", headers=sdr_headers)
+        assert [item["id"] for item in synthetic_page.json()["data"]] == ["synthetic-sdr"]
+        synthetic_detail = await client.get("/api/v1/sdrs/synthetic-sdr", headers=sdr_headers)
+        assert synthetic_detail.json()["data"] == synthetic_page.json()["data"][0]
+        first_sdr_page = await client.get("/api/v1/sdrs?limit=1&offset=2", headers=sdr_headers)
         assert [item["id"] for item in first_sdr_page.json()["data"]] == [str(sdr_id)]
-        second_sdr_page = await client.get("/api/v1/sdrs?limit=1&offset=2", headers=sdr_headers)
+        second_sdr_page = await client.get("/api/v1/sdrs?limit=1&offset=3", headers=sdr_headers)
         assert [item["id"] for item in second_sdr_page.json()["data"]] == [str(second_sdr_id)]
         sdr_detail = await client.get(f"/api/v1/sdrs/{sdr_id}", headers=sdr_headers)
         assert sdr_detail.status_code == 200

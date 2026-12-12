@@ -24,6 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from common.common import logger, serialize_object
 from db.models import Cameras, ContinuousObservations, Rigs, Rotators, SDRs
+from hardware.synthetic import SYNTHETIC_SDR_ID, synthetic_device
 
 VALID_AZIMUTH_MODES = {"0_360", "-180_180", "0_450"}
 SUPPORTED_CAMERA_TYPES = {"hls", "mjpeg"}
@@ -639,6 +640,9 @@ async def fetch_sdr(session: AsyncSession, sdr_id: Optional[Union[uuid.UUID, str
         exception occurred.
     :rtype: dict
     """
+    # The synthetic receiver has a stable identity without a saved hardware row.
+    if sdr_id == SYNTHETIC_SDR_ID:
+        return {"success": True, "data": synthetic_device(), "error": None}
     try:
         if sdr_id == "none":
             return {"success": False, "data": None, "error": "'none' was given as sdr_id"}

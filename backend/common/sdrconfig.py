@@ -19,6 +19,8 @@ from typing import Any, Dict, Optional, Union
 Number = Union[int, float]
 Gain = Union[int, float, str]
 SerialNumber = Union[int, str]
+DEFAULT_FFT_TARGET_RATE = 8
+FFT_TARGET_RATES = range(5, 16)
 
 
 @dataclass
@@ -49,6 +51,7 @@ class SDRConfig:
     loop_playback: Optional[bool] = None
     sdr_settings: Optional[Dict[str, Any]] = None
     stream_protocol: Optional[str] = None
+    fft_target_rate: Optional[int] = None
 
     def to_dict(self) -> Dict[str, Any]:
         payload: Dict[str, Any] = {
@@ -71,6 +74,8 @@ class SDRConfig:
             payload["fft_overlap_percent"] = self.fft_overlap_percent
         if self.fft_overlap_depth is not None:
             payload["fft_overlap_depth"] = self.fft_overlap_depth
+        if self.fft_target_rate is not None:
+            payload["fft_target_rate"] = self.fft_target_rate
         if self.recording_path is not None:
             payload["recording_path"] = self.recording_path
         if self.serial_number is not None:

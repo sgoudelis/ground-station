@@ -22,6 +22,7 @@ from common.aircraft import AircraftDatabase, aircraft_database
 from common.iqsamples import require_complex64
 from common.resampler import StreamResampler
 from demodulators.basedecoderprocess import BaseDecoderProcess
+from demodulators.dsp import Mixer
 
 logger = logging.getLogger("adsbdecoder")
 SAMPLE_RATE = 2_400_000
@@ -32,18 +33,19 @@ class AdsbChannel:
     def __init__(self, input_rate, offset):
         self.rate = input_rate
         self.offset = offset
-        self.phase = 0.0
+        self.mixer = Mixer()
         self.resampler = StreamResampler(input_rate, SAMPLE_RATE)
         self.taps = signal.firwin(65, BANDWIDTH / 2, fs=SAMPLE_RATE)
         self.state = np.zeros(len(self.taps) - 1, dtype=np.complex128)
 
     def process(self, samples):
         if self.offset:
-            increment = -2 * np.pi * self.offset / self.rate
-            oscillator = np.exp(1j * (self.phase + increment * np.arange(len(samples))))
-            self.phase = (self.phase + increment * len(samples)) % (2 * np.pi)
-            samples = samples * oscillator
+            samples = self.mixer.shift(samples, -self.offset, self.rate)
         samples = self.resampler.process(samples)
+        if not len(samples):
+            # Too few input samples for one output sample; the resampler keeps them
+            # for the next chunk. lfilter rejects an empty input.
+            return b""
         filtered, state = signal.lfilter(self.taps, [1.0], samples, zi=self.state)
         self.state = np.asarray(state, dtype=np.complex128)
         # readsb accepts interleaved signed integers, not complex float samples.

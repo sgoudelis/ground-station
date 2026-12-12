@@ -25,6 +25,7 @@ import numpy as np
 from scipy import signal
 
 from common.audio_queue_config import get_audio_queue_config
+from demodulators.dsp import Mixer
 from vfos.state import VFOManager
 
 logger = logging.getLogger("fm-stereo-demodulator")
@@ -74,6 +75,7 @@ class FMStereoDemodulator(threading.Thread):
 
         # Processing state
         self.last_sample = 0 + 0j
+        self.mixer = Mixer()
         self.sdr_sample_rate = None
         self.current_center_freq = None
         self.current_bandwidth = None
@@ -233,7 +235,9 @@ class FMStereoDemodulator(threading.Thread):
                 b2, a2 = signal.butter(4, normalized_cutoff2, btype="low")
                 stages.append(((b2, a2), stage2_decimation))
 
-        return stages, total_decimation
+        # The stages multiply to less than total_decimation when it is not a multiple
+        # of 5 (12 at 2.4 MS/s gives 5 x 2), so report what they actually do.
+        return stages, int(np.prod([factor for _, factor in stages]))
 
     def _design_audio_filters(self, intermediate_rate):
         """Design audio low-pass filters for L and R channels.
@@ -303,13 +307,8 @@ class FMStereoDemodulator(threading.Thread):
 
     def _frequency_translate(self, samples, offset_freq, sample_rate):
         """Translate frequency by offset (shift signal in frequency domain)."""
-        if offset_freq == 0:
-            return samples
-
-        # Generate complex exponential for frequency shift
-        t = np.arange(len(samples)) / sample_rate
-        shift = np.exp(-2j * np.pi * offset_freq * t)
-        return samples * shift
+        # The mixer keeps its phase continuous across chunks and retunes.
+        return self.mixer.shift(samples, -offset_freq, sample_rate)
 
     def _fm_demodulate(self, samples):
         """
