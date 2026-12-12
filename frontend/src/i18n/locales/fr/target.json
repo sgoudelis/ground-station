@@ -12,10 +12,7 @@
     "map_settings": "Paramètres de la carte",
     "go_home": "Retour à l'accueil",
     "go_to_center": "Aller au centre de la carte",
-    "go_fullscreen": "Passer en plein écran",
-    "exit_fullscreen": "Sortie en plein écran",
-    "zoom_in": "Zoom dans",
-    "zoom_out": "Zoom arrière"
+    "go_fullscreen": "Passer en plein écran"
   },
   "next_passes": {
     "status": "Statut",

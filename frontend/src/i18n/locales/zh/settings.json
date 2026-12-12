@@ -503,10 +503,6 @@
     "aircraft_icons_title": "航空器地图图标",
     "aircraft_icons_credits": "完整致谢与许可证"
   },
-  "map_controls": {
-    "zoom_in": "放大",
-    "zoom_out": "缩小"
-  },
   "browser_features_card": {
     "browser_features_diagnostics": "浏览器特性与诊断",
     "canvas_transfer_to_offscreen": "画布转移到离屏画布",

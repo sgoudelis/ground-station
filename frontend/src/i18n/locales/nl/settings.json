@@ -478,10 +478,6 @@
     "ui_library_for_component_based_interfaces": "UI-bibliotheek voor componentgebaseerde interfaces.",
     "vendor_neutral_sdr_support_library": "Aanbieder-neutrale SDR-ondersteuningsbibliotheek."
   },
-  "map_controls": {
-    "zoom_in": "Inzoomen",
-    "zoom_out": "Uitzoomen"
-  },
   "browser_features_card": {
     "canvas_transfer_to_worker": "Canvas-overdracht naar Worker",
     "browser_features_diagnostics": "Browserfuncties & diagnostiek",

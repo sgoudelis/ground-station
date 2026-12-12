@@ -439,7 +439,7 @@ const TargetSkyPlanetariumView = () => {
                 onToggleFullscreen={handleToggleFullscreen}
                 fullscreen={isFullscreen}
                 fullscreenLabel={t('map_controls.go_fullscreen', { defaultValue: 'Go fullscreen' })}
-                exitFullscreenLabel={t('map_controls.exit_fullscreen', { defaultValue: 'Exit fullscreen' })}
+                exitFullscreenLabel={t('earthview:map_controls.exit_fullscreen', { defaultValue: 'Exit fullscreen' })}
                 showZoomButtons={!enableMapZooming}
             />
             <Box sx={{width: '100%', flex: 1, minHeight: 0, position: 'relative'}}>
