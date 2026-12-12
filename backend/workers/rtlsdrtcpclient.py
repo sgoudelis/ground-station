@@ -3,9 +3,11 @@ import logging
 import socket
 import struct
 import time
-from typing import Optional
+from typing import Callable, Dict, Optional, Tuple
 
 import numpy as np
+
+from common.iqsamples import bytes_to_iq
 
 
 class RtlSdrTcpClient:
@@ -35,6 +37,21 @@ class RtlSdrTcpClient:
     # Tuner type mapping
     _TUNER_TYPES = {1: "E4000", 2: "FC0012", 3: "FC0013", 4: "FC2580", 5: "R820T", 6: "R828D"}
 
+    # Settings sent again after a reconnect, in this order: command code -> the
+    # attribute that mirrors it and how the sent value maps back to that attribute.
+    _RESTORED_SETTINGS: Dict[int, Tuple[str, Callable[[int], object]]] = {
+        _CMD_SET_SAMPLE_RATE: ("_sample_rate", float),
+        _CMD_SET_FREQ: ("_center_freq", float),
+        _CMD_SET_FREQ_CORRECTION: ("_freq_correction", int),
+        _CMD_SET_DIRECT_SAMPLING: ("_direct_sampling_mode", int),
+        _CMD_SET_OFFSET_TUNING: ("_offset_tuning_enabled", bool),
+        _CMD_SET_GAIN_MODE: ("_gain_mode_manual", bool),
+        _CMD_SET_AGC_MODE: ("_agc_mode_enabled", bool),
+        _CMD_SET_GAIN: ("_gain", lambda tenths: tenths / 10),
+        _CMD_SET_BIAS_TEE: ("_bias_tee_enabled", bool),
+        _CMD_SET_TUNER_AGC: ("_tuner_agc_enabled", bool),
+    }
+
     DEFAULT_PORT: int = 1234
     CONNECT_TIMEOUT: float = 5.0  # Seconds
     READ_TIMEOUT: float = 10.0  # Seconds for sample reads
@@ -56,11 +73,17 @@ class RtlSdrTcpClient:
         self._tuner_type_id: Optional[int] = None
         self._tuner_type_name: Optional[str] = None
         self._tuner_gain_count: Optional[int] = None  # Info from server
+        # Bytes of the stream already taken from the socket but not yet returned.
+        self._unread = bytearray()
         self._logger = logging.getLogger("rtlsdr-tcp-client")
         if verbose:
             self._logger.setLevel(logging.DEBUG)
         else:
             self._logger.setLevel(logging.INFO)
+
+        # Last value sent for each command. It outlives the connection so the
+        # settings can be sent again after a reconnect.
+        self._sent_settings: Dict[int, int] = {}
 
         # Internal state for properties
         self._center_freq: Optional[float] = None
@@ -120,6 +143,8 @@ class RtlSdrTcpClient:
                 f"Connected successfully. Tuner: {self._tuner_type_name}, Gain Count: {self._tuner_gain_count}"
             )
             self._connected = True
+            # A new connection is a new stream; leftovers belong to the old one.
+            self._unread = bytearray()
 
             # Disable the timeout for normal operation
             self._sock.settimeout(None)
@@ -135,6 +160,10 @@ class RtlSdrTcpClient:
             self._direct_sampling_mode = None
             self._offset_tuning_enabled = None
             self._bias_tee_enabled = None
+
+            # A restarted server is back on its defaults. Replaying here covers both the
+            # automatic reconnect and an explicit close() followed by connect().
+            self._restore_settings()
 
             return True
 
@@ -191,6 +220,21 @@ class RtlSdrTcpClient:
             if not self.connect():
                 raise ConnectionError("Failed to establish connection with rtl_tcp server.")
 
+    def _restore_settings(self) -> None:
+        """Send the remembered settings again on a new connection.
+
+        A restarted server is back on its defaults, and nothing else would tell
+        it the frequency, sample rate or gain the caller had set. Nothing is
+        remembered before the first connection, so that one sends nothing.
+        """
+        for command, (attribute, to_state) in self._RESTORED_SETTINGS.items():
+            if command in self._sent_settings:
+                value = self._sent_settings[command]
+                self._send_command(command, value)
+                setattr(self, attribute, to_state(value))
+        if self._sent_settings:
+            self._logger.info("Restored %d settings after reconnecting", len(self._sent_settings))
+
     def _send_command(self, command: int, value: int) -> None:
         """
         Sends a command and a 4-byte integer value to the rtl_tcp server.
@@ -214,6 +258,7 @@ class RtlSdrTcpClient:
                 f"Sending command 0x{command:02X} with value {value} ({packed_cmd.hex()})"
             )
             self._sock.sendall(packed_cmd)
+            self._sent_settings[command] = value
 
         except (OSError, IOError) as e:
             self._logger.error(f"Failed to send command 0x{command:02X}: {e}")
@@ -447,7 +492,9 @@ class RtlSdrTcpClient:
             raise ConnectionError("Socket is unexpectedly None after connection check.")
 
         bytes_to_read = num_samples * 2  # 2 bytes (I and Q) per complex sample
-        buffer = bytearray()
+        # Start with what an earlier read took from the socket and could not return.
+        buffer = self._unread
+        self._unread = bytearray()
         start_time = time.monotonic()
         original_timeout = self._sock.gettimeout()
 
@@ -461,6 +508,9 @@ class RtlSdrTcpClient:
                 # Check overall timeout
                 elapsed_time = time.monotonic() - start_time
                 if elapsed_time > self.READ_TIMEOUT:
+                    # Keep the partial read. Dropping an odd number of bytes would
+                    # swap I and Q in everything read afterwards.
+                    self._unread = buffer
                     raise TimeoutError(
                         f"Read timed out after {elapsed_time:.2f}s waiting for samples ({len(buffer)}/{bytes_to_read} bytes received)."
                     )
@@ -498,20 +548,15 @@ class RtlSdrTcpClient:
                     f"Insufficient data received: got {len(buffer)}, expected {bytes_to_read}."
                 )
 
+            # A kept partial read can be longer than a smaller request that follows it.
+            if len(buffer) > bytes_to_read:
+                self._unread = buffer[bytes_to_read:]
+                del buffer[bytes_to_read:]
+
             self._logger.debug(f"Successfully read {len(buffer)} bytes.")
 
-            # Convert bytes to samples
-            # rtl_tcp sends unsigned 8-bit integers (0-255)
-            iq_uint8 = np.frombuffer(buffer, dtype=np.uint8)
-
-            # Convert to float32 and normalize to [-1.0, 1.0]
-            # Subtract 127.5 to center around 0, divide by 127.5 to scale
-            iq_float = (iq_uint8.astype(np.float32) - 127.5) / 127.5
-
-            # De-interleave I and Q samples and combine into complex numbers
-            complex_samples = iq_float[0::2] + 1j * iq_float[1::2]
-
-            return complex_samples.astype(np.complex64)  # Use standard complex64
+            # rtl_tcp sends the dongle's unsigned 8-bit I/Q unchanged.
+            return bytes_to_iq(buffer, bytes_to_read)
 
         finally:
             # Always restore the original socket timeout

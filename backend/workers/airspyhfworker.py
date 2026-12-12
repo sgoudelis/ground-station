@@ -17,7 +17,7 @@ import ctypes
 import logging
 import queue
 import time
-from typing import Any, Dict
+from typing import Any, Dict, Tuple
 
 import numpy as np
 import psutil
@@ -97,6 +97,8 @@ def airspyhf_worker_process(
     callback_ref = None
     queue_drops = 0
     callback_errors = 0
+    # Loss reported by the device that has not reached the sample queue yet.
+    unreported_loss = 0
     callback_error_logs = 0
     callback_samples = 0
     callback_invocations = 0
@@ -109,6 +111,7 @@ def airspyhf_worker_process(
         "queue_drops": 0,
         "callback_errors": 0,
         "callback_invocations": 0,
+        "dropped_samples": 0,
         "last_activity": None,
         "errors": 0,
         "cpu_percent": 0.0,
@@ -123,6 +126,8 @@ def airspyhf_worker_process(
     last_callback_warn_at = 0.0
     num_samples = 16384
     pending_samples = np.empty(0, dtype=np.complex64)
+    # Samples the device reported as lost since the last published chunk.
+    dropped_since_chunk = 0
 
     try:
         config = config_queue.get()
@@ -152,7 +157,7 @@ def airspyhf_worker_process(
         logical_center_freq, rf_center_freq = _compute_center_pair(
             center_freq, ppm_error, offset_freq
         )
-        device.set_frequency(int(rf_center_freq))
+        device.set_frequency(rf_center_freq)
 
         gain = _coerce_int(config.get("gain", gain), gain)
         tuner_agc = bool(config.get("tuner_agc", tuner_agc))
@@ -171,8 +176,12 @@ def airspyhf_worker_process(
 
         def _airspyhf_callback(transfer_ptr):
             nonlocal queue_drops, callback_errors, callback_error_logs, callback_samples
-            nonlocal callback_invocations, last_callback_at
+            nonlocal callback_invocations, last_callback_at, unreported_loss
             transfer = transfer_ptr.contents
+            # Count the device's loss before anything can fail. If this buffer cannot be
+            # queued, its samples are lost too, and all of it is reported with the next
+            # buffer that is.
+            unreported_loss += int(transfer.dropped_samples)
             sample_count = int(transfer.sample_count)
             if sample_count <= 0 or not transfer.samples:
                 return 0
@@ -185,14 +194,17 @@ def airspyhf_worker_process(
                 complex_samples = np.empty(sample_count, dtype=np.complex64)
                 complex_samples.real = samples_view["re"]
                 complex_samples.imag = samples_view["im"]
-                sample_queue.put_nowait((complex_samples, int(transfer.dropped_samples)))
+                sample_queue.put_nowait((complex_samples, unreported_loss))
+                unreported_loss = 0
                 callback_invocations += 1
                 callback_samples += sample_count
                 last_callback_at = time.time()
             except queue.Full:
                 queue_drops += 1
+                unreported_loss += sample_count
             except Exception:
                 queue_drops += 1
+                unreported_loss += sample_count
                 callback_errors += 1
                 if callback_error_logs < 3:
                     callback_error_logs += 1
@@ -258,12 +270,20 @@ def airspyhf_worker_process(
                     device.stop_rx()
                 if restart_stream:
                     device.set_samplerate(sample_rate)
+                    # Buffers captured at the old rate, queued or completed while the
+                    # stream stopped, must not go out labelled with the new rate.
+                    discarded, device_loss = _discard_queued(sample_queue)
+                    stats["dropped_samples"] += device_loss
+                    # Skip them, the loss reported with them and the cleared partial
+                    # chunk in the stream index, so consumers see the gap.
+                    stream_sample_index += discarded + device_loss + pending_samples.size
                     device.start_rx(callback_ref)
                     rx_started_at = time.time()
                     num_samples = calculate_samples_per_scan(sample_rate, fft_size)
                     pending_samples = np.empty(0, dtype=np.complex64)
                     logger.info("Updated AirspyHF sample rate: %s", sample_rate)
 
+                previous_tuning = (center_freq, offset_freq, ppm_error)
                 if "center_freq" in new_config:
                     center_freq = _coerce_float(new_config.get("center_freq"), center_freq)
                 if "offset_freq" in new_config:
@@ -278,7 +298,26 @@ def airspyhf_worker_process(
                     or "offset_freq" in new_config
                     or "ppm_error" in new_config
                 ):
-                    device.set_frequency(int(rf_center_freq))
+                    try:
+                        device.set_frequency(rf_center_freq)
+                    except AirspyNativeError as exc:
+                        # The device is still on the old frequency, so keep labelling
+                        # the samples with it and carry on streaming.
+                        center_freq, offset_freq, ppm_error = previous_tuning
+                        logical_center_freq, rf_center_freq = _compute_center_pair(
+                            center_freq, ppm_error, offset_freq
+                        )
+                        stats["errors"] += 1
+                        message = f"Error updating Airspy HF+ frequency: {exc}"
+                        logger.error(message)
+                        data_queue.put(
+                            {
+                                "type": "error",
+                                "client_id": client_id,
+                                "message": message,
+                                "timestamp": time.time(),
+                            }
+                        )
 
                 if "gain" in new_config:
                     gain = _coerce_int(new_config.get("gain"), gain)
@@ -301,8 +340,9 @@ def airspyhf_worker_process(
                     next_fft_size = _coerce_int(new_config.get("fft_size"), fft_size)
                     if next_fft_size != fft_size:
                         fft_size = next_fft_size
+                        # The stream itself is unchanged: the samples held so far go
+                        # into the next chunk, at the new size.
                         num_samples = calculate_samples_per_scan(sample_rate, fft_size)
-                        pending_samples = np.empty(0, dtype=np.complex64)
                 if "fft_window" in new_config:
                     fft_window = str(new_config.get("fft_window", fft_window))
                 if "fft_averaging" in new_config:
@@ -332,6 +372,17 @@ def airspyhf_worker_process(
                     last_callback_warn_at = time.time()
                 continue
 
+            if dropped_samples:
+                # The samples held so far end at a hole and cannot fill a chunk. They are
+                # given up too, and the index skips all of it, so the next chunk starts
+                # after the hole and consumers see the gap.
+                dropped_samples += pending_samples.size
+                stream_sample_index += dropped_samples
+                pending_samples = np.empty(0, dtype=np.complex64)
+            # Each buffer carries the loss since the one before it; add them all up.
+            dropped_since_chunk += dropped_samples
+            stats["dropped_samples"] += dropped_samples
+
             samples = require_complex64(samples, source="airspyhf-worker")
             if pending_samples.size == 0:
                 pending_samples = samples
@@ -347,6 +398,8 @@ def airspyhf_worker_process(
                 stream_chunk_id += 1
                 stream_sample_index += chunk_sample_count
                 timestamp = time.time()
+                chunk_dropped_samples = dropped_since_chunk
+                dropped_since_chunk = 0
 
                 if iq_queue_fft is not None:
                     try:
@@ -393,7 +446,7 @@ def airspyhf_worker_process(
                                     "stream_chunk_id": chunk_id,
                                     "stream_start_sample": chunk_start_sample,
                                     "stream_sample_count": chunk_sample_count,
-                                    "dropped_samples": dropped_samples,
+                                    "dropped_samples": chunk_dropped_samples,
                                 }
                             )
                     except Exception:
@@ -439,6 +492,19 @@ def airspyhf_worker_process(
             }
         )
         logger.info("Native AirspyHF worker process terminated")
+
+
+def _discard_queued(sample_queue: queue.Queue) -> Tuple[int, int]:
+    """Empty the queue of device buffers and return their samples and the loss they reported."""
+    discarded = 0
+    lost = 0
+    while True:
+        try:
+            samples, dropped = sample_queue.get_nowait()
+        except queue.Empty:
+            return discarded, lost
+        discarded += len(samples)
+        lost += dropped
 
 
 def calculate_samples_per_scan(sample_rate, fft_size):

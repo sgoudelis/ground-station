@@ -118,6 +118,7 @@
     "title": "FFT",
     "fft_size": "FFT-Größe",
     "fft_window": "FFT-Fenster",
+    "waterfall_update_rate": "Wasserfallrate (Zeilen/s)",
     "fft_averaging": "FFT-Mittelung",
     "averaging_none": "Keine",
     "averaging_samples": "{{count}} Proben",
@@ -493,6 +494,8 @@
     "join_description": "Wenn du einer unbetreuten Beobachtung beitrittst, erhältst du die Kontrolle über ihre laufenden VFOs und Dekoder. Die Frequenzen bleiben unverändert, bis du sie änderst."
   },
   "settings_sdr": {
+    "synthetic": "Synthetischer SDR",
+    "synthetic_help": "Erzeugt einen Ton bei 100,01 MHz mit reproduzierbarem Rauschen. Zum Anzeigen auf etwa 100 MHz abstimmen.",
     "temperature": "Temperatur",
     "not_configured": "[nicht konfiguriert]",
     "clock_source": "Taktquelle",

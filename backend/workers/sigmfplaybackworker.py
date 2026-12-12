@@ -32,6 +32,9 @@ from common.pathguard import (
 
 # Configure logging for the worker process
 logger = logging.getLogger("sigmf-playback")
+# Playback that has fallen further behind than this restarts its schedule instead of
+# sending the backlog in a burst.
+MAX_PLAYBACK_LAG_SECONDS = 0.5
 SUPPORTED_DATATYPES = {"cf32_le", "ci16_le", "ci16", "ci8", "ci8_le", "cu8", "cu8_le"}
 
 
@@ -142,6 +145,11 @@ def sigmf_playback_worker_process(
             f"Playback configured: rate={sample_rate/1e6:.2f} MS/s, block_size={num_samples}"
         )
 
+        # Position in the published stream. Unlike the file position it never goes
+        # back, so it keeps counting through loops and seeks.
+        stream_chunk_id = 0
+        stream_sample_index = 0
+
         # Track current capture segment
         total_samples_read = 0
         current_capture_idx, current_freq = resolve_capture_segment(
@@ -197,6 +205,9 @@ def sigmf_playback_worker_process(
         cpu_check_interval = 0.5
 
         logger.info("Starting SigMF playback loop")
+
+        # When the next block is due. Each block moves it on by the block's duration.
+        next_block_due = time.monotonic()
 
         # Main playback loop
         while not stop_event.is_set():
@@ -348,7 +359,17 @@ def sigmf_playback_worker_process(
                 samples = parse_iq_samples(data, datatype)
                 samples = require_complex64(samples, source="sigmf-playback-worker")
                 samples_read = len(samples)
+                # Where this block starts in the file. It goes back on a seek or a loop,
+                # which is what the waterfall needs to follow the playback position.
+                file_start_sample = total_samples_read
                 total_samples_read += samples_read
+
+                # Number every block read, queued or not, so that consumers can tell
+                # when one was dropped because a queue was full.
+                chunk_id = stream_chunk_id
+                chunk_start_sample = stream_sample_index
+                stream_chunk_id += 1
+                stream_sample_index += samples_read
                 stats["samples_read"] += samples_read
                 stats["last_activity"] = time.time()
 
@@ -396,7 +417,13 @@ def sigmf_playback_worker_process(
                                         "samples": samples.copy(),
                                         "center_freq": current_freq,
                                         "sample_rate": sample_rate,
+                                        "stream_start_sample": total_samples_read - samples_read,
                                         "timestamp": timestamp,
+                                        "stream_chunk_id": chunk_id,
+                                        # File offset here; the demodulator message
+                                        # below carries the running stream offset.
+                                        "stream_start_sample": file_start_sample,
+                                        "stream_sample_count": samples_read,
                                         "config": {
                                             "fft_size": fft_size,
                                             "fft_window": fft_window,
@@ -434,6 +461,9 @@ def sigmf_playback_worker_process(
                                         "center_freq": current_freq,
                                         "sample_rate": sample_rate,
                                         "timestamp": timestamp,
+                                        "stream_chunk_id": chunk_id,
+                                        "stream_start_sample": chunk_start_sample,
+                                        "stream_sample_count": samples_read,
                                     }
                                     # Add playback timing info (only for playback mode)
                                     if recording_datetime is not None:
@@ -458,10 +488,20 @@ def sigmf_playback_worker_process(
                     except Exception as e:
                         logger.debug(f"Could not queue IQ data: {str(e)}")
 
-                # Timing: sleep to simulate real-time playback
-                # Calculate time this block should take at the given sample rate
+                # Timing: pace against a running deadline to simulate real-time playback.
+                # Sleeping for the block's full duration after processing it added the
+                # processing time to every block, so playback ran slower than recorded.
                 block_duration = samples_read / sample_rate
-                time.sleep(block_duration)
+                next_block_due += block_duration
+                delay = next_block_due - time.monotonic()
+                if delay > 0:
+                    time.sleep(delay)
+                elif delay < -MAX_PLAYBACK_LAG_SECONDS:
+                    # Too far behind to catch up (a stall or a slow host). Start pacing
+                    # again from now, and still give this block its full duration so the
+                    # next one is not published at the same moment.
+                    next_block_due = time.monotonic() + block_duration
+                    time.sleep(block_duration)
 
             except Exception as e:
                 logger.error(f"Error processing playback data: {str(e)}")

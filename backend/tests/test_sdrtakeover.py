@@ -86,6 +86,36 @@ def _set_active_sdr(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_live_fft_rate_changes_without_reconfiguring_the_sdr(monkeypatch):
+    info = _set_active_sdr(monkeypatch)
+    info.update(clients={"viewer"}, fft_target_rate=Mock(value=12), config_revision=6)
+    session_config = {"sdr_id": "sdr-a", "fft_target_rate": 12}
+    monkeypatch.setattr(
+        sdrhandlers.session_service, "get_session_config", Mock(return_value=session_config)
+    )
+    update = AsyncMock()
+    monkeypatch.setattr(sdrhandlers.process_manager, "update_configuration", update)
+    sio = _SocketServer()
+
+    response = await sdrhandlers.sdr_command_routing(
+        sio,
+        "set-fft-target-rate",
+        {"selectedSDRId": "sdr-a", "fftTargetRate": 15},
+        logging.getLogger(__name__),
+        "viewer",
+    )
+
+    assert response["success"] is True
+    assert info["fft_target_rate"].value == info["config"]["fft_target_rate"] == 15
+    assert session_config["fft_target_rate"] == 15
+    assert info["config_revision"] == 6
+    assert sio.emitted == [
+        (("sdr-config", {"sdr_id": "sdr-a", "fft_target_rate": 15}), {"room": "sdr-a"})
+    ]
+    update.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_out_of_order_configuration_does_not_replace_newer_session_settings(monkeypatch):
     info = _set_active_sdr(monkeypatch)
     info["config_request_sequences"] = {"viewer": 2}

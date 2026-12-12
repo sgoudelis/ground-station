@@ -32,6 +32,10 @@ logger = logging.getLogger("iq-recorder")
 
 SUPPORTED_STORAGE_FORMATS = {"cf32_le": 8, "ci16_le": 4}
 
+# Gaps written to a recording's metadata; a stream that keeps overflowing must not
+# grow the metadata file without limit.
+MAX_GAP_ANNOTATIONS = 10000
+
 
 class IQRecorder(threading.Thread):
     """
@@ -88,6 +92,9 @@ class IQRecorder(threading.Thread):
         self.total_samples = 0
         self.captures = []
         self.annotations = []
+        # Gaps in the stream are written as annotations, up to a fixed number.
+        self.gap_annotations = 0
+        self.gap_annotations_truncated = False
         self.current_center_freq = None
         self.current_input_sample_rate = None
         self.current_sample_rate = None
@@ -174,6 +181,10 @@ class IQRecorder(threading.Thread):
                 with self.stats_lock:
                     self.stats["iq_samples_in"] += len(samples)
 
+                # Samples missing from the stream just before this chunk: None when it
+                # is continuous, 0 when the source reported a loss it could not measure.
+                missing_before = None
+
                 # Continuity instrumentation: detect dropped/reordered chunks and sample gaps.
                 if stream_chunk_id is None or stream_start_sample is None:
                     with self.stats_lock:
@@ -214,9 +225,8 @@ class IQRecorder(threading.Thread):
                             if self.last_stream_end_sample is not None:
                                 if start_sample > self.last_stream_end_sample:
                                     self.stats["sample_gap_events"] += 1
-                                    self.stats["missing_samples"] += (
-                                        start_sample - self.last_stream_end_sample
-                                    )
+                                    missing_before = start_sample - self.last_stream_end_sample
+                                    self.stats["missing_samples"] += missing_before
                                 elif start_sample < self.last_stream_end_sample:
                                     self.stats["sample_backtracks"] += 1
 
@@ -225,6 +235,17 @@ class IQRecorder(threading.Thread):
 
                         self.last_stream_chunk_id = chunk_id
                         self.last_stream_end_sample = start_sample + len(samples)
+
+                if missing_before is None and iq_message.get("stream_discontinuity"):
+                    missing_before = 0
+                    # The event is known even when its size is not. Count it before
+                    # the annotation cap, without adding an invented sample count.
+                    with self.stats_lock:
+                        self.stats["sample_gap_events"] += 1
+                if missing_before is not None:
+                    # The samples are not replaced: the file stays what was received,
+                    # and the metadata says where the stream is not continuous.
+                    self._annotate_gap(missing_before, sample_rate)
 
                 # Check if parameters changed (new capture segment needed)
                 if (
@@ -395,6 +416,28 @@ class IQRecorder(threading.Thread):
             }
         )
 
+    def _annotate_gap(self, missing_samples, sample_rate):
+        """Mark the next sample written as the first one after a gap in the stream."""
+        if self.gap_annotations >= MAX_GAP_ANNOTATIONS:
+            # Keep the metadata bounded; the stats still count every gap.
+            self.gap_annotations_truncated = True
+            return
+        self.gap_annotations += 1
+        annotation = {
+            "core:sample_start": self.total_samples,
+            "core:label": "gap",
+            "core:comment": "Samples missing from the stream before this sample (count unknown)",
+        }
+        if missing_samples > 0:
+            # Counted at the source's sample rate, before any decimation.
+            annotation["core:comment"] = (
+                f"{missing_samples} samples missing from the stream before this sample"
+            )
+            annotation["gs:missing_samples"] = missing_samples
+            if sample_rate:
+                annotation["gs:missing_seconds"] = missing_samples / float(sample_rate)
+        self.annotations.append(annotation)
+
     def stop(self):
         """Stop recording and write metadata."""
         self.running = False
@@ -425,6 +468,10 @@ class IQRecorder(threading.Thread):
         if self.storage_format == "ci16_le":
             global_metadata["gs:quantization"] = "float IQ quantized to signed 16-bit I/Q"
             global_metadata["gs:quantization_scale"] = 32767
+
+        if self.gap_annotations_truncated:
+            # More gaps than annotations: gs:recorder_stats has the full counts.
+            global_metadata["gs:gap_annotations_truncated"] = True
 
         # Add target satellite NORAD ID if provided
         if self.target_satellite_norad_id:

@@ -22,6 +22,8 @@ from common.aircraft import AircraftDatabase, aircraft_database
 from common.iqsamples import require_complex64
 from common.resampler import StreamResampler
 from demodulators.basedecoderprocess import BaseDecoderProcess
+from demodulators.decoderspec import DecoderCapabilities
+from demodulators.dsp import Mixer
 
 logger = logging.getLogger("adsbdecoder")
 SAMPLE_RATE = 2_400_000
@@ -32,18 +34,19 @@ class AdsbChannel:
     def __init__(self, input_rate, offset):
         self.rate = input_rate
         self.offset = offset
-        self.phase = 0.0
+        self.mixer = Mixer()
         self.resampler = StreamResampler(input_rate, SAMPLE_RATE)
         self.taps = signal.firwin(65, BANDWIDTH / 2, fs=SAMPLE_RATE)
         self.state = np.zeros(len(self.taps) - 1, dtype=np.complex128)
 
     def process(self, samples):
         if self.offset:
-            increment = -2 * np.pi * self.offset / self.rate
-            oscillator = np.exp(1j * (self.phase + increment * np.arange(len(samples))))
-            self.phase = (self.phase + increment * len(samples)) % (2 * np.pi)
-            samples = samples * oscillator
+            samples = self.mixer.shift(samples, -self.offset, self.rate)
         samples = self.resampler.process(samples)
+        if not len(samples):
+            # Too few input samples for one output sample; the resampler keeps them
+            # for the next chunk. lfilter rejects an empty input.
+            return b""
         filtered, state = signal.lfilter(self.taps, [1.0], samples, zi=self.state)
         self.state = np.asarray(state, dtype=np.complex128)
         # readsb accepts interleaved signed integers, not complex float samples.
@@ -419,18 +422,21 @@ class AdsbDecoder(BaseDecoderProcess):
             return
         sequence = message.get("iq_sequence")
         previous_sequence = self.sequence
-        gap = (
+        sequence_gap = (
             sequence is not None
             and previous_sequence is not None
             and sequence != previous_sequence + 1
         )
+        # Samples the SDR source dropped before they reached the broadcaster.
+        gap = sequence_gap or bool(message.get("discontinuity"))
         self.sequence = sequence
         key = rate, center, frequency
         if key != self.channel_key or gap:
             if gap and self.channel_key is not None:
                 logger.warning(
-                    "Restarting readsb after an IQ queue discontinuity "
+                    "Restarting readsb after an IQ %s discontinuity "
                     "(VFO%s, sequence %s -> %s, sample_rate_hz=%s)",
+                    "queue" if sequence_gap else "stream",
                     self.vfo,
                     previous_sequence,
                     sequence,
@@ -483,3 +489,17 @@ class AdsbDecoder(BaseDecoderProcess):
                 self.running.value = 0
                 if self.status != "error":
                     self._status("closed")
+
+
+# What the decoder registry needs to know about this decoder.
+DECODER = DecoderCapabilities(
+    name="adsb",
+    decoder_class=AdsbDecoder,
+    needs_raw_iq=True,
+    required_demodulator=None,
+    demodulator_mode=None,
+    default_bandwidth=2000000,
+    supports_transmitter_config=False,
+    restart_on_params=["adsb_save_interval", "adsb_capture_messages"],
+    description="Manual 1090 MHz ADS-B receiver through readsb",
+)

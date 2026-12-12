@@ -26,6 +26,7 @@ from typing import Any, Dict, Optional, cast
 from common import auth as authsvc
 from common.timezones import normalize_coordinates, timezone_for_coordinates, validate_timezone
 from handlers.entities import locations, satellites
+from handlers.socketauth import disconnect_unauthenticated_sockets
 from server import runtimestate
 from server.scheduler import schedule_celestial_sync_warmup_job
 from tlesync.state import sync_state_manager
@@ -274,6 +275,11 @@ async def _run_finalize_job(
         await _refresh_setup_required_in_state()
         await _emit_setup_status(sio, sid)
         if not bool(_setup_finalize_state.get("setup_required")):
+            # Sockets accepted without a login during setup must not outlive it,
+            # or runtime broadcasts would reach them until the user signs in.
+            # The wizard's own socket goes too: its final status was sent just
+            # above, and it connects again with a session after sign-in.
+            await disconnect_unauthenticated_sockets(sio)
             # Kick a one-off celestial cache warmup after setup completion so the
             # scheduler can immediately push usable tracks without page-triggered sync.
             schedule_celestial_sync_warmup_job(runtimestate.background_task_manager, sio)

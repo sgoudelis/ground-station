@@ -65,11 +65,14 @@ class IQBroadcaster(threading.Thread):
             "messages_broadcast": 0,
             "messages_dropped": 0,
             "queue_timeouts": 0,
+            "stream_discontinuities": 0,
             "last_activity": None,
             "errors": 0,
         }
         self.stats_lock = threading.Lock()
         self.timing = TimingCollector()
+        # Where the source's next chunk should start, from its stream_start_sample.
+        self._next_stream_sample: Optional[int] = None
 
     def subscribe(
         self,
@@ -268,6 +271,38 @@ class IQBroadcaster(threading.Thread):
 
         return iq_message
 
+    def _mark_stream_discontinuity(self, iq_message: Dict[str, Any]) -> None:
+        """Expose source gap markers and sample-index jumps to every decoder.
+
+        A source drops a chunk when its own output queue is full. The next chunk's
+        stream_start_sample then jumps, but iq_sequence, numbered here, does not,
+        so decoders that watch only the sequence would join the samples on either
+        side of the hole as if they were continuous.
+        """
+        # A device without timestamps can report a hole without moving its sample
+        # index. Normalize that marker to the flag the decoder implementations use.
+        discontinuity = bool(
+            iq_message.get("stream_discontinuity") or iq_message.get("discontinuity")
+        )
+        start = iq_message.get("stream_start_sample")
+        count = iq_message.get("stream_sample_count")
+        if count is None and iq_message.get("samples") is not None:
+            count = len(iq_message["samples"])
+        if start is None or count is None:
+            # Playback does not number its samples: nothing to compare against.
+            self._next_stream_sample = None
+        else:
+            start, count = int(start), int(count)
+            if self._next_stream_sample is not None and start != self._next_stream_sample:
+                discontinuity = True
+            self._next_stream_sample = start + count
+
+        # The marker and index can both describe this hole; count it only once.
+        if discontinuity:
+            iq_message["discontinuity"] = True
+            with self.stats_lock:
+                self.stats["stream_discontinuities"] += 1
+
     def run(self):
         """
         Main broadcaster loop.
@@ -299,6 +334,7 @@ class IQBroadcaster(threading.Thread):
                 # All subscribers see the same monotonically increasing sequence.
                 # A gap reveals a dropped queue item to stateful stream decoders.
                 iq_message["iq_sequence"] = self.stats["messages_in"]
+                self._mark_stream_discontinuity(iq_message)
 
                 # Broadcast to all subscribers
                 fanout_started = self.timing.start()

@@ -52,6 +52,7 @@ const useWaterfallStream = ({
         antennasList,
         selectedOffsetValue,
         fftAveraging,
+        fftTargetRate,
         isStreaming,
         joinedSdrId,
         backgroundStreaming,
@@ -349,6 +350,7 @@ const useWaterfallStream = ({
                 recordingPath: playbackRecordingPath,
                 soapyAgc,
                 fftAveraging,
+                fftTargetRate,
                 sdrSettings: sdrSettingsById?.[selectedSDRId]?.draft || {},
             };
 
@@ -385,7 +387,7 @@ const useWaterfallStream = ({
                 }
             }
         }
-    }, [isStreaming, dispatch, t, selectedSDRId, centerFrequency, sampleRate, sampleRateValues, gain, fftSize, biasT, tunerAgc, rtlAgc, fftWindow, fftOverlapPercent, fftOverlapDepth, selectedAntenna, antennasList, selectedOffsetValue, playbackRecordingPath, soapyAgc, fftAveraging, getAudioState, initializeAudio, isUnsetSelection, expandedPanels, sdrSettingsById, callWithTakeoverConfirmation]);
+    }, [isStreaming, dispatch, t, selectedSDRId, centerFrequency, sampleRate, sampleRateValues, gain, fftSize, biasT, tunerAgc, rtlAgc, fftWindow, fftOverlapPercent, fftOverlapDepth, selectedAntenna, antennasList, selectedOffsetValue, playbackRecordingPath, soapyAgc, fftAveraging, fftTargetRate, getAudioState, initializeAudio, isUnsetSelection, expandedPanels, sdrSettingsById, callWithTakeoverConfirmation]);
 
     const stopStreaming = useCallback(async () => {
         if (isStreaming) {
