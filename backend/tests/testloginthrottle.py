@@ -105,7 +105,36 @@ def test_the_entry_used_least_recently_is_dropped_first():
     throttle.admit("203.0.113.5", "other")
 
     assert throttle.admit("203.0.113.5", "admin") > 0
-    assert ("203.0.113.5", "operator") not in throttle._attempts
+    assert throttle._key("203.0.113.5", "operator") not in throttle._attempts
+
+
+def test_entries_stay_small_however_long_the_username():
+    # The auth body limit lets a username run to about 64 KB. Stored raw, a full
+    # table of them held over 600 MB; the key must not grow with the input.
+    throttle, _clock = _throttle(max_entries=50)
+
+    for index in range(50):
+        throttle.admit("203.0.113.5", f"{index}" + "a" * 64 * 1024)
+
+    assert {len(key) for key in throttle._attempts} == {32}
+
+
+def test_distinct_address_and_username_pairs_never_share_an_entry():
+    throttle, _clock = _throttle()
+    for _ in range(3):
+        throttle.admit("1", "1:2")
+
+    # Same text when joined naively ("1" + "1:2" vs "1:1" + "2"), different pair.
+    assert throttle.admit("1:1", "2") == 0
+
+
+def test_a_username_with_a_lone_surrogate_is_counted():
+    # JSON allows "\ud800", and plain UTF-8 encoding would raise on it.
+    throttle, _clock = _throttle()
+    for _ in range(3):
+        assert throttle.admit("203.0.113.5", "\ud800") == 0
+
+    assert throttle.admit("203.0.113.5", "\ud800") > 0
 
 
 def test_unknown_addresses_share_one_entry_per_username():

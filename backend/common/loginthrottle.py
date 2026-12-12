@@ -20,11 +20,12 @@ guessing slows down only itself, and the account stays usable from everywhere
 else.
 """
 
+import hashlib
 import math
 import threading
 import time
 from collections import OrderedDict, deque
-from typing import Callable, Deque, Optional, Tuple
+from typing import Callable, Deque, Optional
 
 LOGIN_ATTEMPT_LIMIT = 5
 LOGIN_ATTEMPT_WINDOW_SECONDS = 10 * 60
@@ -32,7 +33,10 @@ LOGIN_ATTEMPT_WINDOW_SECONDS = 10 * 60
 # than one window, so a client cannot push out its own entry to start afresh.
 LOGIN_THROTTLE_MAX_ENTRIES = 10_000
 
-_Key = Tuple[str, str]
+# Fixed-size digest of (address, username). Neither is length-checked before
+# it gets here, so storing them raw would let a client fill the table with
+# entries of up to the auth body limit (64 KB) each.
+_Key = bytes
 
 
 class LoginThrottle:
@@ -55,7 +59,12 @@ class LoginThrottle:
     @staticmethod
     def _key(client_ip: Optional[str], username: str) -> _Key:
         # Clients whose address is unknown share one entry per username.
-        return (str(client_ip or "unknown"), username)
+        address = str(client_ip or "unknown")
+        # The length prefix keeps distinct pairs from hashing the same text.
+        # surrogatepass: a JSON body can carry lone surrogates, which plain
+        # UTF-8 encoding would reject.
+        material = f"{len(address)}:{address}\0{username}"
+        return hashlib.sha256(material.encode("utf-8", "surrogatepass")).digest()
 
     def admit(self, client_ip: Optional[str], username: str) -> int:
         """Count one attempt. Returns 0 when it may proceed, else seconds to wait."""
