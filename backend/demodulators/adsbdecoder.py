@@ -22,6 +22,7 @@ from common.aircraft import AircraftDatabase, aircraft_database
 from common.iqsamples import require_complex64
 from common.resampler import StreamResampler
 from demodulators.basedecoderprocess import BaseDecoderProcess
+from demodulators.decoderspec import DecoderCapabilities
 from demodulators.dsp import Mixer
 
 logger = logging.getLogger("adsbdecoder")
@@ -488,3 +489,17 @@ class AdsbDecoder(BaseDecoderProcess):
                 self.running.value = 0
                 if self.status != "error":
                     self._status("closed")
+
+
+# What the decoder registry needs to know about this decoder.
+DECODER = DecoderCapabilities(
+    name="adsb",
+    decoder_class=AdsbDecoder,
+    needs_raw_iq=True,
+    required_demodulator=None,
+    demodulator_mode=None,
+    default_bandwidth=2000000,
+    supports_transmitter_config=False,
+    restart_on_params=["adsb_save_interval", "adsb_capture_messages"],
+    description="Manual 1090 MHz ADS-B receiver through readsb",
+)

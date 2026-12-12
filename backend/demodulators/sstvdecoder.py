@@ -32,6 +32,7 @@ except Exception:
     HAS_SETPROCTITLE = False
 
 from demodulators.basedecoderprocess import BaseDecoderProcess
+from demodulators.decoderspec import DecoderCapabilities
 from demodulators.dsp import Mixer
 from demodulators.sstvdsp import AudioResampler, ToneData
 
@@ -1425,3 +1426,17 @@ class SSTVDecoder(BaseDecoderProcess):
             self.data_queue.put(msg, block=False)
         except queue.Full:
             pass
+
+
+# What the decoder registry needs to know about this decoder.
+DECODER = DecoderCapabilities(
+    name="sstv",
+    decoder_class=SSTVDecoder,
+    needs_raw_iq=True,  # Receives IQ directly (integrated FM demod)
+    required_demodulator=None,  # Has integrated FM demodulator
+    demodulator_mode=None,
+    default_bandwidth=12500,  # 12.5 kHz for SSTV
+    supports_transmitter_config=True,  # SSTV now accepts satellite/transmitter metadata
+    restart_on_params=["sstv_mode"],
+    description="Slow-scan television image decoder (process-based with integrated FM demod)",
+)
