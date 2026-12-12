@@ -276,7 +276,9 @@ class FMDemodulator(threading.Thread):
                 b2, a2 = signal.butter(4, normalized_cutoff2, btype="low")
                 stages.append(((b2, a2), stage2_decimation))
 
-        return stages, total_decimation
+        # The stages multiply to less than total_decimation when it is not a multiple
+        # of 5 (12 at 2.4 MS/s gives 5 x 2), so report what they actually do.
+        return stages, int(np.prod([factor for _, factor in stages]))
 
     def _audio_cutoff(self, vfo_bandwidth):
         """Return the audio cutoff used by both playback and the hiss detector."""
