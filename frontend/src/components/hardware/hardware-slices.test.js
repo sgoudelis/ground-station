@@ -64,7 +64,7 @@ describe('hardware slices', () => {
         expect(payload.tracking_lead_seconds).toBe(3.5);
         expect(validateRotatorForm(payload, t).tracking_lead_seconds).toBeUndefined();
         expect(validateRotatorForm({...payload, tracking_lead_seconds: 10.1}, t).tracking_lead_seconds)
-            .toBe('rotator.validation.tracking_lead_range');
+            .toBe('hardware:rotator.validation.tracking_lead_range');
     });
 
     it('selects fetched SDRs and records local-device request failures', () => {
