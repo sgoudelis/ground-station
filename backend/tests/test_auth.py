@@ -18,6 +18,7 @@
 import asyncio
 import threading
 import time
+from datetime import timedelta
 
 import pytest
 import pytest_asyncio
@@ -25,6 +26,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from common import auth
+from common.loginthrottle import LOGIN_ATTEMPT_LIMIT, LOGIN_ATTEMPT_WINDOW_SECONDS
 from crud import preferences as preferencescrud
 from db import _create_engine
 from db.models import Base, Locations, Preferences, PreferenceScope
@@ -234,18 +236,140 @@ async def test_login_password_checks_are_limited_to_the_worker_count(
     assert most_active == auth.LOGIN_PASSWORD_CHECK_WORKERS
 
 
+async def _use_up_login_attempts(username, client_ip):
+    for _ in range(LOGIN_ATTEMPT_LIMIT):
+        reply = await auth.login(username, "wrong-password", client_ip=client_ip)
+        assert reply == {"success": False, "error": auth.INVALID_LOGIN_MESSAGE}
+
+
 @pytest.mark.asyncio
-async def test_login_does_not_reveal_a_locked_account(patch_auth_session):
+async def test_login_throttles_the_guessing_client_not_the_account(patch_auth_session):
     await auth.bootstrap_admin("admin", "password123")
-    for _ in range(auth._max_failed_logins):
-        await auth.login("admin", "wrong-password")
+    await _use_up_login_attempts("admin", "203.0.113.5")
 
-    locked_wrong = await auth.login("admin", "wrong-password")
-    locked_right = await auth.login("admin", "password123")
+    throttled = await auth.login("admin", "password123", client_ip="203.0.113.5")
+    elsewhere = await auth.login("admin", "password123", client_ip="198.51.100.7")
 
-    # Locked: the right password is refused too, with the reply a wrong one gets.
-    assert locked_wrong == {"success": False, "error": auth.INVALID_LOGIN_MESSAGE}
-    assert locked_right == {"success": False, "error": auth.INVALID_LOGIN_MESSAGE}
+    # The guessing address is refused even with the right password...
+    assert throttled["success"] is False
+    assert throttled["throttled"] is True
+    assert throttled["error"] == auth.TOO_MANY_LOGIN_ATTEMPTS_MESSAGE
+    assert 0 < throttled["retry_after"] <= LOGIN_ATTEMPT_WINDOW_SECONDS
+    # ...while the account's owner still signs in from another address.
+    assert elsewhere["success"] is True
+
+
+@pytest.mark.asyncio
+async def test_login_throttle_is_the_same_for_unknown_usernames(patch_auth_session):
+    await auth.bootstrap_admin("admin", "password123")
+    await _use_up_login_attempts("admin", "203.0.113.5")
+    await _use_up_login_attempts("nobody", "203.0.113.5")
+
+    real = await auth.login("admin", "wrong-password", client_ip="203.0.113.5")
+    unknown = await auth.login("nobody", "wrong-password", client_ip="203.0.113.5")
+
+    # Being throttled must not tell the client which of the two names exists.
+    assert real["throttled"] is True
+    assert {key: unknown[key] for key in ("success", "error", "throttled")} == {
+        key: real[key] for key in ("success", "error", "throttled")
+    }
+
+
+@pytest.mark.asyncio
+async def test_throttled_login_does_no_password_work(patch_auth_session, monkeypatch):
+    await auth.bootstrap_admin("admin", "password123")
+    await _use_up_login_attempts("admin", "203.0.113.5")
+    checks = []
+    monkeypatch.setattr(auth, "verify_password", lambda *args: checks.append(args) or False)
+
+    await auth.login("admin", "wrong-password", client_ip="203.0.113.5")
+
+    assert checks == []
+
+
+@pytest.mark.asyncio
+async def test_successful_login_clears_the_attempt_count(patch_auth_session):
+    await auth.bootstrap_admin("admin", "password123")
+    for _ in range(3):
+        for _ in range(LOGIN_ATTEMPT_LIMIT - 1):
+            await auth.login("admin", "wrong-password", client_ip="203.0.113.5")
+        reply = await auth.login("admin", "password123", client_ip="203.0.113.5")
+        assert reply["success"] is True
+
+
+@pytest.mark.asyncio
+async def test_wrong_passwords_from_many_addresses_never_lock_the_account(patch_auth_session):
+    await auth.bootstrap_admin("admin", "password123")
+    for index in range(LOGIN_ATTEMPT_LIMIT * 2):
+        await auth.login("admin", "wrong-password", client_ip=f"203.0.113.{index}")
+
+    reply = await auth.login("admin", "password123", client_ip="198.51.100.7")
+
+    assert reply["success"] is True
+    async with patch_auth_session() as session:
+        user = (await session.execute(select(auth.Users))).scalar_one()
+    assert (user.failed_login_count, user.locked_until) == (0, None)
+
+
+@pytest.mark.asyncio
+async def test_a_lock_left_on_the_account_does_not_block_sign_in(patch_auth_session):
+    # Set before this change, or by the API token dialog's own password counter.
+    await auth.bootstrap_admin("admin", "password123")
+    async with patch_auth_session() as session:
+        user = (await session.execute(select(auth.Users))).scalar_one()
+        user.failed_login_count = 3
+        user.locked_until = auth._utcnow() + timedelta(minutes=10)
+        await session.commit()
+
+    reply = await auth.login("admin", "password123", client_ip="198.51.100.7")
+
+    assert reply["success"] is True
+    async with patch_auth_session() as session:
+        user = (await session.execute(select(auth.Users))).scalar_one()
+    assert (user.failed_login_count, user.locked_until) == (0, None)
+
+
+@pytest.mark.asyncio
+async def test_attempts_refused_as_busy_do_not_count_toward_the_throttle(
+    patch_auth_session, monkeypatch
+):
+    await auth.bootstrap_admin("admin", "password123")
+    monkeypatch.setattr(auth, "LOGIN_PASSWORD_CHECK_LIMIT", 1)
+    release = threading.Event()
+    verify = auth.verify_password
+
+    def _held_verify(password, password_hash):
+        release.wait(5)
+        return verify(password, password_hash)
+
+    monkeypatch.setattr(auth, "verify_password", _held_verify)
+    holding = asyncio.create_task(auth.login("nobody", "password123", client_ip="192.0.2.1"))
+    await asyncio.sleep(0.05)  # the one slot is now taken
+    busy = [
+        await auth.login("admin", "wrong-password", client_ip="203.0.113.5")
+        for _ in range(LOGIN_ATTEMPT_LIMIT)
+    ]
+    release.set()
+    await holding
+
+    assert all(reply.get("busy") for reply in busy)
+    # None of those used up an attempt, so the client still has all of them.
+    await _use_up_login_attempts("admin", "203.0.113.5")
+
+
+@pytest.mark.asyncio
+async def test_parallel_login_attempts_cannot_exceed_the_limit(patch_auth_session):
+    await auth.bootstrap_admin("admin", "password123")
+
+    replies = await asyncio.gather(
+        *(
+            auth.login("admin", "wrong-password", client_ip="203.0.113.5")
+            for _ in range(LOGIN_ATTEMPT_LIMIT * 3)
+        )
+    )
+
+    checked = [reply for reply in replies if not reply.get("throttled")]
+    assert len(checked) == LOGIN_ATTEMPT_LIMIT
 
 
 @pytest.mark.asyncio
