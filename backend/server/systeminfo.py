@@ -51,7 +51,8 @@ def start_system_info_emitter(sio, background_tasks: Set[asyncio.Task]) -> async
 
                 await asyncio.sleep(interval)
             except asyncio.CancelledError:
-                break
+                # Shutdown cancels this task; let it finish as cancelled.
+                raise
             except Exception as e:
                 logger.error(f"System info emitter error: {e}")
                 await asyncio.sleep(interval)
