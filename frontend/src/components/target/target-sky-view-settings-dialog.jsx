@@ -186,8 +186,8 @@ function TargetSkyViewSettingsDialog({ updateBackend }) {
                         })}
                     >
                         <ToggleRowWithDescription
-                            label={t('map_settings.enable_map_dragging', { defaultValue: 'Enable map dragging' })}
-                            description={t('map_settings.enable_map_dragging_desc', {
+                            label={t('common:map_settings.enable_map_dragging', { defaultValue: 'Enable map dragging' })}
+                            description={t('common:map_settings.enable_map_dragging_desc', {
                                 defaultValue: 'Allow click-and-drag panning directly in the view.',
                             })}
                             checked={draftInteraction.enableDragging}
@@ -199,8 +199,8 @@ function TargetSkyViewSettingsDialog({ updateBackend }) {
                             }}
                         />
                         <ToggleRowWithDescription
-                            label={t('map_settings.enable_map_zooming', { defaultValue: 'Enable map zooming' })}
-                            description={t('map_settings.enable_map_zooming_desc', {
+                            label={t('common:map_settings.enable_map_zooming', { defaultValue: 'Enable map zooming' })}
+                            description={t('common:map_settings.enable_map_zooming_desc', {
                                 defaultValue: 'Allow wheel and pinch zoom gestures in the view.',
                             })}
                             checked={draftInteraction.enableZooming}
@@ -236,7 +236,7 @@ function TargetSkyViewSettingsDialog({ updateBackend }) {
                             />
                         ) : null}
                         <CapsButton variant="outlined" onClick={handleClose}>
-                            {t('close', { defaultValue: 'Close' })}
+                            {t('common:close', { defaultValue: 'Close' })}
                         </CapsButton>
                         <CapsButton
                             variant="contained"

@@ -428,7 +428,7 @@ const ZoomInButton = React.memo(function ZoomInButton() {
     };
 
     return (
-        <Fab size="small" color="primary" aria-label={t('map_controls.zoom_in', {defaultValue: 'Zoom in'})} onClick={handleClick}>
+        <Fab size="small" color="primary" aria-label={t('earthview:map_controls.zoom_in', {defaultValue: 'Zoom in'})} onClick={handleClick}>
             <ZoomInIcon/>
         </Fab>
     );
@@ -443,7 +443,7 @@ const ZoomOutButton = React.memo(function ZoomOutButton() {
     };
 
     return (
-        <Fab size="small" color="primary" aria-label={t('map_controls.zoom_out', {defaultValue: 'Zoom out'})} onClick={handleClick}>
+        <Fab size="small" color="primary" aria-label={t('earthview:map_controls.zoom_out', {defaultValue: 'Zoom out'})} onClick={handleClick}>
             <ZoomOutIcon/>
         </Fab>
     );
@@ -1157,7 +1157,7 @@ const TargetMapCompositeView = ({}) => {
                     onToggleFullscreen={handleToggleNonSatelliteFullscreen}
                     fullscreen={nonSatelliteFullscreen}
                     fullscreenLabel={t('map_controls.go_fullscreen', { defaultValue: 'Go fullscreen' })}
-                    exitFullscreenLabel={t('map_controls.exit_fullscreen', { defaultValue: 'Exit fullscreen' })}
+                    exitFullscreenLabel={t('earthview:map_controls.exit_fullscreen', { defaultValue: 'Exit fullscreen' })}
                     showZoomButtons={!targetViewEnableZooming}
                 />
                 <Box sx={{ width: '100%', flex: 1, minHeight: 0 }}>

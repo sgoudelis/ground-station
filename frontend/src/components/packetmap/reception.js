@@ -34,13 +34,13 @@ export function aircraftReceptionAt(times, cursor) {
 
 export function aircraftReceptionLabel(reception, t) {
     const minutes = Math.floor(reception.age / 60000);
-    if (reception.status === 'upcoming') return t('packet_map.reception.upcoming', 'Not yet seen');
-    if (reception.status === 'receiving') return t('packet_map.reception.receiving', 'Receiving');
-    if (reception.status === 'lost') return t('packet_map.reception.lost', {
+    if (reception.status === 'upcoming') return t('navigation:packet_map.reception.upcoming', 'Not yet seen');
+    if (reception.status === 'receiving') return t('navigation:packet_map.reception.receiving', 'Receiving');
+    if (reception.status === 'lost') return t('navigation:packet_map.reception.lost', {
         defaultValue: 'Signal lost · {{minutes}}m ago', minutes,
     });
-    if (reception.status === 'expired') return t('packet_map.reception.expired', {
+    if (reception.status === 'expired') return t('navigation:packet_map.reception.expired', {
         defaultValue: 'Last seen · {{minutes}}m ago', minutes,
     });
-    return t('packet_map.reception.unknown', 'No position');
+    return t('navigation:packet_map.reception.unknown', 'No position');
 }

@@ -131,7 +131,7 @@ export function validateRotatorForm(formValues, t) {
     } else if (Number.isNaN(Number(formValues.tracking_lead_seconds))) {
         validationErrors.tracking_lead_seconds = t("shared.must_be_number");
     } else if (Number(formValues.tracking_lead_seconds) < 0 || Number(formValues.tracking_lead_seconds) > 10) {
-        validationErrors.tracking_lead_seconds = t("rotator.validation.tracking_lead_range", {
+        validationErrors.tracking_lead_seconds = t("hardware:rotator.validation.tracking_lead_range", {
             defaultValue: "Tracking lead must be between 0 and 10 seconds",
         });
     }

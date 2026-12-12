@@ -113,7 +113,7 @@ const SatelliteGroupDropdown = ({ onSatelliteSelect, disabled = false }) => {
                 onChange={handleGroupChange}
                 label={t('satellite_selector.satellite_group', { defaultValue: 'Satellite Group' })}
             >
-                <ListSubheader>{t('satellite_selector.user_groups', { defaultValue: 'User Groups' })}</ListSubheader>
+                <ListSubheader>{t('earthview:satellite_selector.user_groups', { defaultValue: 'User Groups' })}</ListSubheader>
                 {satGroups.filter(group => group.type === 'user').length === 0 ? (
                     <MenuItem disabled value="">
                         {t('satellite_selector.none_created', { defaultValue: 'None created' })}
