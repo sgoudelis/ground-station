@@ -921,6 +921,7 @@ class BPSKDecoder(BaseDecoderProcess):
                         sdr_rate = iq_message.get("sample_rate")
 
                         if samples is None or len(samples) == 0:
+                            self._prepare_decimation(iq_message)
                             continue
 
                         # Update sample count
@@ -936,6 +937,7 @@ class BPSKDecoder(BaseDecoderProcess):
                         vfo_state_dict = vfo_states.get(self.vfo)
 
                         if not vfo_state_dict or not vfo_state_dict.get("active", False):
+                            self._reset_decimation()
                             continue  # VFO not active, skip
 
                         # Cache VFO state for metadata purposes
@@ -950,6 +952,7 @@ class BPSKDecoder(BaseDecoderProcess):
                         )
 
                         if not is_in_band:
+                            self._reset_decimation()
                             # VFO is outside SDR bandwidth - enter sleeping state
                             with self.stats_lock:
                                 self.stats["samples_dropped_out_of_band"] += len(samples)
@@ -994,6 +997,9 @@ class BPSKDecoder(BaseDecoderProcess):
                                     "sdr_center_mhz": round(sdr_center / 1e6, 3),
                                 },
                             )
+
+                        # Do not filter across receiver gaps or missing subscriber chunks.
+                        self._prepare_decimation(iq_message)
 
                         # Initialize on first message
                         if self.sdr_sample_rate is None:

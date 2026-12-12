@@ -561,6 +561,7 @@ class APRSDecoder(BaseDecoderProcess):
                             vfo_center, sdr_center, sdr_rate
                         )
                         if not in_band:
+                            self._reset_decimation()
                             with self.stats_lock:
                                 self.stats["samples_dropped_out_of_band"] += len(samples)
                             if not self.is_sleeping:
@@ -575,6 +576,7 @@ class APRSDecoder(BaseDecoderProcess):
                                     },
                                 )
                         else:
+                            self._prepare_decimation(iq_message)
                             if self.is_sleeping:
                                 self.is_sleeping = False
                                 self.sleep_reason = None
@@ -601,6 +603,12 @@ class APRSDecoder(BaseDecoderProcess):
                                 )
                             if chunks_processed % 100 == 0:
                                 self._monitor_shared_memory()
+                    elif samples is None or len(samples) == 0:
+                        # Empty chunks can carry a gap marker without losing continuity
+                        # when they are just empty, consecutive pieces of the stream.
+                        self._prepare_decimation(iq_message)
+                    else:
+                        self._reset_decimation()
 
                 now = time.time()
                 if now - last_resource_time >= 2.0:

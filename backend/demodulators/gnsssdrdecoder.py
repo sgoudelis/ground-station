@@ -1485,6 +1485,7 @@ class GNSSSdrDecoder(BaseDecoderProcess):
 
                 samples = iq_message.get("samples")
                 if samples is None or len(samples) == 0:
+                    self._prepare_decimation(iq_message)
                     continue
 
                 sdr_center = float(
@@ -1493,12 +1494,14 @@ class GNSSSdrDecoder(BaseDecoderProcess):
                 sdr_rate = float(iq_message.get("sample_rate") or self.sdr_sample_rate or 0.0)
                 if sdr_rate <= 0:
                     self._translation_phase_rad = 0.0
+                    self._reset_decimation()
                     continue
 
                 vfo_states = iq_message.get("vfo_states", {})
                 vfo_state_dict = vfo_states.get(self.vfo)
                 if not vfo_state_dict or not vfo_state_dict.get("active", False):
                     self._translation_phase_rad = 0.0
+                    self._reset_decimation()
                     continue
 
                 self.cached_vfo_state = vfo_state_dict
@@ -1510,6 +1513,7 @@ class GNSSSdrDecoder(BaseDecoderProcess):
                     # No samples from this interval reach GNSS-SDR, so the
                     # next admitted chunk starts a new mixer phase segment.
                     self._translation_phase_rad = 0.0
+                    self._reset_decimation()
                     with self.stats_lock:
                         self.stats["iq_chunks_in"] += 1
                         self.stats["samples_in"] += len(samples)
@@ -1521,6 +1525,7 @@ class GNSSSdrDecoder(BaseDecoderProcess):
                     self.sdr_sample_rate = sdr_rate
                     self.sdr_center_freq = sdr_center
 
+                self._prepare_decimation(iq_message)
                 centered = self._frequency_translate(samples, vfo_center - sdr_center, sdr_rate)
                 decimated = self._decimate_iq(centered)
 
