@@ -7,41 +7,86 @@ from unittest.mock import Mock
 import numpy as np
 import pytest
 
+pytestmark = pytest.mark.unit
+
 # The remote transport hands samples over in pieces of this size, unrelated to the chunk size.
 PIECE = 714
 
 
 def _run_remote_worker(
-    monkeypatch, on_read, initial=None, set_frequency=None, on_setup=None, on_activate=None
+    monkeypatch,
+    on_read,
+    initial=None,
+    set_frequency=None,
+    on_setup=None,
+    on_activate=None,
+    on_deactivate=None,
+    on_close=None,
 ):
     """Run the remote worker against a fake device that streams a sample counter.
 
     `on_read(count, configs, stopped)` is called before each read. `set_frequency(value)`
     may raise to refuse a tune. `on_setup(count)` may raise to refuse the count-th stream
     setup, and `on_activate(count)` may raise or return an error code for the count-th
-    activation. Returns the demodulator chunks, the worker's messages and the ordered
-    event log.
+    activation. Stop and close callbacks can refuse cleanup before it takes effect.
+    Returns the demodulator chunks, worker messages and ordered event log.
     """
     worker = importlib.import_module("workers.soapysdrremoteworker")
     stopped = threading.Event()
     configs, messages, demod_queue = queue.Queue(), queue.Queue(), queue.Queue()
     events, closed, reads = [], [], []
     position = [0]
-    setups, activations = [], []
+    setups, activations, deactivations, closures = [], [], [], []
+    streams, live, active, channel_states = {}, set(), set(), {}
+
+    def channel_state(channel):
+        # Every channel starts with independent defaults. Switching streams must
+        # configure those defaults before claiming the previous channel's tuning.
+        return channel_states.setdefault(
+            channel,
+            {
+                "sample_rate": 30e3,
+                "frequency": 90e6,
+                "gain": 0,
+                "agc": True,
+                "antenna": "DEFAULT",
+                "ppm_error": 0,
+            },
+        )
 
     def setup_stream(_direction, _format, channels, args):
         setups.append(1)
         if on_setup is not None:
             on_setup(len(setups))
+        if live:
+            if len(setups) >= 6:
+                stopped.set()
+            raise RuntimeError("device permits only one allocated stream")
         stream = object()
+        streams[stream] = channels[0] if channels else 0
+        live.add(stream)
         events.append(("open", list(channels), dict(args)))
         return stream
 
-    def activate_stream(_stream):
+    def activate_stream(stream):
         activations.append(1)
-        return on_activate(len(activations)) if on_activate is not None else 0
+        code = on_activate(len(activations)) if on_activate is not None else 0
+        if code == 0:
+            active.add(stream)
+        return code
+
+    def deactivate_stream(stream):
+        deactivations.append(1)
+        if on_deactivate is not None:
+            on_deactivate(len(deactivations))
+        active.discard(stream)
 
     def close_stream(stream):
+        closures.append(1)
+        if on_close is not None:
+            on_close(len(closures))
+        active.discard(stream)
+        live.remove(stream)
         closed.append(stream)
         events.append(("close",))
 
@@ -52,7 +97,9 @@ def _run_remote_worker(
             # Bound the test: a worker that keeps failing must fail, not hang.
             stopped.set()
         # Reading a closed stream is a use of a released native handle.
-        assert stream is not None and stream not in closed
+        assert stream is not None and stream in live and stream in active
+        channel = streams[stream]
+        events.append(("read", channel, dict(channel_state(channel))))
         # Like the driver: return at most one piece and keep the rest for the next read.
         taken = min(count, PIECE)
         buffers[0][:taken] = np.arange(position[0], position[0] + taken)
@@ -60,32 +107,50 @@ def _run_remote_worker(
         return SimpleNamespace(ret=taken)
 
     receiver = Mock()
-    receiver.rate = 15e3
-    receiver.frequency = 0.0
 
-    def tune_device(_direction, _channel, value):
+    def tune_device(_direction, channel, value):
         if set_frequency is not None:
             set_frequency(value)
-        receiver.frequency = value
+        channel_state(channel)["frequency"] = value
 
-    def set_rate(_direction, _channel, rate):
+    def set_rate(_direction, channel, rate):
         events.append(("rate", rate))
-        receiver.rate = rate
+        channel_state(channel)["sample_rate"] = rate
+
+    def set_gain(_direction, channel, *args):
+        key = "gain" if len(args) == 1 else args[0]
+        channel_state(channel)[key] = args[-1]
+
+    def set_gain_mode(_direction, channel, enabled):
+        channel_state(channel)["agc"] = enabled
+
+    def set_antenna(_direction, channel, name):
+        channel_state(channel)["antenna"] = name
+
+    def set_correction(_direction, channel, value):
+        channel_state(channel)["ppm_error"] = value
 
     receiver.setSampleRate = set_rate
-    receiver.getSampleRate = lambda *_args: receiver.rate
+    receiver.getSampleRate = lambda _direction, channel: channel_state(channel)["sample_rate"]
     receiver.setFrequency = tune_device
-    receiver.getFrequency = lambda *_args: receiver.frequency
+    receiver.getFrequency = lambda _direction, channel: channel_state(channel)["frequency"]
     receiver.getDriverKey = lambda: "remote"
     receiver.getHardwareKey = lambda: "HackRF One"
     receiver.getSettingInfo = lambda: []
-    receiver.getGain = lambda *_args: 20
+    receiver.setGain = set_gain
+    receiver.getGain = lambda _direction, channel: channel_state(channel)["gain"]
+    receiver.setGainMode = set_gain_mode
+    receiver.getGainMode = lambda _direction, channel: channel_state(channel)["agc"]
+    receiver.setAntenna = set_antenna
+    receiver.getAntenna = lambda _direction, channel: channel_state(channel)["antenna"]
+    receiver.setFrequencyCorrection = set_correction
     receiver.hasDCOffsetMode = lambda *_args: False
     receiver.listBandwidths = lambda *_args: []
     receiver.getBandwidth = lambda *_args: 0
     receiver.getStreamMTU = lambda _stream: PIECE
     receiver.setupStream = setup_stream
     receiver.activateStream = activate_stream
+    receiver.deactivateStream = deactivate_stream
     receiver.closeStream = close_stream
     receiver.readStream = read
     soapy = SimpleNamespace(Device=lambda _args: receiver, errToStr=lambda _code: "ERROR")
@@ -318,3 +383,130 @@ def test_remote_worker_closes_the_stream_before_the_shutdown_pause(monkeypatch):
 
     # The device must not keep streaming, unread, through the pause.
     assert events.index(("close",)) < events.index(("sleep", 0.5))
+
+
+@pytest.mark.parametrize("operation", ["retune", "channel", "shutdown"])
+def test_deactivation_failure_still_closes_the_handle(monkeypatch, operation):
+    pytest.importorskip("SoapySDR")
+
+    def refuse_first_stop(count):
+        if count == 1:
+            raise RuntimeError("transient deactivation failure")
+
+    def on_read(count, configs, stopped):
+        if operation == "shutdown":
+            stopped.set()
+        elif count == 1:
+            configs.put({"center_freq": 200e6} if operation == "retune" else {"channel": 1})
+        elif count == 8:
+            stopped.set()
+
+    chunks, messages, events = _run_remote_worker(
+        monkeypatch, on_read, on_deactivate=refuse_first_stop
+    )
+
+    assert not [item for item in messages if item["type"] in ("error", "config-failed")]
+    stream_events = [event[0] for event in events if event[0] in ("open", "close")]
+    assert stream_events == (
+        ["open", "close"] if operation == "shutdown" else ["open", "close", "open", "close"]
+    )
+    assert events.index(("close",)) < events.index(("sleep", 0.5))
+    if operation != "shutdown":
+        assert len(chunks) == 4
+        assert chunks[-1]["center_freq"] == (200e6 if operation == "retune" else 100e6)
+
+
+def test_transient_close_failure_is_retried_before_opening_a_replacement(monkeypatch):
+    pytest.importorskip("SoapySDR")
+
+    def refuse_first_close(count):
+        if count == 1:
+            raise RuntimeError("transient close failure")
+
+    def on_read(count, configs, stopped):
+        if count in (1, 3):
+            configs.put({"center_freq": 200e6})
+        elif count == 8:
+            stopped.set()
+
+    chunks, messages, events = _run_remote_worker(monkeypatch, on_read, on_close=refuse_first_close)
+
+    assert [item["type"] for item in messages].count("config-failed") == 1
+    assert not [item for item in messages if item["type"] == "error"]
+    assert [chunk["center_freq"] for chunk in chunks] == [100e6, 100e6, 200e6, 200e6]
+    stream_events = [event[0] for event in events if event[0] in ("open", "close")]
+    assert stream_events == ["open", "close", "open", "close", "open", "close"]
+
+
+def test_switching_independent_channels_applies_settings_before_capture(monkeypatch):
+    pytest.importorskip("SoapySDR")
+
+    def on_read(count, configs, stopped):
+        if count == 1:
+            configs.put({"channel": 1})
+        elif count == 8:
+            stopped.set()
+
+    chunks, messages, events = _run_remote_worker(
+        monkeypatch,
+        on_read,
+        initial={
+            "channel": 0,
+            "gain": 30,
+            "antenna": "RX",
+            "soapy_agc": False,
+            "ppm_error": 2.5,
+            "sdr_settings": {"gains": {"LNA": 12}},
+        },
+    )
+
+    # Channel 1 starts at 90 MHz / 30 kS/s with AGC enabled and zero gain.
+    # Each real read must agree with the 100 MHz / 15 kS/s chunk metadata.
+    captures = [event[2] for event in events if event[0] == "read" and event[1] == 1]
+    assert captures
+    for state in captures:
+        assert state == {
+            "frequency": 100e6,
+            "sample_rate": 15e3,
+            "gain": 30,
+            "agc": False,
+            "antenna": "RX",
+            "ppm_error": 2.5,
+            "LNA": 12,
+        }
+    assert all(chunk["center_freq"] == chunk["rf_center_freq_hz"] == 100e6 for chunk in chunks)
+    assert all(chunk["sample_rate"] == 15e3 for chunk in chunks)
+    assert not [item for item in messages if item["type"] in ("error", "config-failed")]
+
+
+def test_failed_channel_tune_preserves_the_new_channels_measured_state(monkeypatch):
+    pytest.importorskip("SoapySDR")
+    tunes = []
+
+    def refuse_channel_tune(value):
+        tunes.append(value)
+        if len(tunes) == 2:
+            raise RuntimeError("channel tune refused")
+
+    def on_read(count, configs, stopped):
+        if count == 1:
+            configs.put({"channel": 1})
+        elif count == 3:
+            configs.put({"gain": 30})
+        elif count == 8:
+            stopped.set()
+
+    chunks, messages, events = _run_remote_worker(
+        monkeypatch, on_read, initial={"channel": 0}, set_frequency=refuse_channel_tune
+    )
+
+    # The refused tune leaves channel 1 at 90 MHz. An unrelated update retries
+    # the requested tuning on that channel, without selecting channel 0 again.
+    assert [chunk["center_freq"] for chunk in chunks] == [100e6, 90e6, 100e6, 100e6]
+    assert [chunk["rf_center_freq_hz"] for chunk in chunks] == [100e6, 90e6, 100e6, 100e6]
+    assert [event[1] for event in events if event[0] == "open"] == [[0], [1], [1]]
+    last_capture = [event[2] for event in events if event[0] == "read"][-1]
+    assert last_capture["gain"] == 30
+    assert last_capture["agc"] is False
+    assert [item["type"] for item in messages].count("config-failed") == 1
+    assert not [item for item in messages if item["type"] == "error"]
