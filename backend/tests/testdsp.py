@@ -11,9 +11,10 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from scipy import signal
 
 import demodulators.dsp
-from demodulators.dsp import Mixer
+from demodulators.dsp import Decimator, Mixer
 
 pytestmark = pytest.mark.unit
 
@@ -130,3 +131,74 @@ def test_the_module_imports_only_the_standard_library_numpy_and_scipy():
             imported.add(node.module.split(".")[0] if node.level == 0 else ".")
 
     assert imported <= allowed, sorted(imported - allowed)
+
+
+# Chunk lengths: empty, shorter than the factor, longer, and not multiples of it.
+CHUNKS = [0, 1, 2, 30, 607, 0, 4097, 3, 10_000, 1_000_000]
+
+
+def decimate_in_chunks(decimator, samples):
+    pieces, start = [], 0
+    for length in CHUNKS:
+        pieces.append(decimator.process(samples[start : start + length]))
+        start += length
+    return np.concatenate(pieces)
+
+
+@pytest.mark.parametrize("tap_count", [1, 2, 101, 1001])
+@pytest.mark.parametrize("factor", [1, 2, 3, 31, 50])
+def test_decimating_in_chunks_matches_filtering_the_whole_stream(tap_count, factor):
+    taps = signal.firwin(tap_count, 0.8 / factor) if tap_count > 1 else np.array([0.7])
+    samples = noise(25_000)
+    expected = signal.lfilter(taps, 1, samples)[::factor]
+
+    decimated = decimate_in_chunks(Decimator(taps, factor), samples)
+
+    assert decimated.dtype == np.complex64
+    assert len(decimated) == len(expected)
+    assert np.max(np.abs(decimated - expected)) < 1e-5 * np.max(np.abs(expected))
+
+
+def test_reset_starts_a_new_stream():
+    taps = signal.firwin(101, 0.02)
+    decimator = Decimator(taps, 31)
+    decimator.process(noise(1000, seed=2))
+    samples = noise(5000)
+
+    decimator.reset()
+
+    np.testing.assert_array_equal(decimator.process(samples), Decimator(taps, 31).process(samples))
+
+
+def test_real_input_is_filtered_as_complex():
+    taps = signal.firwin(31, 0.1)
+    samples = np.random.default_rng(3).standard_normal(1000)
+
+    decimated = Decimator(taps, 5).process(samples)
+
+    assert decimated.dtype == np.complex64
+    np.testing.assert_allclose(decimated, signal.lfilter(taps, 1, samples)[::5], rtol=0, atol=1e-6)
+
+
+@pytest.mark.parametrize("tap_count, factor", [(81, 2), (1001, 3), (1001, 31)])
+def test_the_matrix_form_gives_the_same_output_in_small_blocks(monkeypatch, tap_count, factor):
+    monkeypatch.setattr(Decimator, "MATRIX_ENTRIES", 50)
+    taps = signal.firwin(tap_count, 0.8 / factor)
+    samples = noise(25_000)
+    expected = signal.lfilter(taps, 1, samples)[::factor]
+
+    decimated = decimate_in_chunks(Decimator(taps, factor), samples)
+
+    assert np.max(np.abs(decimated - expected)) < 1e-5 * np.max(np.abs(expected))
+
+
+def test_the_matrix_form_is_used_from_a_factor_of_two(monkeypatch):
+    def refuse(*args):
+        raise AssertionError("not expected for this factor")
+
+    taps, samples = signal.firwin(31, 0.1), noise(1000)
+    monkeypatch.setattr(Decimator, "_filter_kept_samples", refuse)
+    Decimator(taps, 1).process(samples)
+    monkeypatch.undo()
+    monkeypatch.setattr(Decimator, "_filter_every_sample", refuse)
+    Decimator(taps, 2).process(samples)

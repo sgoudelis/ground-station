@@ -69,3 +69,79 @@ class Mixer:
         oscillator = (starts.astype(np.complex64)[:, None] * self._steps).reshape(-1)[:count]
         self.phase = float((self.phase + step * count) % TWO_PI)
         return np.multiply(samples, oscillator, dtype=np.complex64)
+
+
+class Decimator:
+    """Low-pass filter complex samples and keep every ``factor``-th one, chunk by chunk.
+
+    The output is the same as ``scipy.signal.lfilter(taps, 1, stream)[::factor]`` run over
+    the whole stream at once: the input history and the position of the next kept sample
+    carry over from one chunk to the next.
+
+    From a factor of ``MATRIX_FROM_FACTOR`` up, only the kept samples are computed, as one
+    matrix product per block of output (the polyphase form). At a factor of 1 there is
+    nothing to skip and that product has a single column, so it moves more memory than it
+    saves work, and plain convolution of every input sample is faster.
+    """
+
+    MATRIX_FROM_FACTOR = 2
+    # Size of the matrix product's result per block, about 8 MB of complex64.
+    MATRIX_ENTRIES = 1 << 20
+
+    def __init__(self, taps, factor):
+        self.taps = np.asarray(taps, dtype=np.float32)
+        self.factor = int(factor)
+        rows = -(-len(self.taps) // self.factor)
+        padded = np.zeros(rows * self.factor, dtype=np.float32)
+        padded[: len(self.taps)] = self.taps
+        # Row j holds taps j * factor to (j + 1) * factor - 1, last first.
+        self._matrix = padded.reshape(rows, self.factor)[:, ::-1].astype(np.complex64)
+        self.reset()
+
+    def reset(self):
+        """Forget the input history, for a new stream."""
+        # The input before the first kept sample that its filter needs, for either form.
+        self._history = np.zeros(self._matrix.size - 1, dtype=np.complex64)
+        self._next = 0  # Index in the next chunk of the first sample to keep.
+
+    def process(self, samples):
+        """Return the kept samples of the filtered chunk, as complex64."""
+        samples = np.asarray(samples, dtype=np.complex64)
+        data = np.concatenate((self._history, samples))
+        first = len(self._history) + self._next  # Index in data of the first sample to keep.
+        count = len(range(self._next, len(samples), self.factor))
+        self._next = (self._next - len(samples)) % self.factor
+        self._history = data[len(data) - len(self._history) :]
+        if not count:
+            return np.zeros(0, dtype=np.complex64)
+        if self.factor < self.MATRIX_FROM_FACTOR:
+            return self._filter_every_sample(data, first)
+        return self._filter_kept_samples(data, first, count)
+
+    def _filter_every_sample(self, data, first):
+        window = data[first - (len(self.taps) - 1) :]
+        return np.convolve(window, self.taps, mode="valid")[:: self.factor]
+
+    def _filter_kept_samples(self, data, first, count):
+        # Input row r is the factor samples from start + r * factor. Output m is the sum
+        # over the matrix rows j of row j times input row m + rows - 1 - j. One product
+        # gives every matrix row against every input row, and each output is the sum
+        # along one diagonal of it.
+        rows, factor = self._matrix.shape
+        start = first - self._matrix.size + 1
+        block = max(1, self.MATRIX_ENTRIES // rows)
+        out = np.empty(count, dtype=np.complex64)
+        for done in range(0, count, block):
+            size = min(block, count - done)
+            width = size + rows - 1
+            begin = start + done * factor
+            inputs = data[begin : begin + width * factor].reshape(width, factor)
+            products = self._matrix @ inputs.T
+            # products[j, m + rows - 1 - j] for every j and m, without a loop over j.
+            diagonals = np.lib.stride_tricks.as_strided(
+                products.reshape(-1)[rows - 1 :],
+                shape=(rows, size),
+                strides=((width - 1) * products.itemsize, products.itemsize),
+            )
+            out[done : done + size] = diagonals.sum(axis=0)
+        return out

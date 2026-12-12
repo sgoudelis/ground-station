@@ -27,6 +27,7 @@ except Exception:  # pragma: no cover - optional runtime dependency
     zmq = None
 
 from demodulators.basedecoderprocess import BaseDecoderProcess
+from demodulators.dsp import Decimator
 from demodulators.gnssmonitorudp import GnssUdpMonitorReceiver
 from telemetry.parser import TelemetryParser
 
@@ -394,7 +395,8 @@ class GNSSSdrDecoder(BaseDecoderProcess):
         transition = max(50_000.0, cutoff * 0.1)
         numtaps = int(sample_rate / transition) | 1
         numtaps = min(numtaps, 1001)
-        return sp_signal.firwin(numtaps, cutoff, fs=sample_rate)
+        # The decimator carries its filter history and sample position across chunks.
+        return Decimator(sp_signal.firwin(numtaps, cutoff, fs=sample_rate), decimation_factor)
 
     def _configure_sample_rate_path(self, sdr_rate: float, vfo_bandwidth: float) -> None:
         # Prefer an integer decimation path for predictable, low-overhead runtime behavior.
@@ -419,8 +421,8 @@ class GNSSSdrDecoder(BaseDecoderProcess):
     def _decimate_iq(self, samples: np.ndarray) -> np.ndarray:
         if self.decimation_factor <= 1:
             return samples
-        filtered = sp_signal.lfilter(self.decimation_filter, 1, samples)
-        return filtered[:: self.decimation_factor]
+        assert self.decimation_filter is not None
+        return self.decimation_filter.process(samples)
 
     def _enabled_signal_ids(self):
         signal_ids = []

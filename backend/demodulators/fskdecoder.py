@@ -90,7 +90,7 @@ from scipy import signal  # noqa: E402
 from constants import AX25_FRAMINGS, FramingType  # noqa: E402
 from demodulators.basedecoderprocess import BaseDecoderProcess  # noqa: E402
 from demodulators.deframerfactory import create_fsk_deframer  # noqa: E402
-from demodulators.dsp import Mixer  # noqa: E402
+from demodulators.dsp import Decimator, Mixer  # noqa: E402
 from telemetry.parser import TelemetryParser  # noqa: E402
 
 
@@ -631,7 +631,7 @@ class FSKDecoder(BaseDecoderProcess):
         return self.mixer.shift(samples, -offset_freq, sample_rate)
 
     def _design_decimation_filter(self, decimation_factor, bandwidth, sample_rate):
-        """Design low-pass filter for decimation."""
+        """Design the low-pass filter and return a decimator that applies it chunk by chunk."""
         # Cutoff at bandwidth/2 (Nyquist for target bandwidth)
         cutoff = bandwidth / 2
         # Transition band: 10% of bandwidth
@@ -640,17 +640,16 @@ class FSKDecoder(BaseDecoderProcess):
         numtaps = int(sample_rate / transition) | 1  # Ensure odd
         if numtaps > 1001:  # Limit filter length
             numtaps = 1001
-        return signal.firwin(numtaps, cutoff, fs=sample_rate)
+        return Decimator(signal.firwin(numtaps, cutoff, fs=sample_rate), decimation_factor)
 
     def _decimate_iq(self, samples, decimation_factor):
         """Decimate IQ samples with filtering."""
         if decimation_factor == 1:
             return samples
 
-        # Apply low-pass filter
-        filtered = signal.lfilter(self.decimation_filter, 1, samples)
-        # Decimate
-        return filtered[::decimation_factor]
+        # The decimator carries its filter history and sample position across chunks.
+        assert self.decimation_filter is not None
+        return self.decimation_filter.process(samples)
 
     def _should_accept_packet(self, payload, callsigns):
         """FSK-family decoders require valid callsigns"""
