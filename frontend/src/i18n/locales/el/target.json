@@ -12,10 +12,7 @@
     "map_settings": "Ρυθμίσεις χάρτη",
     "go_home": "Μετάβαση στο σπίτι",
     "go_to_center": "Μετάβαση στο κέντρο του χάρτη",
-    "go_fullscreen": "Πλήρης οθόνη",
-    "exit_fullscreen": "Εξοδος από πλήρη οθόνη",
-    "zoom_in": "Μεγέθυνση",
-    "zoom_out": "Σμίκρυνση"
+    "go_fullscreen": "Πλήρης οθόνη"
   },
   "next_passes": {
     "status": "Κατάσταση",

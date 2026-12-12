@@ -491,15 +491,15 @@ const MapSettingsIsland = ({ initialLockOnTarget, initialEnableMapDragging, init
                 <SectionBlock
                     title={showMapEngineSelector
                         ? t('map_settings.section_base_map', { defaultValue: 'Base Map' })
-                        : t('view_settings.map_preferences', { defaultValue: 'Map preferences' })}
+                        : t('target:view_settings.map_preferences', { defaultValue: 'Map preferences' })}
                     subtitle={
                         isPlanetariumEngine
-                            ? t('view_settings.sky_interaction_description', {
+                            ? t('target:view_settings.sky_interaction_description', {
                                 defaultValue: 'Control pointer interaction inside the sky view.',
                             })
                             : (showMapEngineSelector
                                 ? t('map_settings.section_base_map_desc', { defaultValue: 'Choose a basemap and projection.' })
-                                : t('view_settings.map_preferences_description', {
+                                : t('target:view_settings.map_preferences_description', {
                                     defaultValue: 'Choose a basemap and control direct map interaction.',
                                 }))
                     }

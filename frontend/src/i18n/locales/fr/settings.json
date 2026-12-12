@@ -478,10 +478,6 @@
     "ui_library_for_component_based_interfaces": "Bibliothèque d'interface pour les applications à composants.",
     "vendor_neutral_sdr_support_library": "Bibliothèque de prise en charge SDR neutre vis-à-vis du fournisseur."
   },
-  "map_controls": {
-    "zoom_in": "Zoom dans",
-    "zoom_out": "Zoom arrière"
-  },
   "browser_features_card": {
     "canvas_transfer_to_worker": "Transfert Canvas vers Worker",
     "browser_features_diagnostics": "Fonctions et diagnostics du navigateur",

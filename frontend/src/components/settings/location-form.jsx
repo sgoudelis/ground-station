@@ -969,10 +969,10 @@ const LocationPage = ({
                 zIndex: 500,
             }}
         >
-            <Fab size="small" color="primary" aria-label={t('map_controls.zoom_in', { defaultValue: 'Zoom in' })} onClick={handleZoomIn}>
+            <Fab size="small" color="primary" aria-label={t('earthview:map_controls.zoom_in', { defaultValue: 'Zoom in' })} onClick={handleZoomIn}>
                 <ZoomInIcon />
             </Fab>
-            <Fab size="small" color="primary" aria-label={t('map_controls.zoom_out', { defaultValue: 'Zoom out' })} onClick={handleZoomOut}>
+            <Fab size="small" color="primary" aria-label={t('earthview:map_controls.zoom_out', { defaultValue: 'Zoom out' })} onClick={handleZoomOut}>
                 <ZoomOutIcon />
             </Fab>
         </Box>

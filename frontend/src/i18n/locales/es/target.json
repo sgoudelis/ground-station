@@ -12,10 +12,7 @@
     "map_settings": "Configuración del mapa",
     "go_home": "Ir al inicio",
     "go_to_center": "Ir al centro del mapa",
-    "go_fullscreen": "Pantalla completa",
-    "exit_fullscreen": "Salir de pantalla completa",
-    "zoom_in": "Zoom en",
-    "zoom_out": "Fuera."
+    "go_fullscreen": "Pantalla completa"
   },
   "next_passes": {
     "status": "Estado",
