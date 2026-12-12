@@ -971,7 +971,14 @@ class SatelliteTracker:
             self.process.pid,
             interval_seconds,
         )
+        cycle_started = False
         while True:
+            # Pace cycles here rather than in the cycle's finally block: a break or
+            # an await there would discard a cancellation raised during the cycle.
+            if cycle_started and await self._wait_for_next_cycle(interval_seconds):
+                break
+            cycle_started = True
+
             # Update CPU and memory usage periodically
             current_time = time.time()
             if current_time - self.last_cpu_check >= self.cpu_check_interval:
@@ -1201,33 +1208,35 @@ class SatelliteTracker:
                             self.stats["errors"] += 1
                             logger.exception(e)
 
-                # Calculate sleep time
-                if self.start_loop_date:
-                    loop_duration = round(
-                        (datetime.now(timezone.utc) - self.start_loop_date).total_seconds(),
-                        2,
-                    )
-                else:
-                    loop_duration = 0
+    async def _wait_for_next_cycle(self, interval_seconds: float) -> bool:
+        """Sleep out the rest of the tracking interval. Returns True when stopping."""
+        if self.start_loop_date:
+            loop_duration = round(
+                (datetime.now(timezone.utc) - self.start_loop_date).total_seconds(),
+                2,
+            )
+        else:
+            loop_duration = 0
 
-                if loop_duration > interval_seconds:
-                    logger.warning(
-                        f"Single tracking loop iteration took longer "
-                        f"({loop_duration}) than the configured "
-                        f"interval ({interval_seconds})"
-                    )
+        if loop_duration > interval_seconds:
+            logger.warning(
+                f"Single tracking loop iteration took longer "
+                f"({loop_duration}) than the configured "
+                f"interval ({interval_seconds})"
+            )
 
-                remaining_time_to_sleep = max((interval_seconds - loop_duration), 0)
+        remaining_time_to_sleep = max((interval_seconds - loop_duration), 0)
 
-                # Clean up data states
-                self.state_manager.cleanup_data_states()
+        # Clean up data states
+        self.state_manager.cleanup_data_states()
 
-                # Check if stop_event is set before sleeping
-                if self.stop_event and self.stop_event.is_set():
-                    logger.info("Stop event detected, exiting tracking task")
-                    break
+        # Check if stop_event is set before sleeping
+        if self.stop_event and self.stop_event.is_set():
+            logger.info("Stop event detected, exiting tracking task")
+            return True
 
-                await asyncio.sleep(remaining_time_to_sleep)
+        await asyncio.sleep(remaining_time_to_sleep)
+        return False
 
     def apply_input_message(self, message: Dict[str, Any]) -> None:
         """Apply IPC message payloads sent from the manager."""
