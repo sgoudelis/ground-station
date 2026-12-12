@@ -89,6 +89,7 @@ from scipy import signal  # noqa: E402
 
 from constants import AX25_FRAMINGS, FramingType  # noqa: E402
 from demodulators.basedecoderprocess import BaseDecoderProcess  # noqa: E402
+from demodulators.decoderspec import DecoderCapabilities  # noqa: E402
 from demodulators.deframerfactory import create_fsk_deframer  # noqa: E402
 from demodulators.dsp import Decimator, Mixer  # noqa: E402
 from telemetry.parser import TelemetryParser  # noqa: E402
@@ -1207,3 +1208,17 @@ class FSKDecoder(BaseDecoderProcess):
             self.data_queue.put(msg, block=False)
         except queue.Full:
             pass
+
+
+# What the decoder registry needs to know about this decoder.
+DECODER = DecoderCapabilities(
+    name="fsk",
+    decoder_class=FSKDecoder,
+    needs_raw_iq=True,  # Works on raw IQ samples
+    required_demodulator=None,  # No demodulator needed
+    demodulator_mode=None,
+    default_bandwidth=20000,  # 20 kHz typical
+    supports_transmitter_config=True,
+    restart_on_params=["baudrate", "deviation", "framing", "framing_params"],
+    description="Frequency Shift Keying decoder (FSK/GFSK/GMSK)",
+)

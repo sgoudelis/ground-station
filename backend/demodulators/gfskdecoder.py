@@ -26,6 +26,8 @@
 # This is essentially an alias to the FSK decoder with modulation_subtype="GFSK"
 # for clarity when dealing with GFSK-specific satellites.
 
+from demodulators.decoderspec import DecoderCapabilities
+
 from .fskdecoder import DecoderStatus, FSKDecoder, FSKFlowgraph, FSKMessageHandler
 
 # Create aliases for GFSK (backward compatibility)
@@ -82,3 +84,17 @@ __all__ = [
     "GFSKMessageHandler",
     "GFSKDecoder",
 ]
+
+
+# What the decoder registry needs to know about this decoder.
+DECODER = DecoderCapabilities(
+    name="gfsk",
+    decoder_class=GFSKDecoder,  # Extends FSKDecoder with modulation_subtype="GFSK"
+    needs_raw_iq=True,  # Works on raw IQ samples
+    required_demodulator=None,  # No demodulator needed
+    demodulator_mode=None,
+    default_bandwidth=20000,  # 20 kHz typical
+    supports_transmitter_config=True,
+    restart_on_params=["baudrate", "deviation", "framing", "framing_params"],
+    description="Gaussian Frequency Shift Keying decoder",
+)

@@ -33,6 +33,7 @@ from satellites.components.demodulators.afsk_demodulator import afsk_demodulator
 
 from constants import FramingType  # noqa: E402
 from demodulators.basedecoderprocess import BaseDecoderProcess  # noqa: E402
+from demodulators.decoderspec import DecoderCapabilities  # noqa: E402
 from demodulators.dsp import Decimator, Mixer  # noqa: E402
 from telemetry.parser import TelemetryParser  # noqa: E402
 
@@ -664,3 +665,17 @@ class APRSDecoder(BaseDecoderProcess):
 
 
 __all__ = ["DecoderStatus", "APRSMessageHandler", "APRSFlowgraph", "APRSDecoder"]
+
+
+# What the decoder registry needs to know about this decoder.
+DECODER = DecoderCapabilities(
+    name="aprs",
+    decoder_class=APRSDecoder,
+    needs_raw_iq=True,
+    required_demodulator=None,
+    demodulator_mode=None,
+    default_bandwidth=12500,
+    supports_transmitter_config=True,
+    restart_on_params=["baudrate", "af_carrier", "deviation", "framing"],
+    description="APRS Bell 202 decoder with integrated FM demodulation from raw IQ",
+)

@@ -22,6 +22,7 @@ from common.iqsamples import require_complex64
 from common.resampler import StreamResampler
 from common.sondestorage import SondeStorage
 from demodulators.basedecoderprocess import BaseDecoderProcess
+from demodulators.decoderspec import DecoderCapabilities
 from demodulators.dsp import Mixer
 from telemetry.context import ParseContext
 from telemetry.parser import TelemetryParser
@@ -705,3 +706,21 @@ class RadiosondeDecoder(BaseDecoderProcess):
             self.running.value = 0
             if self.status != "error":
                 self._send_status("stopped")
+
+
+# What the decoder registry needs to know about this decoder.
+DECODER = DecoderCapabilities(
+    name="radiosonde",
+    decoder_class=RadiosondeDecoder,
+    needs_raw_iq=True,
+    required_demodulator=None,
+    demodulator_mode=None,
+    default_bandwidth=20000,
+    supports_transmitter_config=False,
+    restart_on_params=[
+        "radiosonde_type",
+        "radiosonde_sample_rate",
+        "radiosonde_save_interval",
+    ],
+    description="Automatic RS41, DFM and M10/M20 telemetry from VFO-centered IQ (RS)",
+)

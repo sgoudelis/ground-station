@@ -11,6 +11,7 @@ import uvicorn  # noqa: E402
 from common.arguments import arguments  # noqa: E402
 from common.logger import get_logger_config, logger  # noqa: E402
 from handlers.socket import register_socketio_handlers  # noqa: E402
+from handlers.socketauth import close_sessions_that_never_join  # noqa: E402
 from server.forkguard import protect_server_sockets  # noqa: E402
 from server.shmmonitor import start_cleanup_thread  # noqa: E402
 from server.shutdown import cleanup_everything  # noqa: E402
@@ -76,6 +77,9 @@ def main() -> None:
 
     # Register Socket.IO handlers
     register_socketio_handlers(sio)
+    # A refused connect leaves its transport session open; close those, and any
+    # that never ask to connect at all.
+    close_sessions_that_never_join(sio)
 
     logger.info("Configuring database connection...")
     if arguments.temp_db:
