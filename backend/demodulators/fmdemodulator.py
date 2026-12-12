@@ -27,6 +27,7 @@ import webrtcvad
 from scipy import signal
 
 from common.audio_queue_config import get_audio_queue_config
+from demodulators.dsp import Mixer
 from monitoring.timing import TimingCollector, timestamp_ns
 from vfos.state import VFOManager
 
@@ -104,7 +105,7 @@ class FMDemodulator(threading.Thread):
 
         # Processing state
         self.last_sample: Optional[complex] = 0 + 0j
-        self.translation_phase = 0.0
+        self.mixer = Mixer()
         self.sdr_sample_rate = None
         self.current_center_freq = None
         self.current_sdr_center_freq = None
@@ -385,18 +386,9 @@ class FMDemodulator(threading.Thread):
 
     def _frequency_translate(self, samples, offset_freq, sample_rate):
         """Translate frequency by offset (shift signal in frequency domain)."""
-        if offset_freq == 0:
-            self.translation_phase = 0.0
-            return samples
-
-        # Keep oscillator phase continuous across IQ chunks. A phase jump would
+        # The mixer keeps its phase continuous across IQ chunks. A phase jump would
         # create a discriminator impulse and falsely raise the hiss estimate.
-        phase_step = -2.0 * np.pi * offset_freq / sample_rate
-        shift = np.exp(1j * (self.translation_phase + phase_step * np.arange(len(samples))))
-        self.translation_phase = float(
-            (self.translation_phase + phase_step * len(samples)) % (2.0 * np.pi)
-        )
-        return samples * shift
+        return self.mixer.shift(samples, -offset_freq, sample_rate)
 
     def _fm_demodulate(self, samples):
         """
@@ -703,7 +695,7 @@ class FMDemodulator(threading.Thread):
                     self.deemphasis_filter = self._design_deemphasis_filter(intermediate_rate)
                     self._configure_hiss_filters(intermediate_rate, vfo_bandwidth)
                     self._reset_voice_squelch_state()
-                    self.translation_phase = 0.0
+                    self.mixer.reset()
                     self.last_sample = None
 
                     # Initialize filter states for each stage

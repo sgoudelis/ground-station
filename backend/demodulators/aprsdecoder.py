@@ -33,6 +33,7 @@ from satellites.components.demodulators.afsk_demodulator import afsk_demodulator
 
 from constants import FramingType  # noqa: E402
 from demodulators.basedecoderprocess import BaseDecoderProcess  # noqa: E402
+from demodulators.dsp import Mixer  # noqa: E402
 from telemetry.parser import TelemetryParser  # noqa: E402
 
 logger = logging.getLogger("aprsdecoder")
@@ -296,7 +297,7 @@ class APRSDecoder(BaseDecoderProcess):
         self.decimation_filter = None
         self.decimation_filter_state = None
         self.decimation_phase = 0
-        self.translation_phase = 0.0
+        self.mixer = Mixer()
         self.flowgraph = None
         self.cached_vfo_state = None
         self.is_sleeping = False
@@ -374,15 +375,7 @@ class APRSDecoder(BaseDecoderProcess):
 
     def _frequency_translate(self, samples, offset_frequency, sample_rate):
         """Translate one IQ chunk while preserving oscillator phase."""
-        if offset_frequency == 0:
-            self.translation_phase = 0.0
-            return samples
-        angular_frequency = 2 * np.pi * offset_frequency / sample_rate
-        phases = self.translation_phase + angular_frequency * np.arange(len(samples))
-        self.translation_phase = float(
-            (self.translation_phase + angular_frequency * len(samples)) % (2 * np.pi)
-        )
-        return samples * np.exp(-1j * phases)
+        return self.mixer.shift(samples, -offset_frequency, sample_rate)
 
     @staticmethod
     def _design_decimation_filter(bandwidth, sample_rate):
@@ -423,7 +416,7 @@ class APRSDecoder(BaseDecoderProcess):
         )
         self.decimation_filter_state = None
         self.decimation_phase = 0
-        self.translation_phase = 0.0
+        self.mixer.reset()
         self.flowgraph = APRSFlowgraph(
             sample_rate=self.sample_rate,
             callback=self._on_packet_decoded,

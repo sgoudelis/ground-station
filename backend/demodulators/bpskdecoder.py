@@ -94,6 +94,7 @@ from constants import FramingType  # noqa: E402
 from demodulators.basedecoderprocess import BaseDecoderProcess  # noqa: E402
 from demodulators.bpskdemodulator import create_bpsk_demodulator  # noqa: E402
 from demodulators.deframerfactory import create_bpsk_deframer  # noqa: E402
+from demodulators.dsp import Mixer  # noqa: E402
 from telemetry.parser import TelemetryParser  # noqa: E402
 
 logger = logging.getLogger("bpskdecoder")
@@ -499,6 +500,7 @@ class BPSKDecoder(BaseDecoderProcess):
         # BPSK-specific attributes
         self.sample_rate = None  # VFO bandwidth sample rate (after decimation)
         self.sdr_sample_rate = None  # Full SDR sample rate
+        self.mixer = Mixer()
         self.sdr_center_freq = None  # SDR center frequency
         self.decimation_filter = None  # Filter for decimation
         self.batch_interval = batch_interval
@@ -613,13 +615,8 @@ class BPSKDecoder(BaseDecoderProcess):
 
     def _frequency_translate(self, samples, offset_freq, sample_rate):
         """Translate frequency by offset (shift signal in frequency domain)."""
-        if offset_freq == 0:
-            return samples
-
-        # Generate complex exponential for frequency shift
-        t = np.arange(len(samples)) / sample_rate
-        shift = np.exp(-2j * np.pi * offset_freq * t)
-        return samples * shift
+        # The mixer keeps its phase continuous across chunks and retunes.
+        return self.mixer.shift(samples, -offset_freq, sample_rate)
 
     def _design_decimation_filter(self, decimation_factor, bandwidth, sample_rate):
         """Design low-pass filter for decimation."""
