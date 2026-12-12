@@ -21,7 +21,7 @@ import multiprocessing
 import subprocess
 import time
 import uuid
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 from demodulators.basedecoder import BaseDecoder
 
@@ -112,6 +112,11 @@ class BaseDecoderProcess(BaseDecoder, multiprocessing.Process):
         # DO NOT initialize stats here - it won't be accessible across process boundary
         self.stats: Dict[str, Any] = {}
 
+        # Only decoders using the streaming IQ decimator consult these counters.
+        # A subscriber can miss a queued chunk even without a receiver gap flag.
+        self._decimation_sequence: Optional[int] = None
+        self._decimation_next_sample: Optional[int] = None
+
         # Extract metadata from config (these are simple types that pickle correctly)
         self.satellite = config.satellite if config else {}
         self.transmitter = config.transmitter if config else {}
@@ -145,6 +150,35 @@ class BaseDecoderProcess(BaseDecoder, multiprocessing.Process):
         # They must be initialized in run() method (in the subprocess)
         self.telemetry_parser = None
         self.vfo_manager = None
+
+    def _reset_decimation(self) -> None:
+        """Start a new filter/decimation segment after IQ was lost or skipped."""
+        decimator = getattr(self, "decimation_filter", None)
+        if decimator is not None:
+            decimator.reset()
+        self._decimation_sequence = None
+        self._decimation_next_sample = None
+
+    def _prepare_decimation(self, iq_message: Dict[str, Any]) -> None:
+        """Keep FIR history only across consecutive chunks admitted for processing."""
+        sequence = iq_message.get("iq_sequence")
+        start = iq_message.get("stream_start_sample")
+        gap = bool(iq_message.get("discontinuity") or iq_message.get("stream_discontinuity"))
+        if sequence is not None and self._decimation_sequence is not None:
+            gap |= sequence != self._decimation_sequence + 1
+        if start is not None and self._decimation_next_sample is not None:
+            gap |= start != self._decimation_next_sample
+        if gap:
+            # Reset both the FIR tail and the next kept sample. Keeping either
+            # one would join separate signal intervals as though nothing was lost.
+            self._reset_decimation()
+
+        self._decimation_sequence = sequence
+        count = iq_message.get("stream_sample_count")
+        if count is None:
+            samples = iq_message.get("samples")
+            count = len(samples) if samples is not None else 0
+        self._decimation_next_sample = start + count if start is not None else None
 
     def _get_decoder_type_for_init(self) -> str:
         """

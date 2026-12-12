@@ -23,6 +23,8 @@ jobs:
 
       - name: Extract version information
         id: version
+        env:
+          REF_NAME: ${{ github.ref_name }}
         run: |
           VERSION_BASE=$(cat backend/server/version.json | grep -o '"version"[[:space:]]*:[[:space:]]*"[^"]*"' | cut -d'"' -f4)
           echo "version_base=$VERSION_BASE" >> $GITHUB_OUTPUT
@@ -36,21 +38,26 @@ jobs:
           BUILD_DATE=$(date -u +'%Y%m%d')
           echo "build_date=$BUILD_DATE" >> $GITHUB_OUTPUT
 
-          TAG_VERSION="${{ github.ref_name }}"
+          TAG_VERSION="$REF_NAME"
           TAG_VERSION="${TAG_VERSION#v}"
           echo "tag_version=$TAG_VERSION" >> $GITHUB_OUTPUT
 
       - name: Get previous tag
         id: prev_tag
+        env:
+          REF_NAME: ${{ github.ref_name }}
         run: |
-          PREV_TAG=$(git tag --sort=-version:refname | grep -A1 "${{ github.ref_name }}" | tail -n1)
+          PREV_TAG=$(git tag --sort=-version:refname | grep -A1 "$REF_NAME" | tail -n1)
           echo "prev_tag=$PREV_TAG" >> $GITHUB_OUTPUT
 
       - name: Generate commit list
         id: commits
+        env:
+          REF_NAME: ${{ github.ref_name }}
+          PREV_TAG: ${{ steps.prev_tag.outputs.prev_tag }}
         run: |
-          if [ -n "${{ steps.prev_tag.outputs.prev_tag }}" ]; then
-            COMMIT_LIST=$(git log ${{ steps.prev_tag.outputs.prev_tag }}..${{ github.ref_name }} --pretty=format:"- %h %s" --no-merges)
+          if [ -n "$PREV_TAG" ]; then
+            COMMIT_LIST=$(git log "$PREV_TAG..$REF_NAME" --pretty=format:"- %h %s" --no-merges)
             echo "commit_list<<EOF" >> $GITHUB_OUTPUT
             echo "$COMMIT_LIST" >> $GITHUB_OUTPUT
             echo "EOF" >> $GITHUB_OUTPUT

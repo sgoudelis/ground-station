@@ -27,6 +27,8 @@ except Exception:  # pragma: no cover - optional runtime dependency
     zmq = None
 
 from demodulators.basedecoderprocess import BaseDecoderProcess
+from demodulators.decoderspec import DecoderCapabilities
+from demodulators.dsp import Decimator
 from demodulators.gnssmonitorudp import GnssUdpMonitorReceiver
 from telemetry.parser import TelemetryParser
 
@@ -394,7 +396,8 @@ class GNSSSdrDecoder(BaseDecoderProcess):
         transition = max(50_000.0, cutoff * 0.1)
         numtaps = int(sample_rate / transition) | 1
         numtaps = min(numtaps, 1001)
-        return sp_signal.firwin(numtaps, cutoff, fs=sample_rate)
+        # The decimator carries its filter history and sample position across chunks.
+        return Decimator(sp_signal.firwin(numtaps, cutoff, fs=sample_rate), decimation_factor)
 
     def _configure_sample_rate_path(self, sdr_rate: float, vfo_bandwidth: float) -> None:
         # Prefer an integer decimation path for predictable, low-overhead runtime behavior.
@@ -419,8 +422,8 @@ class GNSSSdrDecoder(BaseDecoderProcess):
     def _decimate_iq(self, samples: np.ndarray) -> np.ndarray:
         if self.decimation_factor <= 1:
             return samples
-        filtered = sp_signal.lfilter(self.decimation_filter, 1, samples)
-        return filtered[:: self.decimation_factor]
+        assert self.decimation_filter is not None
+        return self.decimation_filter.process(samples)
 
     def _enabled_signal_ids(self):
         signal_ids = []
@@ -1483,6 +1486,7 @@ class GNSSSdrDecoder(BaseDecoderProcess):
 
                 samples = iq_message.get("samples")
                 if samples is None or len(samples) == 0:
+                    self._prepare_decimation(iq_message)
                     continue
 
                 sdr_center = float(
@@ -1491,12 +1495,14 @@ class GNSSSdrDecoder(BaseDecoderProcess):
                 sdr_rate = float(iq_message.get("sample_rate") or self.sdr_sample_rate or 0.0)
                 if sdr_rate <= 0:
                     self._translation_phase_rad = 0.0
+                    self._reset_decimation()
                     continue
 
                 vfo_states = iq_message.get("vfo_states", {})
                 vfo_state_dict = vfo_states.get(self.vfo)
                 if not vfo_state_dict or not vfo_state_dict.get("active", False):
                     self._translation_phase_rad = 0.0
+                    self._reset_decimation()
                     continue
 
                 self.cached_vfo_state = vfo_state_dict
@@ -1508,6 +1514,7 @@ class GNSSSdrDecoder(BaseDecoderProcess):
                     # No samples from this interval reach GNSS-SDR, so the
                     # next admitted chunk starts a new mixer phase segment.
                     self._translation_phase_rad = 0.0
+                    self._reset_decimation()
                     with self.stats_lock:
                         self.stats["iq_chunks_in"] += 1
                         self.stats["samples_in"] += len(samples)
@@ -1519,6 +1526,7 @@ class GNSSSdrDecoder(BaseDecoderProcess):
                     self.sdr_sample_rate = sdr_rate
                     self.sdr_center_freq = sdr_center
 
+                self._prepare_decimation(iq_message)
                 centered = self._frequency_translate(samples, vfo_center - sdr_center, sdr_rate)
                 decimated = self._decimate_iq(centered)
 
@@ -1569,3 +1577,27 @@ class GNSSSdrDecoder(BaseDecoderProcess):
         finally:
             self._cleanup_runtime()
             self._send_status_update(DecoderStatus.CLOSED)
+
+
+# What the decoder registry needs to know about this decoder.
+DECODER = DecoderCapabilities(
+    name="gnss",
+    decoder_class=GNSSSdrDecoder,
+    needs_raw_iq=True,  # Works on raw IQ samples
+    required_demodulator=None,  # No demodulator needed
+    demodulator_mode=None,
+    default_bandwidth=2_000_000,  # Typical wide L1 capture window
+    supports_transmitter_config=True,
+    restart_on_params=[
+        "gnss_sample_rate",
+        "gnss_total_channels",
+        "gnss_output_rate_ms",
+        "gnss_doppler_max",
+        "gnss_enable_gps",
+        "gnss_enable_galileo",
+        "gnss_enable_glonass",
+        "gnss_enable_beidou",
+        "gnss_enable_qzss",
+    ],
+    description="GNSS-SDR based multi-constellation L1 decoder",
+)
