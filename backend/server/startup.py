@@ -15,6 +15,7 @@
 
 import asyncio
 import concurrent.futures
+import ipaddress
 import json
 import os
 import queue
@@ -518,13 +519,24 @@ def _extract_request_token(request: Request, allow_cookie_token: bool = True) ->
     return cookie_token
 
 
+def _is_loopback_address(address: Optional[str]) -> bool:
+    try:
+        return ipaddress.ip_address(str(address)).is_loopback
+    except ValueError:
+        return False
+
+
 def _client_ip_from_request(request: Request) -> Optional[str]:
-    xff = request.headers.get("x-forwarded-for")
-    if xff:
-        return str(xff.split(",")[0].strip())
-    if request.client:
-        return str(request.client.host)
-    return None
+    peer = str(request.client.host) if request.client else None
+    forwarded_for = request.headers.get("x-forwarded-for")
+    # Sign-in throttling depends on this address, and a client can put anything
+    # in the header. Believe it only from a proxy on this host (the bundled nginx
+    # overwrites it), and then take the last entry, the one that proxy added.
+    if forwarded_for and (peer is None or _is_loopback_address(peer)):
+        forwarded = str(forwarded_for).split(",")[-1].strip()
+        if forwarded:
+            return forwarded
+    return peer
 
 
 async def _load_station_identity() -> Optional[Dict[str, Optional[str]]]:
@@ -716,6 +728,12 @@ async def auth_login(request: Request, response: Response):
         user_agent=request.headers.get("user-agent"),
         keep_session_active=keep_session_active,
     )
+    if result.get("throttled"):
+        raise HTTPException(
+            status_code=429,
+            detail=str(result.get("error")),
+            headers={"Retry-After": str(result.get("retry_after"))},
+        )
     if not result.get("success"):
         # Too many sign-ins in progress is not a rejected credential.
         status_code = 429 if result.get("busy") else 401

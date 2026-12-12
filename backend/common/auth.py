@@ -34,6 +34,7 @@ from passlib.context import CryptContext
 from sqlalchemy import and_, delete, func, or_, select, text, update
 from sqlalchemy.exc import IntegrityError, OperationalError
 
+from common.loginthrottle import login_throttle
 from common.timezones import station_timezone
 from db import AsyncSessionLocal
 from db.models import (
@@ -52,8 +53,7 @@ _username_regex = re.compile(r"^[a-zA-Z0-9._-]{3,64}$")
 _session_ttl_default_days = 15
 _session_ttl_keep_active_days = 365
 INVALID_LOGIN_MESSAGE = "Invalid username or password."
-_max_failed_logins = 5
-_lock_minutes = 10
+TOO_MANY_LOGIN_ATTEMPTS_MESSAGE = "Too many sign-in attempts. Try again later."
 _setup_cache_ttl_seconds = 3.0
 _setup_cache: Dict[str, Any] = {"value": True, "expires_at": 0.0}
 _sqlite_lock_retry_delays_seconds = (0.25, 0.5, 1.0, 2.0)
@@ -560,6 +560,19 @@ async def login(
     if _pending_login_checks >= LOGIN_PASSWORD_CHECK_LIMIT:
         return {"success": False, "error": LOGIN_BUSY_MESSAGE, "busy": True}
 
+    # Throttled per client address and username, whether or not the user exists.
+    # An account is never locked: a client that keeps guessing slows down only
+    # itself, and the same reply for unknown usernames reveals nothing. Counted
+    # after the check above, so an attempt refused as busy does not use one up.
+    retry_after = login_throttle.admit(client_ip, normalized_username)
+    if retry_after:
+        return {
+            "success": False,
+            "error": TOO_MANY_LOGIN_ATTEMPTS_MESSAGE,
+            "throttled": True,
+            "retry_after": retry_after,
+        }
+
     stmt = select(Users).where(Users.username_norm == normalized_username).limit(1)
 
     async def read_account(session: Any) -> Optional[tuple[uuid.UUID, str]]:
@@ -583,8 +596,8 @@ async def login(
         if password_matches and checked is not None:
             # The account may have changed while the password was checked, and may
             # still change now. This update applies only if the account is the one
-            # that was checked: same password hash, active, not locked. It takes the
-            # write lock, and the session row is added in the same transaction, so a
+            # that was checked: same password hash and active. It takes the write
+            # lock, and the session row is added in the same transaction, so a
             # password reset either lands first and stops the sign-in here, or lands
             # after it and revokes the new session with the others.
             claimed = await session.execute(
@@ -594,7 +607,6 @@ async def login(
                         Users.id == checked[0],
                         Users.password_hash == checked_hash,
                         Users.is_active.is_(True),
-                        or_(Users.locked_until.is_(None), Users.locked_until <= now),
                     )
                 )
                 .values(failed_login_count=0, locked_until=None, last_login_at=now, updated_at=now)
@@ -629,20 +641,6 @@ async def login(
             and user_row.password_hash == checked_hash
         )
 
-        if user_row.locked_until and user_row.locked_until > now:
-            # Same reply as a wrong password, even for the right one: saying
-            # "locked" only then would confirm the guess during the lock.
-            return {"success": False, "error": INVALID_LOGIN_MESSAGE}
-
-        if user_row.is_active and not still_matches:
-            user_row.failed_login_count = int(user_row.failed_login_count or 0) + 1
-            if user_row.failed_login_count >= _max_failed_logins:
-                user_row.failed_login_count = 0
-                user_row.locked_until = now + timedelta(minutes=_lock_minutes)
-            user_row.updated_at = now
-            await session.commit()
-            return {"success": False, "error": INVALID_LOGIN_MESSAGE}
-
         if still_matches and not user_row.is_active:
             # Only someone who knows the password learns the account is disabled.
             return {"success": False, "error": "User is disabled."}
@@ -650,6 +648,8 @@ async def login(
         return {"success": False, "error": INVALID_LOGIN_MESSAGE}
 
     result: Dict[str, Any] = await _run_with_sqlite_lock_retry("login", decide)
+    if result.get("success"):
+        login_throttle.clear(client_ip, normalized_username)
     return result
 
 
