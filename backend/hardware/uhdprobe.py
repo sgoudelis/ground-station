@@ -183,7 +183,7 @@ def probe_local_uhd_usrp(sdr_details):
                     # Method 1: Try getting from mboard sensor
                     connected_serial = usrp.get_mboard_sensor("serial", 0).value
                     reply["log"].append(f"INFO: Connected device serial: {connected_serial}")
-                except:
+                except Exception:
                     # Method 2: Try getting from device args in pp_string
                     pp_string = usrp.get_pp_string()
                     if "serial=" in pp_string:

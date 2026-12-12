@@ -48,7 +48,8 @@ def start_session_runtime_emitter(sio, background_tasks: Set[asyncio.Task]) -> a
 
                 await asyncio.sleep(interval)
             except asyncio.CancelledError:
-                break
+                # Shutdown cancels this task; let it finish as cancelled.
+                raise
             except Exception as exc:
                 logger.error(f"Session runtime snapshot emitter error: {exc}")
                 await asyncio.sleep(interval)
