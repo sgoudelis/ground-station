@@ -436,8 +436,10 @@ RUN git clone https://github.com/rs1729/RS.git radiosonde-rs && \
 
 # Compile GNSS-SDR CLI using the upstream build flow from gnss-sdr.org docs.
 # We pin to an explicit commit so image builds remain reproducible.
+# v0.0.22 includes the monitor consumption/packet and protobuf lifetime fixes.
+# Pin the release commit; a standalone regression harness is in deploy/gnss-sdr/.
 WORKDIR /src
-ARG GNSS_SDR_COMMIT=0f4dba13865bbed38a586678b1af75479f3c2411
+ARG GNSS_SDR_COMMIT=3fcb502aeb618968cd24492010fb8186f122efda
 RUN git clone --depth=1 https://github.com/gnss-sdr/gnss-sdr.git && \
     cd gnss-sdr && \
     git fetch --depth=1 origin ${GNSS_SDR_COMMIT} && \
