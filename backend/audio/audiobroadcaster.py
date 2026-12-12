@@ -40,6 +40,9 @@ from common.streamqueue import StreamQueue
 # Configure logging
 logger = logging.getLogger("audio-broadcaster")
 
+# Put on the input queue by stop() so the loop ends at once instead of after its wait.
+_WAKE = object()
+
 
 class AudioBroadcaster(threading.Thread):
     """
@@ -185,6 +188,10 @@ class AudioBroadcaster(threading.Thread):
 
                 # Get audio from input queue (blocking with timeout)
                 audio_message = self.input_queue.get(timeout=1.0)
+                if audio_message is _WAKE:
+                    if hasattr(self.input_queue, "task_done"):
+                        self.input_queue.task_done()
+                    continue
                 self.stats["messages_received"] += 1
                 self.stats["last_activity"] = time.time()
 
@@ -267,6 +274,12 @@ class AudioBroadcaster(threading.Thread):
             self.running = False
             for name in list(self.subscribers):
                 self._remove_subscriber(name)
+        # Without this the loop sees the flag only when its one-second wait for audio
+        # runs out, and a caller joining the thread waits that long.
+        try:
+            self.input_queue.put_nowait(_WAKE)
+        except queue.Full:
+            pass  # The loop has audio to read, so it wakes anyway.
 
     def get_stats(self) -> dict:
         """
