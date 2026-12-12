@@ -12,10 +12,7 @@
     "map_settings": "地图设置",
     "go_home": "返回首页",
     "go_to_center": "移至地图中心",
-    "go_fullscreen": "全屏",
-    "exit_fullscreen": "退出全屏",
-    "zoom_in": "放大",
-    "zoom_out": "缩小"
+    "go_fullscreen": "全屏"
   },
   "next_passes": {
     "status": "状态",

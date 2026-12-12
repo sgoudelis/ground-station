@@ -1013,16 +1013,16 @@ const TargetEarthMapLibreView = ({projection = MAPLIBRE_PROJECTION_MERCATOR, eff
                         sx={{'& > :not(style)': {m: 1}, display: 'flex', flexDirection: 'column'}}
                         style={{left: 5, top: 5, position: 'absolute'}}
                     >
-                        <Tooltip title={t('map_controls.zoom_in', {defaultValue: 'Zoom in'})}>
+                        <Tooltip title={t('earthview:map_controls.zoom_in', {defaultValue: 'Zoom in'})}>
                             <span>
-                                <Fab size="small" color="primary" aria-label={t('map_controls.zoom_in', {defaultValue: 'Zoom in'})} onClick={handleZoomIn}>
+                                <Fab size="small" color="primary" aria-label={t('earthview:map_controls.zoom_in', {defaultValue: 'Zoom in'})} onClick={handleZoomIn}>
                                     <ZoomInIcon/>
                                 </Fab>
                             </span>
                         </Tooltip>
-                        <Tooltip title={t('map_controls.zoom_out', {defaultValue: 'Zoom out'})}>
+                        <Tooltip title={t('earthview:map_controls.zoom_out', {defaultValue: 'Zoom out'})}>
                             <span>
-                                <Fab size="small" color="primary" aria-label={t('map_controls.zoom_out', {defaultValue: 'Zoom out'})} onClick={handleZoomOut}>
+                                <Fab size="small" color="primary" aria-label={t('earthview:map_controls.zoom_out', {defaultValue: 'Zoom out'})} onClick={handleZoomOut}>
                                     <ZoomOutIcon/>
                                 </Fab>
                             </span>

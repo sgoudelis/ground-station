@@ -12,10 +12,7 @@
     "map_settings": "Kaartinstellingen",
     "go_home": "Ga naar startlocatie",
     "go_to_center": "Ga naar kaartmidden",
-    "go_fullscreen": "Volledig scherm",
-    "exit_fullscreen": "Volledig scherm afsluiten",
-    "zoom_in": "Inzoomen",
-    "zoom_out": "Uitzoomen"
+    "go_fullscreen": "Volledig scherm"
   },
   "next_passes": {
     "status": "Status",

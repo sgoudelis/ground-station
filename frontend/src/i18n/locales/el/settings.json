@@ -478,10 +478,6 @@
     "ui_library_for_component_based_interfaces": "Βιβλιοθήκη UI για διεπαφές βασισμένες σε συνιστωσες.",
     "vendor_neutral_sdr_support_library": "Βιβλιοθήκη υποστήριξης SDR ουδέτερη ως προς τον προμηθευτή."
   },
-  "map_controls": {
-    "zoom_in": "Μεγέθυνση",
-    "zoom_out": "Σμίκρυνση"
-  },
   "browser_features_card": {
     "canvas_transfer_to_worker": "Μεταφορά Canvas σε Worker",
     "browser_features_diagnostics": "Λειτουργίες & Διαγνωστικά του φυλλομετρητή",

@@ -12,10 +12,7 @@
     "map_settings": "Karteneinstellungen",
     "go_home": "Zur Heimatposition",
     "go_to_center": "Zur Kartenmitte",
-    "go_fullscreen": "Vollbild",
-    "exit_fullscreen": "Vollbildmodus beenden",
-    "zoom_in": "Vergrößern",
-    "zoom_out": "Verkleinern"
+    "go_fullscreen": "Vollbild"
   },
   "next_passes": {
     "status": "Status",
