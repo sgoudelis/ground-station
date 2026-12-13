@@ -15,7 +15,6 @@
 
 
 import logging
-import math
 import time
 from contextlib import contextmanager
 from typing import Any, Dict, List
@@ -29,6 +28,7 @@ from common.errors import format_device_error
 from common.iqsamples import require_complex64
 from hardware.receiver import read_soapy_receiver
 from hardware.soapybandwidth import apply_bandwidth, read_bandwidth
+from hardware.soapytuning import TuningRecoveryError, restore_tuning, tune_receiver
 from workers.configuration import ConfigurationInbox, report_configuration_failure
 
 # Configure logging for the worker process
@@ -113,49 +113,6 @@ def _apply_soapy_settings(
                 logger.info(f"Updated gain element {name}: {value} dB")
             except Exception as e:
                 logger.debug(f"Failed to update gain element {name}: {e}")
-
-
-# A readback further than this from the request means the device did not take the tune.
-TUNE_TOLERANCE_HZ = 100e3
-
-
-class TuningRecoveryError(RuntimeError):
-    """The previous tuning could not be verified; streaming must stop."""
-
-
-def tune_receiver(sdr, channel: int, frequency: float) -> float:
-    """Tune the RX channel and return the frequency the device reports.
-
-    Several drivers neither raise nor tune when asked for a frequency they cannot reach,
-    so the request is checked against the device's range and against the readback.
-    """
-    try:
-        ranges = sdr.getFrequencyRange(SOAPY_SDR_RX, channel)
-        highest = max((tuning_range.maximum() for tuning_range in ranges), default=None)
-    except Exception as e:
-        # No usable range: rely on the readback alone.
-        logger.debug(f"Could not read the frequency range: {e}")
-        highest = None
-
-    # Only the upper limit is enforced: some drivers tune below the minimum they report
-    # (direct sampling, for example).
-    if (
-        not math.isfinite(frequency)
-        or frequency < 0
-        or (highest is not None and frequency > highest)
-    ):
-        limit = "" if highest is None else f" (0 to {highest / 1e6:g} MHz)"
-        raise ValueError(
-            f"Frequency {frequency / 1e6:g} MHz is outside the device's tuning range{limit}"
-        )
-
-    sdr.setFrequency(SOAPY_SDR_RX, channel, frequency)
-    actual = float(sdr.getFrequency(SOAPY_SDR_RX, channel))
-    if not math.isfinite(actual) or abs(actual - frequency) > TUNE_TOLERANCE_HZ:
-        raise ValueError(
-            f"Device reports {actual / 1e6:g} MHz after a request for {frequency / 1e6:g} MHz"
-        )
-    return actual
 
 
 def soapysdr_local_worker_process(
@@ -298,7 +255,7 @@ def soapysdr_local_worker_process(
         logger.info(f"Sample rate set to {actual_sample_rate / 1e6} MHz")
 
         # Set center frequency
-        actual_freq = tune_receiver(sdr, channel, center_freq + offset_freq)
+        actual_freq = tune_receiver(sdr, SOAPY_SDR_RX, channel, center_freq + offset_freq, logger)
         logger.info(
             f"Center frequency set: logical={logical_center_freq / 1e6} MHz, rf={actual_freq / 1e6} MHz"
         )
@@ -410,24 +367,11 @@ def soapysdr_local_worker_process(
             """Reject a tune only after the previous channel is safe to resume."""
             nonlocal actual_freq
             try:
-                return tune_receiver(sdr, next_channel, next_frequency)
+                return tune_receiver(sdr, SOAPY_SDR_RX, next_channel, next_frequency, logger)
             except Exception as tune_error:
-                try:
-                    # Range checks and ignored setters may leave RX untouched. Check
-                    # the active channel first, including after a failed channel switch.
-                    try:
-                        unchanged = float(sdr.getFrequency(SOAPY_SDR_RX, channel)) == actual_freq
-                    except Exception:
-                        unchanged = False
-                    if not unchanged:
-                        # A setter can clamp or even raise after changing the hardware.
-                        # Keep the verified readback for the resumed chunks' RF labels.
-                        actual_freq = tune_receiver(sdr, channel, actual_freq)
-                except Exception as restore_error:
-                    raise TuningRecoveryError(
-                        f"Tune failed ({tune_error}); could not restore the previous tuning: "
-                        f"{restore_error}"
-                    ) from restore_error
+                actual_freq = restore_tuning(
+                    sdr, SOAPY_SDR_RX, channel, actual_freq, tune_error, logger
+                )
                 raise
 
         @contextmanager
