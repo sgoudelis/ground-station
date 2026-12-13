@@ -18,6 +18,7 @@
 from typing import Any, Dict, Optional, Union
 
 from pipeline.config.decoderconfigservice import decoder_config_service
+from pipeline.registries.decoderregistry import DECODER_MODULES
 
 
 async def get_decoder_config(
@@ -35,7 +36,7 @@ async def get_decoder_config(
     Args:
         sio: Socket.IO server instance
         data: Configuration request containing:
-            - decoder_type (required): 'gmsk', 'bpsk', 'aprs', 'gfsk', 'fsk', 'geoscanimage', 'gnss'
+            - decoder_type (required): the name of a registered decoder, such as 'gmsk'
             - satellite (optional): {'norad_id': int, 'name': str, ...}
             - transmitter (optional): {'baud': int, 'deviation': int, 'mode': str, 'description': str, ...}
             - overrides (optional): Manual parameter overrides dict
@@ -92,18 +93,8 @@ async def get_decoder_config(
             "error": "Missing required field: decoder_type",
         }
 
-    # Validate decoder type
-    valid_types = [
-        "gmsk",
-        "bpsk",
-        "aprs",
-        "gfsk",
-        "fsk",
-        "geoscanimage",
-        "gnss",
-        "lora",
-        "radiosonde",
-    ]
+    # Any decoder the registry knows is valid, whether or not it can be loaded here.
+    valid_types = list(DECODER_MODULES)
     if decoder_type not in valid_types:
         return {
             "success": False,
