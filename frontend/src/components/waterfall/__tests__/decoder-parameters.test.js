@@ -7,6 +7,7 @@ import {
     getDecoderParameters,
     mapParametersToBackend,
 } from '../decoder-parameters.js';
+import { getDecoderConfig } from '../vfo-marker/vfo-config.js';
 
 it('offers validated manual ADS-B parameters with explicit raw capture opt-in', () => {
     expect(DECODER_SUPPORT.adsb).toBe(true);
@@ -30,6 +31,13 @@ describe('Radiosonde decoder parameters', () => {
             .toEqual({ radiosonde_type: 'auto', radiosonde_sample_rate: 96000, radiosonde_save_interval: 5 });
         expect(mapParametersToBackend('radiosonde', { radiosonde_save_interval: 0 }).radiosonde_save_interval).toBe(0);
         expect(mapParametersToBackend('radiosonde', { radiosonde_save_interval: 10 }).radiosonde_save_interval).toBe(10);
+    });
+});
+
+describe('APT', () => {
+    it('is not offered, because no decoder stands behind it', () => {
+        expect(DECODER_SUPPORT).not.toHaveProperty('apt');
+        expect(getDecoderConfig('apt')).toBe(getDecoderConfig('none'));
     });
 });
 
