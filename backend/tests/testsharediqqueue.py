@@ -10,6 +10,7 @@ import signal
 import threading
 import time
 import types
+import weakref
 from multiprocessing.queues import Queue
 
 import numpy as np
@@ -583,6 +584,99 @@ def test_a_forked_process_lets_go_of_the_rings_of_queues_it_never_uses():
 
 
 @linux_only
+@pytest.mark.parametrize("owner", ["writer", "reader"])
+def test_a_fork_during_queue_finalization_leaves_no_inherited_memory(owner):
+    context = multiprocessing.get_context("fork")
+    q = SharedIQQueue(maxsize=3)
+    writer_done = context.Event()
+    writer = None
+    if owner == "writer":
+        q.put(_message(1))
+        _raw_get(q)
+        inode = q._ring.inode
+    else:
+        writer = context.Process(target=_write, args=(q, 1, 1, writer_done))
+        writer.start()
+        q.get(timeout=5)
+        inode = next(iter(q._attached.values())).inode
+
+    finalizing, finish_finalizing = threading.Event(), threading.Event()
+
+    def pause_finalization():
+        # A dead queue's weak reference no longer lets child cleanup find it,
+        # although its attributes still hold the mappings until cleanup resumes.
+        finalizing.set()
+        finish_finalizing.wait(10)
+
+    weakref.finalize(q, pause_finalization)
+    reference = weakref.ref(q)
+    pending = [q]
+    del q
+    collector = threading.Thread(target=pending.clear)
+    started, done = context.Event(), context.Event()
+    other = context.Process(target=_start_then_wait, args=(started, done))
+    collector.start()
+    try:
+        assert finalizing.wait(5)
+        assert reference() is None
+        other.start()
+        assert started.wait(5)
+        assert inode not in _rings_held(other.pid)
+    finally:
+        finish_finalizing.set()
+        collector.join(5)
+        done.set()
+        writer_done.set()
+        for child in (other, writer):
+            if child is not None and child.pid is not None:
+                child.join(5)
+                if child.is_alive():
+                    child.kill()
+                    child.join(5)
+
+    assert not collector.is_alive()
+    assert inode not in _rings_held()
+
+
+def _finalize_after_descriptor_reuse(ring):
+    assert ring.memory.closed
+    replacement = os.memfd_create("replacement")
+    try:
+        os.dup2(replacement, ring.fd)
+        expected = os.fstat(replacement).st_ino
+        # Child cleanup already closed this ring. Its delayed finalizer must
+        # leave the unrelated file now using its descriptor number alone.
+        ring.release()
+        assert os.fstat(ring.fd).st_ino == expected
+    finally:
+        os.close(replacement)
+        if replacement != ring.fd:
+            os.close(ring.fd)
+
+
+@linux_only
+def test_a_delayed_finalizer_does_not_close_a_reused_descriptor_in_the_child():
+    q = SharedIQQueue(maxsize=3)
+    q.put(_message(1))
+    _raw_get(q)
+    # Keep only the ring alive, so fork cleanup must use the resource registry.
+    ring = q._ring
+    del q
+    child = multiprocessing.get_context("fork").Process(
+        target=_finalize_after_descriptor_reuse, args=(ring,)
+    )
+    try:
+        child.start()
+        child.join(5)
+        assert child.exitcode == 0
+    finally:
+        if child.pid is not None and child.is_alive():
+            child.kill()
+            child.join(5)
+        ring.release()
+
+
+@linux_only
 def test_a_fork_while_another_thread_copies_samples_leaves_the_child_nothing():
     q = SharedIQQueue(maxsize=3)
     message = _message(0, 1 << 20)  # 8 MB, so that most of the time goes into copying.
@@ -725,7 +819,7 @@ def test_ring_memory_is_created_opened_copied_and_closed_only_while_no_fork_can_
         original = getattr(sharediqqueue, name)
 
         def watched(*args):
-            seen.append((name, sharediqqueue._views.locked()))
+            seen.append((name, sharediqqueue._views._is_owned()))
             return original(*args)
 
         monkeypatch.setattr(sharediqqueue, name, watched)
@@ -743,5 +837,5 @@ def test_ring_memory_is_created_opened_copied_and_closed_only_while_no_fork_can_
 
     names = [name for name, _ in seen]
     assert names.count("create_memory") == 2 and names.count("_open_ring") == 2
-    assert names.count("_close_ring") == 2 and "_copy_out" in names
+    assert names.count("_close_ring") == 4 and "_copy_out" in names
     assert all(locked for _, locked in seen)

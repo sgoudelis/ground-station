@@ -31,7 +31,7 @@ import time
 import weakref
 from multiprocessing.queues import Queue
 from queue import Full
-from typing import Any, Callable, Dict, List, NamedTuple, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 import numpy as np
 
@@ -55,9 +55,14 @@ _LOST = object()
 # Held while ring memory is created, opened, viewed or closed, and across a fork. A
 # forked process then never inherits a ring that no queue refers to yet, or a view
 # that another thread held, which would stay in the child for good.
-_views = threading.Lock()
+# Finalizers also take this lock, including releases inside an existing operation.
+_views = threading.RLock()
 # The queues of this process.
 _queues: "weakref.WeakSet[SharedIQQueue]" = weakref.WeakSet()
+# Keep resources discoverable after their owner becomes unreachable and before its
+# finalizer runs. Values are a writer's descriptor, or None for a reader's mapping.
+# This registry holds no queue, ring or attachment alive.
+_mappings: Dict[mmap.mmap, Optional[int]] = {}
 
 
 class _SlotRef:
@@ -91,9 +96,16 @@ class _SlotRef:
         ) = state
 
 
-def _close_ring(memory: mmap.mmap, fd: int) -> None:
-    memory.close()
-    os.close(fd)
+def _close_ring(memory: mmap.mmap, fd: Optional[int]) -> None:
+    with _views:
+        # Child cleanup may have closed a resource before its finalizer resumes.
+        # Never close its descriptor twice: the number may already be reused.
+        if memory not in _mappings:
+            return
+        memory.close()
+        if fd is not None:
+            os.close(fd)
+        del _mappings[memory]
 
 
 class _Ring:
@@ -113,6 +125,7 @@ class _Ring:
             raise
         self.fd = fd
         self.inode = os.fstat(fd).st_ino
+        _mappings[self.memory] = fd
         # Closes the ring when it is released, or when nothing refers to it any more,
         # as with the rings a forked process inherits.
         self.release = weakref.finalize(self, _close_ring, self.memory, fd)
@@ -132,11 +145,16 @@ class _Ring:
         return _SlotRef(os.getpid(), self.fd, self.inode, slot, sequence, samples.size, offset)
 
 
-class _Attachment(NamedTuple):
+class _Attachment:
     """A reader's view of a writer's ring."""
 
-    inode: int
-    memory: mmap.mmap
+    def __init__(self, inode: int, memory: mmap.mmap):
+        self.inode = inode
+        self.memory = memory
+        _mappings[memory] = None
+        # The registry keeps the mapping alive, but not this attachment. Its
+        # finalizer releases the mapping under the fork lock when a queue dies.
+        self.release = weakref.finalize(self, _close_ring, memory, None)
 
 
 def _open_ring(ref: _SlotRef) -> mmap.mmap:
@@ -340,7 +358,7 @@ class SharedIQQueue(Queue):
             return None
         if current is not None:
             # The writer has moved on to a new ring and sends nothing from the old one.
-            current.memory.close()
+            current.release()
         self._attached[ref.writer] = _Attachment(ref.inode, memory)
         return memory
 
@@ -364,7 +382,7 @@ class SharedIQQueue(Queue):
         """
         with _views:
             for attachment in self._attached.values():
-                attachment.memory.close()
+                attachment.release()
             self._attached.clear()
             self._release_rings()
 
@@ -379,6 +397,11 @@ def _release_inherited() -> None:
     _views.release()
     for shared_queue in _queues:
         shared_queue.release_shared_memory()
+    # A queue can disappear from the weak set while another thread finalizes it.
+    # Its resources remain registered until closed, even if that thread vanished
+    # at the fork. Release these orphaned mappings and descriptors as well.
+    for memory, fd in list(_mappings.items()):
+        _close_ring(memory, fd)
 
 
 os.register_at_fork(
