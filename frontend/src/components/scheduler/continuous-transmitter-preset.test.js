@@ -5,6 +5,12 @@ import { createContinuousVfo, setContinuousDecoder } from './continuous-observat
 const vfo = () => createContinuousVfo(145800000);
 
 describe('continuous observation transmitter presets', () => {
+    it('takes only the frequency from an APT transmitter, which has no decoder', () => {
+        const original = vfo();
+        const result = applyContinuousTransmitter(original, { mode: 'APT', downlink_low: 137100000 });
+        expect(result).toEqual({ ...original, frequency: 137100000 });
+    });
+
     it('prefills Bell 202 APRS without retaining the source identity', () => {
         const original = vfo();
         const result = applyContinuousTransmitter(original, {
