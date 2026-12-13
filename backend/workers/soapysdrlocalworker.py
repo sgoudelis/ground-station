@@ -252,6 +252,10 @@ def soapysdr_local_worker_process(
         # Set sample rate
         sdr.setSampleRate(SOAPY_SDR_RX, channel, sample_rate)
         actual_sample_rate = sdr.getSampleRate(SOAPY_SDR_RX, channel)
+        # Rate changes are detected against the requested rate: the rate a device
+        # reports can differ slightly from the request, which would make every
+        # configuration update look like a rate change.
+        requested_sample_rate = sample_rate
         logger.info(f"Sample rate set to {actual_sample_rate / 1e6} MHz")
 
         # Set center frequency
@@ -544,6 +548,7 @@ def soapysdr_local_worker_process(
                             offset_freq, actual_freq = next_offset, measured_freq
                             gain, antenna, ppm_error = next_gain, next_antenna, next_ppm
                             num_samples = calculate_samples_per_scan(actual_sample_rate, fft_size)
+                            requested_sample_rate = next_rate
                             default_bandwidth = read_bandwidth(sdr, SOAPY_SDR_RX, channel)
                             old_config = {
                                 **old_config,
@@ -568,7 +573,7 @@ def soapysdr_local_worker_process(
                         bandwidth_changed = False
 
                     if not channel_changed and "sample_rate" in new_config:
-                        if actual_sample_rate != new_config["sample_rate"]:
+                        if requested_sample_rate != new_config["sample_rate"]:
                             # The stream is closed while the sample rate changes.
                             with reopened_stream():
                                 sdr.setSampleRate(SOAPY_SDR_RX, channel, new_config["sample_rate"])
@@ -584,6 +589,9 @@ def soapysdr_local_worker_process(
                                 num_samples = calculate_samples_per_scan(
                                     actual_sample_rate, fft_size
                                 )
+                                # Failed readback or sizing must remain retryable. Commit
+                                # before reopening, which may fail after setup succeeded.
+                                requested_sample_rate = new_config["sample_rate"]
                                 if driver.lower() == "sdrplay":
                                     # This driver resets its filter when the rate changes.
                                     default_bandwidth = read_bandwidth(sdr, SOAPY_SDR_RX, channel)

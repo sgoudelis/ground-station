@@ -32,7 +32,6 @@ Decoder = Literal[
     "bpsk",
     "aprs",
     "sstv",
-    "apt",
     "geoscanimage",
     "radiosonde",
     "lora",
@@ -113,7 +112,6 @@ for _decoder in ("fsk", "gfsk", "gmsk", "bpsk"):
 PARAMETERS.update(
     {
         "none": {},
-        "apt": {},
         "aprs": {
             "baudrate": Annotated[int, Field(gt=0, le=10_000_000)],
             "af_carrier": PositiveRate,

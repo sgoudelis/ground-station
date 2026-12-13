@@ -642,3 +642,123 @@ def test_usb_device_without_a_serial_opens_the_first_dongle(monkeypatch, config,
 
     # A missing serial must not reach the library as the number 0, which it rejects.
     assert opened == [expected]
+
+
+class InexactRateDevice(FakeUsbDevice):
+    """Reports a rate a fraction of a hertz above the one requested.
+
+    Every request is kept in `rate_requests`. The first request for `refuse_first` is refused.
+    The first readback at `fail_first_readback` raises after the setter succeeds.
+    """
+
+    def __init__(self, blocks, refuse_first=None, fail_first_readback=None):
+        self.rate_requests = []
+        self.refuse_first = refuse_first
+        self.fail_first_readback = fail_first_readback
+        self.readback_failed = False
+        super().__init__(blocks)
+        # The base class sets a placeholder rate, which is not a request from the worker.
+        self.rate_requests.clear()
+
+    @property
+    def sample_rate(self):
+        if self._rate == self.fail_first_readback and not self.readback_failed:
+            self.readback_failed = True
+            raise RuntimeError("rate readback failed")
+        return self._rate + 0.4
+
+    @sample_rate.setter
+    def sample_rate(self, value):
+        self.rate_requests.append(value)
+        if value == self.refuse_first and self.rate_requests.count(value) == 1:
+            raise RuntimeError("rate refused")
+        self._rate = value
+
+
+def _run_with_waiting_updates(monkeypatch, device, updates):
+    """Run the worker at 30 kS/s with `updates` already waiting behind its configuration.
+
+    Stops at the first published chunk, or after a bounded number of reads so that a
+    worker which discarded its samples fails instead of hanging. Returns the chunks
+    and the worker's messages.
+    """
+    stop_event = threading.Event()
+
+    class StoppingQueue(queue.Queue):
+        def put_nowait(self, item):
+            super().put_nowait(item)
+            stop_event.set()
+
+    real_read = rtlsdrworker.UsbSampleReader.read
+    reads = []
+
+    def bounded_read(reader, num_samples, timeout=0.05):
+        reads.append(1)
+        if len(reads) >= 20:
+            stop_event.set()
+        return real_read(reader, num_samples, timeout)
+
+    monkeypatch.setattr(rtlsdrworker, "UsbRtlSdr", lambda **_kwargs: device)
+    monkeypatch.setattr(rtlsdrworker.UsbSampleReader, "read", bounded_read)
+    monkeypatch.setattr(rtlsdrworker.time, "sleep", lambda _seconds: None)
+    config = {
+        "sdr_id": "rtl",
+        "connection_type": "usb",
+        "serial_number": "00000001",
+        "sample_rate": 30000,
+        "fft_size": 1024,
+    }
+    config_queue: queue.Queue = queue.Queue()
+    config_queue.put(dict(config))
+    for update in updates:
+        config_queue.put({**config, **update})
+    data_queue: queue.Queue = queue.Queue()
+    iq_queue = StoppingQueue()
+
+    rtlsdrworker.rtlsdr_worker_process(config_queue, data_queue, stop_event, iq_queue)
+
+    return list(iq_queue.queue), list(data_queue.queue)
+
+
+def test_worker_keeps_buffered_samples_when_the_sample_rate_is_unchanged(monkeypatch):
+    device = InexactRateDevice([_counter_bytes(4096)])
+
+    # An update that repeats the rate already in use, as every settings change does.
+    chunks, _messages = _run_with_waiting_updates(monkeypatch, device, [{}])
+
+    assert device.rate_requests == [30000]
+    # The one chunk the device delivered was published instead of being discarded.
+    assert len(chunks) == 1
+
+
+def test_worker_sets_a_new_sample_rate_once(monkeypatch):
+    device = InexactRateDevice([])
+
+    _run_with_waiting_updates(
+        monkeypatch, device, [{"sample_rate": 60000}, {"sample_rate": 60000, "gain": 30}]
+    )
+
+    assert device.rate_requests == [30000, 60000]
+
+
+def test_worker_tries_a_refused_sample_rate_again_when_it_is_sent_again(monkeypatch):
+    device = InexactRateDevice([], refuse_first=60000)
+
+    _chunks, messages = _run_with_waiting_updates(
+        monkeypatch, device, [{"sample_rate": 60000}, {"sample_rate": 60000}]
+    )
+
+    assert device.rate_requests == [30000, 60000, 60000]
+    assert [message["type"] for message in messages].count("error") == 1
+
+
+def test_worker_retries_a_rate_whose_readback_failed(monkeypatch):
+    device = InexactRateDevice([], fail_first_readback=60000)
+
+    _chunks, messages = _run_with_waiting_updates(
+        monkeypatch, device, [{"sample_rate": 60000}, {"sample_rate": 60000}]
+    )
+
+    # Readback failed before buffer resizing and draining; the retry must finish both.
+    assert device.rate_requests == [30000, 60000, 60000]
+    assert [message["type"] for message in messages].count("error") == 1

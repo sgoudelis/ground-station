@@ -482,7 +482,6 @@
     "slow_scan_television_decoder": "Slow Scan Television decoder",
     "geoscan_alferov_packetised_jpeg_image_decoder_fs": "Geoscan/Alferov packetised JPEG image decoder (FSK)",
     "morse_code_cw_decoder": "Morse code (CW) decoder",
-    "automatic_picture_transmission_noaa_weather_sate": "Automatic Picture Transmission (NOAA weather satellites)",
     "lora_decoder_processes_raw_iq_no_demodulator": "LoRa decoder (processes raw IQ, no demodulator)",
     "adsb": "1090 MHz aircraft decoder (readsb)",
     "radiosonde": "Automatic RS41, DFM and M10/M20 radiosonde decoder",

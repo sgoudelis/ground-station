@@ -8,7 +8,7 @@ import { getDecoderDefaultParameters, getDecoderParameters, isDecoderParameterVa
 const positive = (value) => Number.isFinite(value) && value > 0;
 const PACKET_DECODERS = ['fsk', 'gfsk', 'gmsk', 'bpsk'];
 const MODES = { FSK: 'fsk', GFSK: 'gfsk', GMSK: 'gmsk', BPSK: 'bpsk', DBPSK: 'bpsk',
-    LORA: 'lora', SSTV: 'sstv', APT: 'apt' };
+    LORA: 'lora', SSTV: 'sstv' };
 
 export const getTransmitterDownlink = (transmitter) =>
     [transmitter?.downlink_low, transmitter?.downlink_high].find(positive);
