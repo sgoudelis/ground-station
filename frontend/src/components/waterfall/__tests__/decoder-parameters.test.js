@@ -34,6 +34,13 @@ describe('Radiosonde decoder parameters', () => {
     });
 });
 
+describe('Morse', () => {
+    it('is not offered, because the decoder is gone', () => {
+        expect(DECODER_SUPPORT).not.toHaveProperty('morse');
+        expect(getDecoderConfig('morse')).toBe(getDecoderConfig('none'));
+    });
+});
+
 describe('APT', () => {
     it('is not offered, because no decoder stands behind it', () => {
         expect(DECODER_SUPPORT).not.toHaveProperty('apt');

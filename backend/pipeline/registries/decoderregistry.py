@@ -31,7 +31,6 @@ DECODER_MODULES: Dict[str, str] = {
     "fsk": "demodulators.fskdecoder",
     "gfsk": "demodulators.gfskdecoder",
     "gmsk": "demodulators.gmskdecoder",
-    "morse": "demodulators.morsedecoder",
     "sstv": "demodulators.sstvdecoder",
     "geoscanimage": "demodulators.geoscanimage",
     "gnss": "demodulators.gnsssdrdecoder",

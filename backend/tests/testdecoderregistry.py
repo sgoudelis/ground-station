@@ -73,7 +73,6 @@ EXPECTED = {
         False,
         ["baudrate", "deviation", "framing_params"],
     ),
-    "morse": ("MorseDecoder", False, "ssb", "cw", 2500, False, []),
     "fsk": (
         "FSKDecoder",
         True,

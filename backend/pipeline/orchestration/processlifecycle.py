@@ -893,7 +893,7 @@ class ProcessLifecycleManager:
                 "clients": {client_id},
                 "demodulators": {},  # Will store demodulator threads per session
                 "recorders": {},  # Will store recorder threads per session (separate from demodulators)
-                "decoders": {},  # Will store decoder threads per session (SSTV, AFSK, Morse, etc.)
+                "decoders": {},  # Will store decoder threads per session (SSTV, AFSK, etc.)
                 "fft_stats": {},  # Latest stats from FFT processor
                 "fft_target_rate": fft_target_rate,
                 "device": sdr_device,  # Store device info for runtime snapshots
@@ -1743,7 +1743,7 @@ class ProcessLifecycleManager:
                             "decoder-output",
                             "decoder-stats",
                         ]:
-                            # Decoder messages (SSTV, AFSK, Morse, GMSK, etc.)
+                            # Decoder messages (SSTV, AFSK, GMSK, etc.)
                             session_id = data.get("session_id")
                             if session_id:
                                 # Store performance stats for PerformanceMonitor (decoder-stats only)

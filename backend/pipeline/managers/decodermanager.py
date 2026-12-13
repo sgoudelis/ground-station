@@ -31,7 +31,7 @@ from pipeline.registries.demodulatorregistry import demodulator_registry
 
 class DecoderManager:
     """
-    Manager for decoder consumers (SSTV, AFSK, Morse, etc.)
+    Manager for decoder consumers (SSTV, AFSK, etc.)
     Decoders are special as they consume audio from demodulators
     """
 
@@ -218,7 +218,7 @@ class DecoderManager:
         Start a decoder thread for a specific session.
 
         Decoders consume audio from a demodulator and produce decoded data
-        (e.g., SSTV images, AFSK packets, Morse code).
+        (e.g., SSTV images, AFSK packets).
 
         This method automatically creates an internal FM demodulator specifically
         for the decoder if one doesn't already exist for this session.
@@ -228,7 +228,7 @@ class DecoderManager:
             session_id: Session identifier (client session ID)
             decoder_class: The decoder class to instantiate (e.g., SSTVDecoder, AFSKDecoder)
             data_queue: Queue where decoded data will be placed (same as SDR data_queue)
-            audio_out_queue: Optional queue for streaming demodulated audio to UI (for SSTV/Morse audio monitoring)
+            audio_out_queue: Optional queue for streaming demodulated audio to UI (for SSTV audio monitoring)
             **kwargs: Additional arguments to pass to the decoder constructor
 
         Returns:
@@ -440,7 +440,7 @@ class DecoderManager:
                         "bandwidth": demod_bandwidth,
                     }
 
-                    # Add mode parameter if specified (e.g., "cw" for Morse)
+                    # Add mode parameter if specified (e.g., "cw")
                     if demodulator_mode:
                         demod_kwargs["mode"] = demodulator_mode
 

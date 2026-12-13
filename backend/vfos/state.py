@@ -30,7 +30,7 @@ class VFOState:
         "none"  # Target language for translation (none = no translation)
     )
     transcription_translation_backend: str = "none"
-    decoder: str = "none"  # Decoder type: none, sstv, aprs, fsk, gmsk, gfsk, bpsk, morse, gnss
+    decoder: str = "none"  # Decoder type: none, sstv, aprs, fsk, gmsk, gfsk, bpsk, gnss
     locked_transmitter_id: str = "none"
     doppler_status: str = "idle"  # idle, waiting, tracking, unavailable
     parameters_enabled: bool = True  # Enable/disable custom decoder parameters
@@ -414,7 +414,7 @@ class VFOManager:
             center_freq: Center frequency in Hz
             bandwidth: Bandwidth in Hz
             modulation: Modulation type (FM, AM, SSB, etc.)
-            decoder: Decoder type (aprs, bpsk, fsk, gmsk, gfsk, sstv, morse, gnss, none)
+            decoder: Decoder type (aprs, bpsk, fsk, gmsk, gfsk, sstv, gnss, none)
             locked_transmitter_id: Transmitter ID for doppler tracking (default: "none")
             squelch: Squelch level in dB (default: -150, wide open)
             volume: Audio volume 0-100 (default: 50)
