@@ -578,13 +578,15 @@ def soapysdr_remote_worker_process(
                                     **old_config,
                                     "sample_rate": new_config["sample_rate"],
                                 }
-                                requested_sample_rate = new_config["sample_rate"]
                                 actual_sample_rate = sdr.getSampleRate(SOAPY_SDR_RX, channel)
                                 # Sized before the stream reopens: if that fails, the
                                 # chunks read after the recovery still use the new rate.
                                 num_samples = calculate_samples_per_scan(
                                     actual_sample_rate, fft_size
                                 )
+                                # Failed readback or sizing must remain retryable. Commit
+                                # before reopening, which may fail after setup succeeded.
+                                requested_sample_rate = new_config["sample_rate"]
                                 if driver.lower() == "sdrplay":
                                     # This driver resets its filter when the rate changes.
                                     default_bandwidth = read_bandwidth(sdr, SOAPY_SDR_RX, channel)

@@ -600,11 +600,11 @@ def soapysdr_local_worker_process(
                             # retain the new state even if stream setup itself fails.
                             channel = requested_channel
                             actual_sample_rate = measured_rate
-                            requested_sample_rate = next_rate
                             center_freq = logical_center_freq = next_center
                             offset_freq, actual_freq = next_offset, measured_freq
                             gain, antenna, ppm_error = next_gain, next_antenna, next_ppm
                             num_samples = calculate_samples_per_scan(actual_sample_rate, fft_size)
+                            requested_sample_rate = next_rate
                             default_bandwidth = read_bandwidth(sdr, SOAPY_SDR_RX, channel)
                             old_config = {
                                 **old_config,
@@ -639,13 +639,15 @@ def soapysdr_local_worker_process(
                                     **old_config,
                                     "sample_rate": new_config["sample_rate"],
                                 }
-                                requested_sample_rate = new_config["sample_rate"]
                                 actual_sample_rate = sdr.getSampleRate(SOAPY_SDR_RX, channel)
                                 # Sized before the stream reopens: if that fails, the
                                 # chunks read after the recovery still use the new rate.
                                 num_samples = calculate_samples_per_scan(
                                     actual_sample_rate, fft_size
                                 )
+                                # Failed readback or sizing must remain retryable. Commit
+                                # before reopening, which may fail after setup succeeded.
+                                requested_sample_rate = new_config["sample_rate"]
                                 if driver.lower() == "sdrplay":
                                     # This driver resets its filter when the rate changes.
                                     default_bandwidth = read_bandwidth(sdr, SOAPY_SDR_RX, channel)

@@ -24,6 +24,7 @@ def _run_remote_worker(
     on_close=None,
     rate_error=0.0,
     refuse_first_rate=None,
+    fail_first_rate_readback=None,
 ):
     """Run the remote worker against a fake device that streams a sample counter.
 
@@ -31,6 +32,7 @@ def _run_remote_worker(
     may raise to refuse a tune. `on_setup(count)` may raise to refuse the count-th stream
     setup, and `on_activate(count)` may raise or return an error code for the count-th
     activation. Stop and close callbacks can refuse cleanup before it takes effect.
+    `fail_first_rate_readback` raises once after that sample rate is accepted.
     Returns the demodulator chunks, worker messages and ordered event log.
     """
     worker = importlib.import_module("workers.soapysdrremoteworker")
@@ -135,10 +137,18 @@ def _run_remote_worker(
         channel_state(channel)["ppm_error"] = value
 
     receiver.setSampleRate = set_rate
-    # `rate_error` models a device that reports a rate slightly off the request.
-    receiver.getSampleRate = (
-        lambda _direction, channel: channel_state(channel)["sample_rate"] - rate_error
-    )
+    readback_failed = False
+
+    def read_rate(_direction, channel):
+        nonlocal readback_failed
+        rate = channel_state(channel)["sample_rate"]
+        if rate == fail_first_rate_readback and not readback_failed:
+            readback_failed = True
+            raise RuntimeError("rate readback failed")
+        # `rate_error` models a device that reports a rate slightly off the request.
+        return rate - rate_error
+
+    receiver.getSampleRate = read_rate
     receiver.setFrequency = tune_device
     receiver.getFrequency = lambda _direction, channel: channel_state(channel)["frequency"]
     receiver.getDriverKey = lambda: "remote"
@@ -574,3 +584,24 @@ def test_remote_worker_tries_a_refused_sample_rate_again_when_it_is_sent_again(m
     assert _rates_while_streaming(events) == [30e3, 30e3]
     assert [item["type"] for item in messages].count("config-failed") == 1
     assert chunks[-1]["sample_rate"] == 30e3 - 0.0075
+
+
+def test_remote_worker_retries_a_rate_whose_readback_failed(monkeypatch):
+    pytest.importorskip("SoapySDR")
+
+    def on_read(count, configs, stopped):
+        if count in (1, 3):
+            configs.put({"sample_rate": 30e3, "config_revision": count})
+        elif count == 9:
+            stopped.set()
+
+    chunks, messages, events = _run_remote_worker(
+        monkeypatch, on_read, rate_error=0.0075, fail_first_rate_readback=30e3
+    )
+
+    assert [message["type"] for message in messages].count("config-failed") == 1
+    assert [
+        message["config_revision"] for message in messages if message["type"] == "config-applied"
+    ] == [3]
+    assert chunks[-1]["sample_rate"] == 30e3 - 0.0075
+    assert _rates_while_streaming(events) == [30e3, 30e3]

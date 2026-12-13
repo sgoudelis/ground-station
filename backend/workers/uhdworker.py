@@ -450,9 +450,10 @@ def uhd_worker_process(
                         with paused_stream():
                             source_errors = apply_uhd_sources(UHD, next_settings, sdr_settings)
                             UHD.set_rx_rate(new_config["sample_rate"], channel)
-                            requested_rate = new_config["sample_rate"]
                             actual_rate = UHD.get_rx_rate(channel)
                             num_samples = calculate_samples_per_scan(actual_rate, fft_size)
+                            # Leave failed readback or sizing retryable here as well.
+                            requested_rate = new_config["sample_rate"]
                             _set_uhd_rx_freq(corrected_center_freq, offset_freq)
                             actual_freq = UHD.get_rx_freq(channel)
 
@@ -461,9 +462,11 @@ def uhd_worker_process(
                             # The stream is stopped while the sample rate changes.
                             with paused_stream():
                                 UHD.set_rx_rate(new_config["sample_rate"], channel)
-                                requested_rate = new_config["sample_rate"]
                                 actual_rate = UHD.get_rx_rate(channel)
                                 num_samples = calculate_samples_per_scan(actual_rate, fft_size)
+                                # Failed readback or sizing must remain retryable. Commit
+                                # before restarting RX, which can fail independently.
+                                requested_rate = new_config["sample_rate"]
 
                             logger.info(f"Updated sample rate: {actual_rate}")
 

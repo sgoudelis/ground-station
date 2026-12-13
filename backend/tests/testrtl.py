@@ -648,17 +648,23 @@ class InexactRateDevice(FakeUsbDevice):
     """Reports a rate a fraction of a hertz above the one requested.
 
     Every request is kept in `rate_requests`. The first request for `refuse_first` is refused.
+    The first readback at `fail_first_readback` raises after the setter succeeds.
     """
 
-    def __init__(self, blocks, refuse_first=None):
+    def __init__(self, blocks, refuse_first=None, fail_first_readback=None):
         self.rate_requests = []
         self.refuse_first = refuse_first
+        self.fail_first_readback = fail_first_readback
+        self.readback_failed = False
         super().__init__(blocks)
         # The base class sets a placeholder rate, which is not a request from the worker.
         self.rate_requests.clear()
 
     @property
     def sample_rate(self):
+        if self._rate == self.fail_first_readback and not self.readback_failed:
+            self.readback_failed = True
+            raise RuntimeError("rate readback failed")
         return self._rate + 0.4
 
     @sample_rate.setter
@@ -742,5 +748,17 @@ def test_worker_tries_a_refused_sample_rate_again_when_it_is_sent_again(monkeypa
         monkeypatch, device, [{"sample_rate": 60000}, {"sample_rate": 60000}]
     )
 
+    assert device.rate_requests == [30000, 60000, 60000]
+    assert [message["type"] for message in messages].count("error") == 1
+
+
+def test_worker_retries_a_rate_whose_readback_failed(monkeypatch):
+    device = InexactRateDevice([], fail_first_readback=60000)
+
+    _chunks, messages = _run_with_waiting_updates(
+        monkeypatch, device, [{"sample_rate": 60000}, {"sample_rate": 60000}]
+    )
+
+    # Readback failed before buffer resizing and draining; the retry must finish both.
     assert device.rate_requests == [30000, 60000, 60000]
     assert [message["type"] for message in messages].count("error") == 1

@@ -1027,3 +1027,38 @@ def test_local_worker_tries_a_refused_sample_rate_again_when_it_is_sent_again(mo
     assert rates[-2:] == [30e3, 30e3] and rates.count(30e3) == 2
     assert [item["type"] for item in messages].count("config-failed") == 1
     assert chunks[-1]["sample_rate"] == 30e3 - 0.0075
+
+
+def test_local_worker_retries_a_rate_whose_readback_failed(monkeypatch):
+    pytest.importorskip("SoapySDR")
+    rates, failed = [], []
+
+    def configure(receiver):
+        _inexact_rate(rates)(receiver)
+        read_rate = receiver.getSampleRate
+
+        def readback(*args):
+            if receiver.rate == 30e3 and not failed:
+                failed.append(True)
+                raise RuntimeError("rate readback failed")
+            return read_rate(*args)
+
+        receiver.getSampleRate = readback
+
+    def on_read(count, configs, stopped):
+        if count <= 2:
+            configs.put({"sample_rate": 30e3, "config_revision": count})
+        elif count == 4:
+            stopped.set()
+
+    _receiver, chunks, messages, _events = _run_local_worker(
+        monkeypatch, on_read, configure_receiver=configure
+    )
+
+    assert [message["type"] for message in messages].count("config-failed") == 1
+    assert [
+        message["config_revision"] for message in messages if message["type"] == "config-applied"
+    ] == [2]
+    # A successful retry must repair IQ metadata, even though the first setter succeeded.
+    assert chunks[-1]["sample_rate"] == 30e3 - 0.0075
+    assert rates.count(30e3) == 2

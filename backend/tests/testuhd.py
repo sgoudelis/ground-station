@@ -815,10 +815,11 @@ def test_a_retune_pause_is_not_reported_as_a_loss(monkeypatch):
     assert not [item for item in chunks if item.get("stream_discontinuity")]
 
 
-def _inexact_rate(requests, refuse_first=None):
+def _inexact_rate(requests, refuse_first=None, fail_first_readback=None):
     """A rate setter and readback that report a fraction of a hertz below the request.
 
     Every request is added to `requests`. The first request for `refuse_first` is refused.
+    The first readback at `fail_first_readback` raises after the setter succeeds.
     """
     accepted = [15e3]
 
@@ -828,10 +829,19 @@ def _inexact_rate(requests, refuse_first=None):
             raise RuntimeError("rate refused")
         accepted.append(rate)
 
-    return set_rate, lambda _channel: accepted[-1] - 0.0075
+    readback_failed = False
+
+    def read_rate(_channel):
+        nonlocal readback_failed
+        if accepted[-1] == fail_first_readback and not readback_failed:
+            readback_failed = True
+            raise RuntimeError("rate readback failed")
+        return accepted[-1] - 0.0075
+
+    return set_rate, read_rate
 
 
-def _run_with_updates(monkeypatch, updates, set_rate, get_rate, messages=None):
+def _run_with_updates(monkeypatch, updates, set_rate, get_rate, messages=None, chunks=None):
     """Send one update before each of the first reads, then stop. Returns the stream commands."""
     stopped = threading.Event()
     configs, events = queue.Queue(), []
@@ -847,7 +857,7 @@ def _run_with_updates(monkeypatch, updates, set_rate, get_rate, messages=None):
         buffer[:] = 0
         return buffer.shape[-1]
 
-    _run_streaming_worker(
+    _fft_queue, demod_queue, _messages = _run_streaming_worker(
         monkeypatch,
         receive,
         stopped,
@@ -857,6 +867,8 @@ def _run_with_updates(monkeypatch, updates, set_rate, get_rate, messages=None):
         set_rx_rate=set_rate,
         get_rx_rate=get_rate,
     )
+    if chunks is not None:
+        chunks.extend(demod_queue.queue)
     return [event for event in events if event in ("start", "stop")]
 
 
@@ -902,3 +914,25 @@ def test_a_refused_sample_rate_is_tried_again_when_it_is_sent_again(monkeypatch)
 
     assert rate_requests == [15e3, 30e3, 30e3]
     assert [item["type"] for item in messages.queue].count("config-failed") == 1
+
+
+def test_a_rate_whose_readback_failed_is_retried(monkeypatch):
+    rate_requests, chunks = [], []
+    messages = queue.Queue()
+
+    _run_with_updates(
+        monkeypatch,
+        [{"sample_rate": 30e3, "config_revision": 1}, {"sample_rate": 30e3, "config_revision": 2}],
+        *_inexact_rate(rate_requests, fail_first_readback=30e3),
+        messages=messages,
+        chunks=chunks,
+    )
+
+    assert [message["type"] for message in messages.queue].count("config-failed") == 1
+    assert [
+        message["config_revision"]
+        for message in messages.queue
+        if message["type"] == "config-applied"
+    ] == [2]
+    assert chunks[-1]["sample_rate"] == 30e3 - 0.0075
+    assert rate_requests == [15e3, 30e3, 30e3]

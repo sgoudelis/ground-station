@@ -448,13 +448,14 @@ def rtlsdr_worker_process(
                     if "sample_rate" in new_config:
                         if requested_rate != new_config["sample_rate"]:
                             sdr.sample_rate = new_config["sample_rate"]
-                            requested_rate = new_config["sample_rate"]
 
                             # Calculate the number of samples based on sample rate
                             num_samples = calculate_samples_per_scan(sdr.sample_rate, fft_size)
                             # Samples buffered so far were taken at the old rate.
                             if reader is not None:
                                 reader.drain()
+                            # A failed readback must not skip buffer setup on retry.
+                            requested_rate = new_config["sample_rate"]
 
                             logger.info(f"Updated sample rate: {sdr.sample_rate}")
 
