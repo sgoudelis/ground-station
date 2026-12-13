@@ -92,6 +92,13 @@ const hasPositiveOutputRate = (component, componentType = null) => {
            (rates.updates_per_sec > 0);
 };
 
+// Source IDs can outlive browser sockets. Explicit recipients describe the
+// current room membership; older metric payloads used the browser ID directly.
+const streamerBrowserIds = (streamer) => streamer.connections
+    ? streamer.connections.filter(connection => connection.target_type === 'browser')
+        .map(connection => connection.target_id)
+    : [streamer.session_id];
+
 /**
  * Get edge color based on data type and queue health
  * @param {string} dataType - Type of data flowing through edge
@@ -845,13 +852,24 @@ export const createFlowFromMetrics = (metrics) => {
         });
     }
 
-    // Overlay audio streaming stats from audio_streamers
+    // A browser can listen to several source rooms, and each room can have
+    // multiple listeners. Sum only the streams actually routed to this browser.
     if (metrics.audio_streamers) {
         Object.values(metrics.audio_streamers).forEach(streamer => {
-            if (streamer.session_id && activeSessions[streamer.session_id]) {
-                activeSessions[streamer.session_id].stats = streamer.stats;
-                activeSessions[streamer.session_id].rates = streamer.rates;
-            }
+            streamerBrowserIds(streamer).forEach(sessionId => {
+                const session = activeSessions[sessionId];
+                if (!session) return;
+
+                Object.entries(streamer.stats || {}).forEach(([key, value]) => {
+                    if (typeof value !== 'number') return;
+                    session.stats[key] = key === 'last_activity'
+                        ? Math.max(session.stats[key] || 0, value)
+                        : (session.stats[key] || 0) + value;
+                });
+                Object.entries(streamer.rates || {}).forEach(([key, value]) => {
+                    session.rates[key] = (session.rates[key] || 0) + value;
+                });
+            });
         });
     }
 
@@ -913,13 +931,10 @@ export const createFlowFromMetrics = (metrics) => {
                 },
             });
 
-            // Edge from corresponding WebAudioStreamer to Browser
-            // Find the streamer for this session
-            const correspondingStreamer = Object.entries(metrics.audio_streamers || {}).find(
-                ([sid, s]) => s.session_id === sessionId
-            );
-            if (correspondingStreamer) {
-                const [streamerId, streamer] = correspondingStreamer;
+            // Connect every source room this browser currently subscribes to.
+            Object.entries(metrics.audio_streamers).filter(
+                ([, streamer]) => streamerBrowserIds(streamer).includes(sessionId)
+            ).forEach(([streamerId, streamer]) => {
                 const streamerNodeId = nodeMap.get(`audio-streamer-${streamerId}`);
                 if (streamerNodeId) {
                     const isAnimated = hasPositiveOutputRate(streamer);
@@ -934,7 +949,7 @@ export const createFlowFromMetrics = (metrics) => {
                         type: 'smoothstep',
                     });
                 }
-            }
+            });
 
             // Implicit edge: Tracker -> Browser (trackers broadcast to all connected browsers)
             const trackerEdges = nodeMap.get('pending-tracker-to-browser-edges') || [];
@@ -1064,8 +1079,10 @@ export const createFlowFromMetrics = (metrics) => {
     const pendingDemodEdges = nodeMap.get('pending-demod-to-streamer-edges');
     if (pendingDemodEdges && pendingDemodEdges.length > 0) {
         pendingDemodEdges.forEach(({ demodulatorId, demodulator, targetId }) => {
-            // Connect to the single WebAudioStreamer
-            const streamerId = nodeMap.get('audio-streamer-web_audio');
+            // Direct demodulator outputs use the same source identity as
+            // broadcasters. Only the legacy global target uses the first node.
+            const streamerId = nodeMap.get(`audio-streamer-${targetId}`)
+                || (targetId === 'web_audio' ? nodeMap.get('audio-streamer-web_audio') : null);
             if (streamerId) {
                 const isAnimated = hasPositiveOutputRate(demodulator);
                 edges.push({
