@@ -7,6 +7,7 @@ import multiprocessing
 import os
 import queue
 import signal
+import threading
 import time
 import types
 from multiprocessing.queues import Queue
@@ -50,17 +51,17 @@ def _raw_get(q, timeout=5):
     return Queue.get(q, True, timeout)
 
 
-def _rings_held():
-    """The inodes of the rings this process has open or mapped."""
+def _rings_held(pid="self"):
+    """The inodes of the rings a process has open or mapped."""
     held = set()
-    for fd in os.listdir("/proc/self/fd"):
-        path = f"/proc/self/fd/{fd}"
+    for fd in os.listdir(f"/proc/{pid}/fd"):
+        path = f"/proc/{pid}/fd/{fd}"
         try:
             if os.readlink(path).startswith("/memfd:gsiq"):
                 held.add(os.stat(path).st_ino)
         except FileNotFoundError:
             continue  # the descriptor listdir used
-    with open("/proc/self/maps") as maps:
+    with open(f"/proc/{pid}/maps") as maps:
         for line in maps:
             fields = line.split()
             if len(fields) > 5 and fields[5].startswith("/memfd:gsiq"):
@@ -460,8 +461,8 @@ def test_when_a_reader_may_not_open_a_ring_the_writers_pickle_instead(monkeypatc
     first = _raw_get(q)
     with caplog.at_level(logging.WARNING, logger="sharediqqueue"):
         # Each read of a message it may not open drops it.
-        assert q._restore(first) is None
-        assert q._restore(first) is None
+        assert q._restore(first) is sharediqqueue._LOST
+        assert q._restore(first) is sharediqqueue._LOST
     between.set()
     second = _raw_get(q)
     writer.join(10)
@@ -541,3 +542,206 @@ def test_the_queue_can_be_handed_to_a_spawned_process():
 def test_a_queue_without_a_size_limit_is_refused():
     with pytest.raises(ValueError):
         SharedIQQueue(maxsize=0)
+
+
+def _start_then_wait(started, done):
+    started.set()
+    done.wait(10)
+
+
+@linux_only
+def test_a_forked_process_lets_go_of_the_rings_of_queues_it_never_uses():
+    context = multiprocessing.get_context("fork")
+    gc.collect()  # Earlier tests can leave a ring behind until their garbage is collected.
+    before = _rings_held()
+    # One SDR's queue: another process writes to it, and this one reads and writes.
+    q = SharedIQQueue(maxsize=3)
+    written = context.Event()
+    writer = context.Process(target=_write, args=(q, 1, 1, written))
+    writer.start()
+    first = q.get(timeout=5)
+    q.put(_message(2))
+    rings = _rings_held() - before
+    started, done = context.Event(), context.Event()
+    # A process started for another SDR. It never touches the first one's queue.
+    other = context.Process(target=_start_then_wait, args=(started, done))
+    other.start()
+    try:
+        assert started.wait(5)
+        inherited = _rings_held(other.pid)
+    finally:
+        done.set()
+        written.set()
+        other.join(10)
+        writer.join(10)
+
+    assert first["index"] == 1
+    # This process holds the writer's ring and its own. The other holds neither, so
+    # both are freed when the first SDR stops, while the other still runs.
+    assert len(rings) == 2
+    assert inherited == set()
+
+
+@linux_only
+def test_a_fork_while_another_thread_copies_samples_leaves_the_child_nothing():
+    q = SharedIQQueue(maxsize=3)
+    message = _message(0, 1 << 20)  # 8 MB, so that most of the time goes into copying.
+    stop = threading.Event()
+
+    def copy_in_and_out():
+        while not stop.is_set():
+            q.put(message)
+            q.get(timeout=5)
+
+    copier = threading.Thread(target=copy_in_and_out)
+    copier.start()
+    held = []
+    try:
+        for _ in range(30):
+            pid = os.fork()
+            if pid == 0:
+                # A view the other thread held at the fork would keep a ring open.
+                os._exit(1 if _rings_held() else 0)
+            held.append(os.waitpid(pid, 0)[1])
+    finally:
+        stop.set()
+        copier.join(10)
+
+    assert held == [0] * 30
+
+
+def test_none_is_a_message_like_any_other():
+    q = SharedIQQueue(maxsize=3)
+    q.put(None)
+
+    assert q.get(timeout=5) is None
+    assert q.lost_messages == 0
+
+
+def _hold_the_first_writer(monkeypatch, q):
+    """Start a thread that puts message 1 and stops just before it is queued."""
+    queueing, go_on = threading.Event(), threading.Event()
+    base_put = Queue.put
+    timeouts = {}
+
+    def put(self, obj, block=True, timeout=None):
+        timeouts[obj["index"]] = timeout
+        if obj["index"] == 1:
+            queueing.set()
+            go_on.wait(10)
+        return base_put(self, obj, block, timeout)
+
+    monkeypatch.setattr(Queue, "put", put)
+    writer = threading.Thread(target=q.put, args=(_message(1),))
+    writer.start()
+    assert queueing.wait(5)
+    return writer, go_on, timeouts
+
+
+@linux_only
+def test_a_second_writing_thread_waits_for_the_first(monkeypatch):
+    q = SharedIQQueue(maxsize=3)
+    first, go_on, _ = _hold_the_first_writer(monkeypatch, q)
+    second = threading.Thread(target=q.put, args=(_message(2),))
+    second.start()
+    second.join(0.3)  # As far as it gets while the first is still writing.
+    go_on.set()
+    first.join(5)
+    second.join(5)
+    received = [q.get(timeout=5) for _ in range(2)]
+
+    assert [message["index"] for message in received] == [1, 2]
+    for message in received:
+        assert np.array_equal(message["samples"], _message(message["index"])["samples"])
+    assert q.lost_messages == 0
+
+
+def test_a_writer_that_cannot_wait_long_enough_gets_full(monkeypatch):
+    q = SharedIQQueue(maxsize=3)
+    first, go_on, _ = _hold_the_first_writer(monkeypatch, q)
+    outcome = []
+
+    def put_with_a_negative_timeout():
+        try:
+            q.put(_message(2), timeout=-1)
+        except queue.Full:
+            outcome.append("full")
+
+    impatient = threading.Thread(target=put_with_a_negative_timeout, daemon=True)
+    second = _message(2)
+    try:
+        with pytest.raises(queue.Full):
+            q.put(second, block=False)
+        with pytest.raises(queue.Full):
+            q.put(second, False, 5)  # A timeout means nothing without blocking.
+        started = time.monotonic()
+        with pytest.raises(queue.Full):
+            q.put(second, timeout=0.2)
+        waited = time.monotonic() - started
+        impatient.start()
+        impatient.join(2)
+    finally:
+        go_on.set()
+        first.join(5)
+
+    assert 0.2 <= waited < 2
+    assert outcome == ["full"]
+    assert q.get(timeout=5)["index"] == 1
+
+
+def test_waiting_for_another_writer_uses_up_the_timeout(monkeypatch):
+    q = SharedIQQueue(maxsize=3)
+    first, go_on, timeouts = _hold_the_first_writer(monkeypatch, q)
+    release = threading.Timer(0.3, go_on.set)
+    release.start()
+    q.put(_message(2), timeout=5)
+    first.join(5)
+    release.join(5)
+
+    assert timeouts[1] is None
+    assert 0 < timeouts[2] <= 4.75
+    assert [q.get(timeout=5)["index"] for _ in range(2)] == [1, 2]
+
+
+def test_a_full_queue_does_not_keep_later_writers_out():
+    q = SharedIQQueue(maxsize=3)
+    for index in range(3):
+        q.put(_message(index), block=False)
+    one_too_many = _message(3)
+    with pytest.raises(queue.Full):
+        q.put(one_too_many, block=False)
+    first = q.get(timeout=5)
+    q.put(_message(4), timeout=5)
+
+    assert first["index"] == 0
+    assert [q.get(timeout=5)["index"] for _ in range(3)] == [1, 2, 4]
+
+
+@linux_only
+def test_ring_memory_is_created_opened_copied_and_closed_only_while_no_fork_can_start(monkeypatch):
+    seen = []
+
+    def watch(name):
+        original = getattr(sharediqqueue, name)
+
+        def watched(*args):
+            seen.append((name, sharediqqueue._views.locked()))
+            return original(*args)
+
+        monkeypatch.setattr(sharediqqueue, name, watched)
+
+    for name in ("create_memory", "_open_ring", "_copy_out", "_close_ring"):
+        watch(name)
+    q = SharedIQQueue(maxsize=3)
+    q.put(_message(1))
+    q.get(timeout=5)
+    # A bigger chunk gets a new ring. The old one is closed some puts later.
+    for index in range(q._slot_count + 1):
+        q.put(_message(index, 2 * COUNT))
+        q.get(timeout=5)
+    q.release_shared_memory()
+
+    names = [name for name, _ in seen]
+    assert names.count("create_memory") == 2 and names.count("_open_ring") == 2
+    assert names.count("_close_ring") == 2 and "_copy_out" in names
+    assert all(locked for _, locked in seen)

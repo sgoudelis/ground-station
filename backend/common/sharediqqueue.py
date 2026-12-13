@@ -14,6 +14,10 @@ still refer to it has been read, which the queue's size limit guarantees. A mess
 whose slot was overwritten anyway is dropped and counted, so a reader never gets
 samples that do not belong to it.
 
+A process writes to a queue from one thread at a time: a second thread waits for the
+first, within the time its put() allows. A forked process starts by closing the rings
+and views it inherited, so that it does not keep the memory of queues it never uses.
+
 Without memfd and /proc, which only Linux has, messages are pickled as usual.
 """
 
@@ -22,9 +26,11 @@ import logging
 import mmap
 import multiprocessing
 import os
+import threading
 import time
 import weakref
 from multiprocessing.queues import Queue
+from queue import Full
 from typing import Any, Callable, Dict, List, NamedTuple, Optional
 
 import numpy as np
@@ -44,6 +50,14 @@ RING_NAME = "gsiq"
 create_memory: Optional[Callable[[str], int]] = (
     getattr(os, "memfd_create", None) if os.path.isdir("/proc/self/fd") else None
 )
+# What reading gives for a message whose samples are gone. None is a message.
+_LOST = object()
+# Held while ring memory is created, opened, viewed or closed, and across a fork. A
+# forked process then never inherits a ring that no queue refers to yet, or a view
+# that another thread held, which would stay in the child for good.
+_views = threading.Lock()
+# The queues of this process.
+_queues: "weakref.WeakSet[SharedIQQueue]" = weakref.WeakSet()
 
 
 class _SlotRef:
@@ -174,7 +188,11 @@ class SharedIQQueue(Queue):
 
     def _reset_local(self) -> None:
         """State that belongs to one process and is not inherited by another."""
+        _queues.add(self)
         self._pid = os.getpid()
+        # Held by the thread that is writing. A slot and its sequence number belong
+        # to one message from when it is written until it is queued.
+        self._writing = threading.Lock()
         self._ring: Optional[_Ring] = None
         self._retired: List[_Ring] = []
         self._sequence = 0
@@ -192,18 +210,29 @@ class SharedIQQueue(Queue):
 
     def put(self, obj, block=True, timeout=None):
         self._local()
-        ref = self._share(obj)
-        if ref is None:
-            return super().put(obj, block, timeout)
-        message = dict(obj)
-        message["samples"] = ref
-        super().put(message, block, timeout)
-        # Only a message that was queued uses up its slot.
-        ring = self._ring
-        assert ring is not None
-        ring.next_slot = (ring.next_slot + 1) % ring.slots
-        self._sequence += 1
-        self._age_retired()
+        deadline = None if timeout is None else time.monotonic() + timeout
+        wait = -1 if timeout is None or not block else max(timeout, 0)
+        if not self._writing.acquire(block, wait):
+            raise Full
+        try:
+            if deadline is not None:
+                timeout = deadline - time.monotonic()
+            with _views:
+                ref = self._share(obj)
+            if ref is None:
+                return super().put(obj, block, timeout)
+            message = dict(obj)
+            message["samples"] = ref
+            super().put(message, block, timeout)
+            # Only a message that was queued uses up its slot.
+            ring = self._ring
+            assert ring is not None
+            ring.next_slot = (ring.next_slot + 1) % ring.slots
+            self._sequence += 1
+            with _views:
+                self._age_retired()
+        finally:
+            self._writing.release()
 
     def _share(self, obj) -> Optional[_SlotRef]:
         create = create_memory
@@ -272,8 +301,9 @@ class SharedIQQueue(Queue):
         deadline = None if timeout is None else time.monotonic() + timeout
         while True:
             obj = super().get(block, timeout)
-            restored = self._restore(obj)
-            if restored is not None:
+            with _views:
+                restored = self._restore(obj)
+            if restored is not _LOST:
                 return restored
             self.lost_messages += 1
             if deadline is not None:
@@ -285,13 +315,13 @@ class SharedIQQueue(Queue):
         ref = obj["samples"]
         memory = self._attach(ref)
         if memory is None:
-            return None
+            return _LOST
         sequences = np.ndarray((ref.slot + 1,), dtype=np.uint64, buffer=memory)
         source = np.ndarray((ref.count,), dtype=np.complex64, buffer=memory, offset=ref.offset)
         samples = _copy_out(source)
         if sequences[ref.slot] != ref.sequence:
             # The writer has reused the slot, before or while the samples were copied.
-            return None
+            return _LOST
         message = dict(obj)
         message["samples"] = samples
         return message
@@ -332,7 +362,25 @@ class SharedIQQueue(Queue):
         The kernel frees a ring once no process holds it. Call this when the queue
         is no longer used, so that this process is not the one still holding it.
         """
-        for attachment in self._attached.values():
-            attachment.memory.close()
-        self._attached.clear()
-        self._release_rings()
+        with _views:
+            for attachment in self._attached.values():
+                attachment.memory.close()
+            self._attached.clear()
+            self._release_rings()
+
+
+def _release_inherited() -> None:
+    """Close what a forked process inherited from its parent.
+
+    The child holds a copy of every ring and view its parent held. It would keep
+    their memory from being freed for as long as it runs, whether or not it ever
+    uses the queues they belong to.
+    """
+    _views.release()
+    for shared_queue in _queues:
+        shared_queue.release_shared_memory()
+
+
+os.register_at_fork(
+    before=_views.acquire, after_in_parent=_views.release, after_in_child=_release_inherited
+)
