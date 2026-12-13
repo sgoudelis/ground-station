@@ -311,7 +311,6 @@ export const DataDecoderSelector = ({
                 // The decoder receives RF IQ; its FM channel must include the audio sidebands.
                 if (newValue === 'sstv') updates.bandwidth = 12500;
                 else if (newValue === 'geoscanimage') updates.bandwidth = 20000;
-                else if (newValue === 'apt') updates.bandwidth = 40000;
                 else if (newValue === 'lora') updates.bandwidth = 500000;
                 else if (newValue === 'gnss') updates.bandwidth = 2000000;
                 else if (newValue === 'morse') updates.bandwidth = 2500;

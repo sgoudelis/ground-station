@@ -594,7 +594,6 @@ export const DECODER_SUPPORT = {
     gmsk: true,
     gfsk: true,
     bpsk: true,
-    apt: true,
     lora: true,
     morse: false,
     afsk: false,

@@ -22,13 +22,21 @@ def _run_remote_worker(
     on_activate=None,
     on_deactivate=None,
     on_close=None,
+    tuning_range=(0.0, 6e9),
+    configure_receiver=None,
+    rate_error=0.0,
+    refuse_first_rate=None,
+    fail_first_rate_readback=None,
 ):
     """Run the remote worker against a fake device that streams a sample counter.
 
     `on_read(count, configs, stopped)` is called before each read. `set_frequency(value)`
-    may raise to refuse a tune. `on_setup(count)` may raise to refuse the count-th stream
-    setup, and `on_activate(count)` may raise or return an error code for the count-th
-    activation. Stop and close callbacks can refuse cleanup before it takes effect.
+    may raise to refuse a tune or return False to ignore it silently. `on_setup(count)`
+    may raise to refuse the count-th stream setup, and `on_activate(count)` may raise or
+    return an error code for the count-th activation. Stop and close callbacks can refuse
+    cleanup before it takes effect. `configure_receiver(receiver, channel_state)` may
+    replace parts of the fake device.
+    `fail_first_rate_readback` raises once after that sample rate is accepted.
     Returns the demodulator chunks, worker messages and ordered event log.
     """
     worker = importlib.import_module("workers.soapysdrremoteworker")
@@ -109,12 +117,13 @@ def _run_remote_worker(
     receiver = Mock()
 
     def tune_device(_direction, channel, value):
-        if set_frequency is not None:
-            set_frequency(value)
-        channel_state(channel)["frequency"] = value
+        if set_frequency is None or set_frequency(value) is not False:
+            channel_state(channel)["frequency"] = value
 
     def set_rate(_direction, channel, rate):
         events.append(("rate", rate))
+        if rate == refuse_first_rate and events.count(("rate", rate)) == 1:
+            raise RuntimeError("rate refused")
         channel_state(channel)["sample_rate"] = rate
 
     def set_gain(_direction, channel, *args):
@@ -131,9 +140,25 @@ def _run_remote_worker(
         channel_state(channel)["ppm_error"] = value
 
     receiver.setSampleRate = set_rate
-    receiver.getSampleRate = lambda _direction, channel: channel_state(channel)["sample_rate"]
+    readback_failed = False
+
+    def read_rate(_direction, channel):
+        nonlocal readback_failed
+        rate = channel_state(channel)["sample_rate"]
+        if rate == fail_first_rate_readback and not readback_failed:
+            readback_failed = True
+            raise RuntimeError("rate readback failed")
+        # `rate_error` models a device that reports a rate slightly off the request.
+        return rate - rate_error
+
+    receiver.getSampleRate = read_rate
     receiver.setFrequency = tune_device
     receiver.getFrequency = lambda _direction, channel: channel_state(channel)["frequency"]
+    ranges = []
+    if tuning_range is not None:
+        low, high = tuning_range
+        ranges = [SimpleNamespace(minimum=lambda: low, maximum=lambda: high)]
+    receiver.getFrequencyRange = lambda *_args: ranges
     receiver.getDriverKey = lambda: "remote"
     receiver.getHardwareKey = lambda: "HackRF One"
     receiver.getSettingInfo = lambda: []
@@ -153,6 +178,8 @@ def _run_remote_worker(
     receiver.deactivateStream = deactivate_stream
     receiver.closeStream = close_stream
     receiver.readStream = read
+    if configure_receiver is not None:
+        configure_receiver(receiver, channel_state)
     soapy = SimpleNamespace(Device=lambda _args: receiver, errToStr=lambda _code: "ERROR")
     monkeypatch.setattr(worker, "SoapySDR", soapy)
     monkeypatch.setattr(worker.time, "sleep", lambda seconds: events.append(("sleep", seconds)))
@@ -510,3 +537,414 @@ def test_failed_channel_tune_preserves_the_new_channels_measured_state(monkeypat
     assert last_capture["agc"] is False
     assert [item["type"] for item in messages].count("config-failed") == 1
     assert not [item for item in messages if item["type"] == "error"]
+
+
+def _device_frequencies(events):
+    """The frequency the device was on at each read."""
+    return [event[2]["frequency"] for event in events if event[0] == "read"]
+
+
+@pytest.mark.parametrize(
+    "update, tuning_range",
+    [
+        ({"center_freq": 9e12}, (0.0, 6e9)),
+        ({"center_freq": -5e6}, (0.0, 6e9)),
+        ({"offset_freq": int(7e9)}, (0.0, 6e9)),
+        # Negative frequencies are refused even when the device reports no range.
+        ({"center_freq": -5e6}, None),
+    ],
+)
+def test_remote_worker_rejects_a_frequency_outside_the_device_range(
+    monkeypatch, update, tuning_range
+):
+    pytest.importorskip("SoapySDR")
+    tune_requests = []
+
+    def on_read(count, configs, stopped):
+        if count == 1:
+            configs.put(dict(update))
+        elif count == 6:
+            stopped.set()
+
+    chunks, messages, _events = _run_remote_worker(
+        monkeypatch, on_read, set_frequency=tune_requests.append, tuning_range=tuning_range
+    )
+
+    # The server is never asked for the impossible frequency and the tuning is kept.
+    assert tune_requests == [100e6]
+    assert [item["type"] for item in messages].count("config-failed") == 1
+    assert {(chunk["center_freq"], chunk["offset_freq_hz"]) for chunk in chunks} == {(100e6, 0)}
+
+
+def test_remote_worker_tunes_below_the_reported_minimum(monkeypatch):
+    pytest.importorskip("SoapySDR")
+
+    def on_read(count, configs, stopped):
+        if count == 1:
+            configs.put({"center_freq": 7e6})
+        elif count == 6:
+            stopped.set()
+
+    chunks, messages, events = _run_remote_worker(monkeypatch, on_read, tuning_range=(24e6, 1.7e9))
+
+    assert _device_frequencies(events)[-1] == 7e6
+    assert chunks[-1]["center_freq"] == 7e6
+    assert not [item for item in messages if item["type"] in ("error", "config-failed")]
+
+
+def test_remote_worker_rejects_a_tune_the_device_silently_ignored(monkeypatch):
+    pytest.importorskip("SoapySDR")
+    tune_requests = []
+
+    def tune(value):
+        tune_requests.append(value)
+        # The device keeps its old frequency for the second request without raising.
+        return len(tune_requests) != 2
+
+    def on_read(count, configs, stopped):
+        if count in (1, 3):
+            configs.put({"center_freq": 200e6})
+        elif count == 8:
+            stopped.set()
+
+    chunks, messages, _events = _run_remote_worker(monkeypatch, on_read, set_frequency=tune)
+
+    assert tune_requests == [100e6, 200e6, 200e6]
+    assert [item["type"] for item in messages].count("config-failed") == 1
+    # The old tuning is kept after the ignored request, and the retry takes effect.
+    values = [chunk["center_freq"] for chunk in chunks]
+    assert values[1] == 100e6
+    assert values[-1] == 200e6
+
+
+def test_remote_worker_fails_to_start_on_a_frequency_outside_the_device_range(monkeypatch):
+    pytest.importorskip("SoapySDR")
+
+    chunks, messages, _events = _run_remote_worker(
+        monkeypatch,
+        lambda _count, _configs, stopped: stopped.set(),
+        initial={"center_freq": 9e12},
+    )
+
+    assert not chunks
+    errors = [item["message"] for item in messages if item["type"] == "error"]
+    assert len(errors) == 1
+    assert "outside the device's tuning range" in errors[0]
+
+
+@pytest.mark.parametrize("update", [{"center_freq": 200e6}, {"offset_freq": int(100e6)}])
+@pytest.mark.parametrize("failure", ["clamp", "setter-raises", "readback-raises", "readback-nan"])
+def test_remote_worker_restores_hardware_before_resuming_a_rejected_tune(
+    monkeypatch, update, failure
+):
+    pytest.importorskip("SoapySDR")
+    tune_requests = []
+
+    def configure(receiver, channel_state):
+        def tune(_direction, channel, value):
+            tune_requests.append(value)
+            # The device lands 1 MHz off the 200 MHz it was asked for.
+            channel_state(channel)["frequency"] = 201e6 if value == 200e6 else value
+            if value == 200e6 and failure == "setter-raises":
+                raise RuntimeError("Setter failed after moving the tuner")
+
+        def read_frequency(_direction, channel):
+            frequency = channel_state(channel)["frequency"]
+            if frequency == 201e6 and failure == "readback-raises":
+                raise RuntimeError("Readback temporarily unavailable")
+            if frequency == 201e6 and failure == "readback-nan":
+                return float("nan")
+            return frequency
+
+        receiver.setFrequency = tune
+        receiver.getFrequency = read_frequency
+
+    def on_read(count, configs, stopped):
+        if count == 1:
+            configs.put({**update, "config_revision": 1})
+        elif count == 3:
+            # A later valid request must still work after restoring the old tuning.
+            configs.put({"center_freq": 300e6, "config_revision": 2})
+        elif count == 8:
+            stopped.set()
+
+    chunks, messages, events = _run_remote_worker(
+        monkeypatch, on_read, configure_receiver=configure
+    )
+
+    assert tune_requests == [100e6, 200e6, 100e6, 300e6]
+    # No read saw the frequency the device was left on by the rejected tune.
+    assert _device_frequencies(events) == [100e6] * 4 + [300e6] * 4
+    assert [chunk["rf_center_freq_hz"] for chunk in chunks] == [100e6, 100e6, 300e6, 300e6]
+    failures = [item for item in messages if item["type"] == "config-failed"]
+    assert len(failures) == 1
+    assert failures[0]["config_revision"] == 1
+    assert failures[0]["measured_config"] == {
+        "center_freq": 100e6,
+        "offset_freq": 0,
+        "channel": 0,
+        "sample_rate": 15e3,
+    }
+    assert failures[0]["receiver_status"]["frequency_hz"] == 100e6
+    assert not [item for item in messages if item["type"] == "error"]
+
+
+@pytest.mark.parametrize("failure", ["setter-raises", "ignored", "readback-raises"])
+def test_remote_worker_stops_without_reopening_rx_when_restoration_cannot_be_verified(
+    monkeypatch, failure
+):
+    pytest.importorskip("SoapySDR")
+    tune_requests = []
+
+    def configure(receiver, channel_state):
+        def tune(_direction, channel, value):
+            tune_requests.append(value)
+            if value == 200e6:
+                channel_state(channel)["frequency"] = 201e6
+            elif len(tune_requests) == 3:
+                if failure == "setter-raises":
+                    raise RuntimeError("Restore failed")
+                if failure != "ignored":
+                    channel_state(channel)["frequency"] = value
+            else:
+                channel_state(channel)["frequency"] = value
+
+        def read_frequency(_direction, channel):
+            if len(tune_requests) == 3 and failure == "readback-raises":
+                raise RuntimeError("Cannot verify restored frequency")
+            return channel_state(channel)["frequency"]
+
+        receiver.setFrequency = tune
+        receiver.getFrequency = read_frequency
+
+    def on_read(count, configs, stopped):
+        if count == 1:
+            configs.put({"center_freq": 200e6})
+        elif count >= 6:
+            # Bound the test: a worker that kept streaming must fail, not hang.
+            stopped.set()
+
+    chunks, messages, events = _run_remote_worker(
+        monkeypatch, on_read, configure_receiver=configure
+    )
+
+    assert tune_requests == [100e6, 200e6, 100e6]
+    assert len(chunks) == 1
+    assert len([event for event in events if event[0] == "open"]) == 1
+    errors = [item["message"] for item in messages if item["type"] == "error"]
+    assert len(errors) == 1
+    assert "could not restore the previous tuning" in errors[0]
+    assert messages[-1]["type"] == "terminated"
+
+
+def test_remote_worker_keeps_logical_settings_and_measured_rounding_after_restoration(
+    monkeypatch,
+):
+    pytest.importorskip("SoapySDR")
+
+    def configure(receiver, channel_state):
+        def tune(_direction, channel, value):
+            # The device rounds every tune by 25 Hz and lands 1 MHz off 300 MHz.
+            channel_state(channel)["frequency"] = 301e6 if value == 300e6 else value + 25
+
+        receiver.setFrequency = tune
+
+    def on_read(count, configs, stopped):
+        if count == 1:
+            configs.put({"offset_freq": int(200e6)})
+        elif count == 6:
+            stopped.set()
+
+    chunks, messages, events = _run_remote_worker(
+        monkeypatch, on_read, configure_receiver=configure
+    )
+
+    assert _device_frequencies(events)[-1] == 100000050
+    assert chunks[-1]["rf_center_freq_hz"] == 100000050
+    assert chunks[-1]["center_freq"] == 100e6
+    assert chunks[-1]["offset_freq_hz"] == 0
+    failure = next(item for item in messages if item["type"] == "config-failed")
+    assert failure["measured_config"]["center_freq"] == 100e6
+    assert failure["measured_config"]["offset_freq"] == 0
+    assert failure["receiver_status"]["frequency_hz"] == 100000050
+
+
+@pytest.mark.parametrize("reopen_fails", [False, True])
+def test_remote_worker_tunes_the_final_center_and_offset_together(monkeypatch, reopen_fails):
+    pytest.importorskip("SoapySDR")
+    tune_requests = []
+
+    def on_read(count, configs, stopped):
+        if count == 1:
+            # The final RF target is 1 GHz. The intermediate 2 GHz is out of range.
+            configs.put({"center_freq": 2e9, "offset_freq": -int(1e9)})
+        elif count == 3:
+            configs.put({"gain": 30})
+        elif count == 8:
+            stopped.set()
+
+    def on_setup(count):
+        if count == 2 and reopen_fails:
+            raise RuntimeError("Temporary stream setup failure")
+
+    chunks, messages, events = _run_remote_worker(
+        monkeypatch,
+        on_read,
+        set_frequency=tune_requests.append,
+        tuning_range=(0, 1.7e9),
+        on_setup=on_setup,
+    )
+
+    assert tune_requests == [100e6, 1e9]
+    assert _device_frequencies(events)[-1] == 1e9
+    assert [chunk["center_freq"] for chunk in chunks] == [100e6, 2e9, 2e9, 2e9]
+    assert [chunk["offset_freq_hz"] for chunk in chunks] == [0, -1e9, -1e9, -1e9]
+    assert [chunk["rf_center_freq_hz"] for chunk in chunks] == [100e6, 1e9, 1e9, 1e9]
+    assert [item["type"] for item in messages].count("config-failed") == int(reopen_fails)
+    assert not [item for item in messages if item["type"] == "error"]
+
+
+def test_remote_worker_updates_logical_settings_when_the_combined_rf_target_is_unchanged(
+    monkeypatch,
+):
+    pytest.importorskip("SoapySDR")
+
+    def on_read(count, configs, stopped):
+        if count == 1:
+            configs.put({"center_freq": 200e6, "offset_freq": -int(100e6)})
+        elif count == 6:
+            stopped.set()
+
+    chunks, messages, events = _run_remote_worker(monkeypatch, on_read)
+
+    assert _device_frequencies(events)[-1] == 100e6
+    assert chunks[-1]["center_freq"] == 200e6
+    assert chunks[-1]["offset_freq_hz"] == -100e6
+    assert chunks[-1]["rf_center_freq_hz"] == 100e6
+    assert not [item for item in messages if item["type"] in ("error", "config-failed")]
+
+
+@pytest.mark.parametrize("frequency", [float("nan"), float("inf"), -float("inf")])
+def test_remote_worker_does_not_send_nonfinite_frequencies_to_the_server(monkeypatch, frequency):
+    pytest.importorskip("SoapySDR")
+    tune_requests = []
+
+    def on_read(count, configs, stopped):
+        if count == 1:
+            configs.put({"center_freq": frequency})
+        elif count == 6:
+            stopped.set()
+
+    chunks, messages, _events = _run_remote_worker(
+        monkeypatch, on_read, set_frequency=tune_requests.append
+    )
+
+    assert tune_requests == [100e6]
+    assert {chunk["center_freq"] for chunk in chunks} == {100e6}
+    assert [item["type"] for item in messages].count("config-failed") == 1
+
+
+def test_remote_worker_tunes_a_new_channel_that_already_reports_the_requested_frequency(
+    monkeypatch,
+):
+    pytest.importorskip("SoapySDR")
+    tune_requests = []
+
+    def configure(_receiver, channel_state):
+        channel_state(1)["frequency"] = 100e6
+
+    def on_read(count, configs, stopped):
+        if count == 1:
+            configs.put({"channel": 1})
+        elif count == 6:
+            stopped.set()
+
+    _chunks, messages, _events = _run_remote_worker(
+        monkeypatch,
+        on_read,
+        initial={"channel": 0},
+        set_frequency=tune_requests.append,
+        configure_receiver=configure,
+    )
+
+    # A channel switch applies the complete setup, and the tune is checked like any other.
+    assert tune_requests == [100e6, 100e6]
+    assert not [item for item in messages if item["type"] in ("error", "config-failed")]
+
+
+def _rates_while_streaming(events):
+    """The rates requested after the stream first opened."""
+    first_open = next(index for index, event in enumerate(events) if event[0] == "open")
+    return [event[1] for event in events[first_open:] if event[0] == "rate"]
+
+
+@pytest.mark.parametrize(
+    "updates, rate_changes",
+    [
+        # Another setting changes and the rate is the one already requested.
+        ([{"gain": 30}], []),
+        ([{"sample_rate": 15e3, "gain": 30}], []),
+        # A real rate change is applied once, and the new rate is the one remembered.
+        ([{"sample_rate": 30e3}], [30e3]),
+        ([{"sample_rate": 30e3}, {"gain": 30}], [30e3]),
+    ],
+)
+def test_remote_worker_restarts_the_stream_only_for_a_new_sample_rate(
+    monkeypatch, updates, rate_changes
+):
+    pytest.importorskip("SoapySDR")
+
+    def on_read(count, configs, stopped):
+        # A chunk takes at least two reads. Updates sent on odd reads arrive one at a time.
+        if count % 2 == 1 and count // 2 < len(updates):
+            configs.put(dict(updates[count // 2]))
+        elif count == 2 * len(updates) + 4:
+            stopped.set()
+
+    # The fake reports a rate a fraction of a hertz below the one requested.
+    _chunks, messages, events = _run_remote_worker(monkeypatch, on_read, rate_error=0.0075)
+
+    assert _rates_while_streaming(events) == rate_changes
+    # The stream is opened, and the filter applied, when starting and once per rate change.
+    assert len([event for event in events if event[0] == "open"]) == 1 + len(rate_changes)
+    assert [item["type"] for item in messages].count("bandwidth") == 1 + len(rate_changes)
+    assert not [item for item in messages if item["type"] in ("error", "config-failed")]
+
+
+def test_remote_worker_tries_a_refused_sample_rate_again_when_it_is_sent_again(monkeypatch):
+    pytest.importorskip("SoapySDR")
+
+    def on_read(count, configs, stopped):
+        if count in (1, 3):
+            configs.put({"sample_rate": 30e3})
+        elif count == 8:
+            stopped.set()
+
+    chunks, messages, events = _run_remote_worker(
+        monkeypatch, on_read, rate_error=0.0075, refuse_first_rate=30e3
+    )
+
+    assert _rates_while_streaming(events) == [30e3, 30e3]
+    assert [item["type"] for item in messages].count("config-failed") == 1
+    assert chunks[-1]["sample_rate"] == 30e3 - 0.0075
+
+
+def test_remote_worker_retries_a_rate_whose_readback_failed(monkeypatch):
+    pytest.importorskip("SoapySDR")
+
+    def on_read(count, configs, stopped):
+        if count in (1, 3):
+            configs.put({"sample_rate": 30e3, "config_revision": count})
+        elif count == 9:
+            stopped.set()
+
+    chunks, messages, events = _run_remote_worker(
+        monkeypatch, on_read, rate_error=0.0075, fail_first_rate_readback=30e3
+    )
+
+    assert [message["type"] for message in messages].count("config-failed") == 1
+    assert [
+        message["config_revision"] for message in messages if message["type"] == "config-applied"
+    ] == [3]
+    assert chunks[-1]["sample_rate"] == 30e3 - 0.0075
+    assert _rates_while_streaming(events) == [30e3, 30e3]
