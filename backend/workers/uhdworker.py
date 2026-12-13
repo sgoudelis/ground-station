@@ -191,6 +191,10 @@ def uhd_worker_process(
             UHD.set_rx_freq(uhd.types.TuneRequest(desired_center_hz + offset_hz), channel)
 
         UHD.set_rx_rate(sample_rate, channel)
+        # Rate changes are detected against the requested rate: the rate UHD reports
+        # can differ slightly from the request, which would make every configuration
+        # update look like a rate change.
+        requested_rate = sample_rate
 
         # Apply center/offset tuning
         _set_uhd_rx_freq(corrected_center_freq, offset_freq)
@@ -448,16 +452,21 @@ def uhd_worker_process(
                             UHD.set_rx_rate(new_config["sample_rate"], channel)
                             actual_rate = UHD.get_rx_rate(channel)
                             num_samples = calculate_samples_per_scan(actual_rate, fft_size)
+                            # Leave failed readback or sizing retryable here as well.
+                            requested_rate = new_config["sample_rate"]
                             _set_uhd_rx_freq(corrected_center_freq, offset_freq)
                             actual_freq = UHD.get_rx_freq(channel)
 
                     if "sample_rate" in new_config:
-                        if actual_rate != new_config["sample_rate"]:
+                        if requested_rate != new_config["sample_rate"]:
                             # The stream is stopped while the sample rate changes.
                             with paused_stream():
                                 UHD.set_rx_rate(new_config["sample_rate"], channel)
                                 actual_rate = UHD.get_rx_rate(channel)
                                 num_samples = calculate_samples_per_scan(actual_rate, fft_size)
+                                # Failed readback or sizing must remain retryable. Commit
+                                # before restarting RX, which can fail independently.
+                                requested_rate = new_config["sample_rate"]
 
                             logger.info(f"Updated sample rate: {actual_rate}")
 
