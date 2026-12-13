@@ -132,7 +132,8 @@ async def test_fixed_internal_vfos_and_idempotent_start_stop(runtime):
     assert sid not in VFOManager().get_all_session_ids()
 
 
-async def test_ten_slots_and_decoder_parameter_mapping(runtime):
+async def test_ten_slots_and_decoder_parameter_mapping(runtime, needs_decoder):
+    needs_decoder("aprs")
     runner, manager, saved, session = runtime
     definition = editable(saved)
     definition["vfos"] = [
@@ -163,6 +164,28 @@ async def test_ten_slots_and_decoder_parameter_mapping(runtime):
     assert manager.start_demodulator.call_args.kwargs["mode"] == "usb"
     assert manager.start_decoder.call_args.kwargs["decoder_param_overrides"] == {"baudrate": 1200}
     assert manager.start_decoder.call_args.kwargs["vfo"] == 10
+
+
+async def test_adsb_settings_reach_the_decoder(runtime):
+    runner, manager, saved, session = runtime
+    settings = {"adsb_save_interval": 0, "adsb_capture_messages": True}
+    definition = editable(saved)
+    definition["vfos"] = [
+        {
+            **definition["vfos"][0],
+            "modulation": "none",
+            "decoder": "adsb",
+            "decoder_parameters": settings,
+        }
+    ]
+    await continuous.update_definition(
+        session,
+        UpdateDefinition.model_validate({**definition, "expected_updated_at": saved["updated_at"]}),
+    )
+
+    await runner.start(saved["id"])
+
+    assert manager.start_decoder.call_args.kwargs["decoder_param_overrides"] == settings
 
 
 async def test_stale_start_cannot_allocate_receiver(runtime):

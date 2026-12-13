@@ -125,3 +125,10 @@ async def test_disabling_and_reenabling_lora_overrides(processes):
 async def test_legacy_forced_ldro_reaches_lora_decoder(processes):
     await apply(active=True, decoder="lora", parametersEnabled=True, sf=8, fldro=True)
     assert processes.starts[-1].ldro_mode == 1
+
+
+@pytest.mark.unit
+async def test_the_live_handler_takes_only_settings_a_decoder_declares(processes):
+    await apply(sstv_mode="robot36", pipeline="x", target_sample_rate=48000)
+
+    assert handlers._decoder_param_overrides_cache[f"{SESSION}_2"] == {"sstv_mode": "robot36"}

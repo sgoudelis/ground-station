@@ -49,7 +49,8 @@ def test_maps_geoscan_image_scheduler_parameters_to_decoder_overrides():
     }
 
 
-def test_preserves_false_values_and_accepts_normalized_parameters():
+def test_preserves_false_values_and_accepts_normalized_parameters(needs_decoder):
+    needs_decoder("bpsk")
     parameters = {
         "bpsk_baudrate": 1200,
         "bpsk_differential": False,
@@ -168,7 +169,8 @@ async def test_scheduled_radiosonde_uses_channel_default_and_bundle_directory(
     assert started["output_dir"] == str(tmp_path / "decoded")
 
 
-def test_maps_complete_lora_scheduler_parameters():
+def test_maps_complete_lora_scheduler_parameters(needs_decoder):
+    needs_decoder("lora")
     values = {
         "sf": 8,
         "bw": 125000,

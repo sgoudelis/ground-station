@@ -22,7 +22,7 @@ from common.iqsamples import require_complex64
 from common.resampler import StreamResampler
 from common.sondestorage import SondeStorage
 from demodulators.basedecoderprocess import BaseDecoderProcess
-from demodulators.decoderspec import DecoderCapabilities
+from demodulators.decoderspec import DecoderCapabilities, Parameter
 from demodulators.dsp import Mixer
 from telemetry.context import ParseContext
 from telemetry.parser import TelemetryParser
@@ -709,6 +709,12 @@ class RadiosondeDecoder(BaseDecoderProcess):
 
 
 # What the decoder registry needs to know about this decoder.
+PARAMETERS = (
+    Parameter("type", str, options=("auto", "rs41", "dfm", "m10m20"), setting="radiosonde_type"),
+    Parameter("sample_rate", int, options=(48000, 96000), setting="radiosonde_sample_rate"),
+    Parameter("save_interval", int, minimum=0, maximum=3600, setting="radiosonde_save_interval"),
+)
+
 DECODER = DecoderCapabilities(
     name="radiosonde",
     decoder_class=RadiosondeDecoder,
@@ -722,5 +728,6 @@ DECODER = DecoderCapabilities(
         "radiosonde_sample_rate",
         "radiosonde_save_interval",
     ],
+    parameters=PARAMETERS,
     description="Automatic RS41, DFM and M10/M20 telemetry from VFO-centered IQ (RS)",
 )

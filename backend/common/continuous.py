@@ -8,6 +8,7 @@ from typing import Annotated, Any, Literal, Self
 from uuid import UUID
 
 from pydantic import (
+    AfterValidator,
     BaseModel,
     ConfigDict,
     Field,
@@ -17,27 +18,15 @@ from pydantic import (
     model_validator,
 )
 
-from demodulators.loraconfig import LORA_DEFAULTS, normalize_lora
+from demodulators.decoderspec import Parameter
+from demodulators.loraconfig import normalize_lora
+from pipeline.registries.decoderregistry import decoder_registry
 
 PositiveInt = Annotated[int, Field(gt=0, le=1_000_000_000_000)]
 PositiveRate = Annotated[float, Field(gt=0, le=1_000_000_000, allow_inf_nan=False)]
 FiniteNumber = Annotated[float, Field(allow_inf_nan=False)]
 PortName = Annotated[str, Field(min_length=1, max_length=128)]
 Bandwidth = PositiveRate | Literal["auto", "driver"] | None
-Decoder = Literal[
-    "none",
-    "fsk",
-    "gmsk",
-    "gfsk",
-    "bpsk",
-    "aprs",
-    "sstv",
-    "geoscanimage",
-    "radiosonde",
-    "lora",
-    "adsb",
-    "gnss",
-]
 
 
 class StrictModel(BaseModel):
@@ -95,81 +84,53 @@ class Receiver(Identity):
     sdr_settings: ReceiverSettings = Field(default_factory=ReceiverSettings)
 
 
+def _rule(parameter: Parameter) -> Any:
+    """The type that checks a value given for a decoder's parameter."""
+    limits: dict[str, Any] = {
+        name: value
+        for name, value in (
+            ("gt", parameter.above),
+            ("ge", parameter.minimum),
+            ("le", parameter.maximum),
+        )
+        if value is not None
+    }
+    if parameter.kind is float:
+        limits["allow_inf_nan"] = False
+    rule: Any = parameter.kind
+    if parameter.options:
+        rule = Literal[parameter.options]
+    elif parameter.kind is list:
+        rule = Annotated[list[Annotated[int, Field(**limits)]], Field(max_length=parameter.longest)]
+    elif limits:
+        rule = Annotated[parameter.kind, Field(**limits)]
+    return rule | None if parameter.optional else rule
+
+
 # Flat, prefixed keys are the existing editor format. Reject unsupported fields
 # instead of accepting arbitrary worker overrides in a persisted definition.
-PARAMETERS: dict[str, dict[str, Any]] = {}
-for _decoder in ("fsk", "gfsk", "gmsk", "bpsk"):
+# A VFO runs no decoder, or one of the registered decoders that read IQ.
+PARAMETERS: dict[str, dict[str, Any]] = {"none": {}}
+for _decoder in sorted(decoder_registry.get_raw_iq_decoder_names()):
     PARAMETERS[_decoder] = {
-        "baudrate": Annotated[int, Field(gt=0, le=10_000_000)],
-        "framing": Literal["ax25", "usp", "geoscan", "doka", "ax100_asm", "ax100_rs"],
+        parameter.key: _rule(parameter) for parameter in decoder_registry.get_parameters(_decoder)
     }
-    if _decoder != "bpsk":
-        PARAMETERS[_decoder].update(
-            deviation=FiniteNumber | None, geoscan_frame_size=Literal[66, 74]
-        )
-    else:
-        PARAMETERS[_decoder]["differential"] = bool
-PARAMETERS.update(
-    {
-        "none": {},
-        "aprs": {
-            "baudrate": Annotated[int, Field(gt=0, le=10_000_000)],
-            "af_carrier": PositiveRate,
-            "deviation": PositiveRate,
-        },
-        "sstv": {
-            "mode": Literal[
-                "auto",
-                "robot36",
-                "martin_m1",
-                "martin_m2",
-                "scottie_s1",
-                "scottie_s2",
-                "scottie_dx",
-                "wraase_sc2_180",
-            ]
-        },
-        "geoscanimage": {
-            "baudrate": PositiveInt,
-            "deviation": FiniteNumber,
-            "frame_size": Literal[66, 74],
-            "syncword_threshold": Annotated[int, Field(ge=0, le=32)],
-            "satellite_id": Annotated[int, Field(ge=0, le=255)],
-        },
-        "radiosonde": {
-            "type": Literal["auto", "rs41", "dfm", "m10m20"],
-            "sample_rate": Literal[48000, 96000],
-            "save_interval": Annotated[int, Field(ge=0, le=3600)],
-        },
-        "adsb": {"save_interval": Annotated[int, Field(ge=0, le=3600)], "capture_messages": bool},
-        "gnss": {
-            "sample_rate": PositiveInt,
-            "total_channels": Annotated[int, Field(ge=1, le=128)],
-            "output_rate_ms": Annotated[int, Field(ge=1, le=60000)],
-            "doppler_max": Annotated[int, Field(ge=1, le=100000)],
-            **{
-                f"enable_{system}": bool
-                for system in ("gps", "galileo", "glonass", "beidou", "qzss")
-            },
-        },
-        "lora": {
-            key: (
-                bool
-                if isinstance(default, bool)
-                else (
-                    Annotated[list[Annotated[int, Field(ge=0, le=4095)]], Field(max_length=2)]
-                    if isinstance(default, list)
-                    else int
-                )
-            )
-            for key, default in LORA_DEFAULTS.items()
-        },
-    }
-)
 PARAMETER_ADAPTERS = {
     decoder: {f"{decoder}_{key}": TypeAdapter(value) for key, value in rules.items()}
     for decoder, rules in PARAMETERS.items()
 }
+
+
+def _valid_decoder(name: str) -> str:
+    if name in PARAMETERS:
+        return name
+    reason = decoder_registry.get_unavailable_reason(name)
+    if reason:
+        raise ValueError(f"The {name} decoder is unavailable: {reason}")
+    raise ValueError(f"Unsupported decoder: {name}")
+
+
+Decoder = Annotated[str, AfterValidator(_valid_decoder)]
 
 
 def normalize_vfo_mode(vfo: dict[str, Any]) -> dict[str, Any]:

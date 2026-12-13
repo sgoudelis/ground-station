@@ -16,9 +16,9 @@
 
 import importlib
 import logging
-from typing import Dict, List, Optional, Type
+from typing import Dict, List, Optional, Set, Tuple, Type
 
-from demodulators.decoderspec import DecoderCapabilities
+from demodulators.decoderspec import DecoderCapabilities, Parameter
 
 logger = logging.getLogger("decoder-registry")
 unavailable_decoder_reasons: Dict[str, str] = {}
@@ -134,6 +134,18 @@ class DecoderRegistry:
     def exists(self, decoder_name: str) -> bool:
         """Check if a decoder exists in the registry"""
         return decoder_name in self._decoders
+
+    def get_parameters(self, decoder_name: str) -> Tuple[Parameter, ...]:
+        """The settings of a decoder that a user or a schedule can change."""
+        caps = self.get_capabilities(decoder_name)
+        return caps.parameters if caps else ()
+
+    def parameter_settings(self) -> Set[str]:
+        """Every key of a decoder's configuration that some decoder's parameters set."""
+        keys: Set[str] = set()
+        for caps in self._decoders.values():
+            keys |= caps.settings
+        return keys
 
     def get_restart_params(self, decoder_name: str) -> List[str]:
         """Get list of parameter names that trigger decoder restart"""

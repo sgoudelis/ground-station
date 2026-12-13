@@ -14,7 +14,13 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from alembic import command
 from common import auth
-from common.continuous import Definition, UpdateDefinition, VersionedIdentity
+from common.continuous import (
+    PARAMETER_ADAPTERS,
+    PARAMETERS,
+    Definition,
+    UpdateDefinition,
+    VersionedIdentity,
+)
 from crud import continuous
 from crud.hardware import delete_sdrs
 from db import migrations
@@ -268,11 +274,99 @@ def test_unique_and_bounded_vfos(payload):
         ),
     ],
 )
-def test_all_editor_decoder_profiles(payload, decoder, params):
+def test_all_editor_decoder_profiles(payload, decoder, params, needs_decoder):
+    needs_decoder(decoder)
     payload["vfos"][0].update(decoder=decoder, decoder_parameters=params)
     vfo = Definition.model_validate(payload).vfos[0]
     assert vfo.decoder_parameters == params
     assert vfo.modulation == ("fm" if decoder == "none" else "none")
+
+
+INFINITE = float("inf")
+WHOLE = ([-1, 0, 7], ["7", 7.5, True])
+FLAG = ([True, False], [1, "true"])
+BAUD = ([1, 10_000_000], [0, 10_000_001, 1200.5, True])
+LARGE = ([1, 1_000_000_000_000], [0, 1_000_000_000_001])
+RATE = ([0.1, 1_000_000_000], [0, 1_000_000_001, INFINITE, None])
+FRAMING = (["ax25", "usp", "geoscan", "doka", "ax100_asm", "ax100_rs"], ["aprs"])
+FRAME_SIZE = ([66, 74], [70])
+INTERVAL = ([0, 3600], [-1, 3601])
+PACKET = {
+    "baudrate": BAUD,
+    "framing": FRAMING,
+    "deviation": ([None, -2400.0], [INFINITE, float("nan"), "2400"]),
+    "geoscan_frame_size": FRAME_SIZE,
+}
+# For each parameter of each decoder: values it takes, then values it refuses.
+RULES = {
+    "none": {},
+    "fsk": PACKET,
+    "gfsk": PACKET,
+    "gmsk": PACKET,
+    "bpsk": {"baudrate": BAUD, "framing": FRAMING, "differential": FLAG},
+    "aprs": {"baudrate": BAUD, "af_carrier": RATE, "deviation": RATE},
+    "sstv": {
+        "mode": (
+            [
+                "auto",
+                "robot36",
+                "martin_m1",
+                "martin_m2",
+                "scottie_s1",
+                "scottie_s2",
+                "scottie_dx",
+                "wraase_sc2_180",
+            ],
+            ["pd120"],
+        )
+    },
+    "geoscanimage": {
+        "baudrate": LARGE,
+        "deviation": ([-2400.0, 0.0], [None, INFINITE]),
+        "frame_size": FRAME_SIZE,
+        "syncword_threshold": ([0, 32], [-1, 33]),
+        "satellite_id": ([0, 255], [-1, 256]),
+    },
+    "radiosonde": {
+        "type": (["auto", "rs41", "dfm", "m10m20"], ["rs92"]),
+        "sample_rate": ([48000, 96000], [44100]),
+        "save_interval": INTERVAL,
+    },
+    "adsb": {"save_interval": INTERVAL, "capture_messages": FLAG},
+    "gnss": {
+        "sample_rate": LARGE,
+        "total_channels": ([1, 128], [0, 129]),
+        "output_rate_ms": ([1, 60000], [0, 60001]),
+        "doppler_max": ([1, 100000], [0, 100001]),
+        **{f"enable_{system}": FLAG for system in ("gps", "galileo", "glonass", "beidou", "qzss")},
+    },
+    "lora": {
+        **{key: WHOLE for key in ("sf", "bw", "cr", "preamble_len", "ldro_mode", "payload_length")},
+        **{key: FLAG for key in ("implicit_header", "has_crc", "invert_iq")},
+        "sync_word": ([[], [18], [0, 4095]], [[4096], [-1], [1, 2, 3], 18]),
+    },
+}
+
+
+@pytest.mark.parametrize(
+    "decoder, key", [(decoder, key) for decoder, rules in RULES.items() for key in rules]
+)
+def test_each_decoder_parameter_keeps_its_limits(decoder, key, needs_decoder):
+    needs_decoder(decoder)
+    adapter = PARAMETER_ADAPTERS[decoder][f"{decoder}_{key}"]
+    accepted, refused = RULES[decoder][key]
+
+    for value in accepted:
+        adapter.validate_python(value, strict=True)
+    for value in refused:
+        with pytest.raises(ValidationError):
+            adapter.validate_python(value, strict=True)
+
+
+def test_every_decoder_parameter_has_its_limits_checked():
+    assert {decoder: set(rules) for decoder, rules in PARAMETERS.items()} == {
+        decoder: set(RULES[decoder]) for decoder in PARAMETERS
+    }
 
 
 def test_apt_is_not_a_decoder(payload):
@@ -496,8 +590,9 @@ async def test_exclusive_audio_or_idle_mode_round_trip(db_session, payload, modu
 
 @pytest.mark.asyncio
 async def test_legacy_decoder_modes_read_exclusively_and_allow_idempotent_import(
-    db_session, payload
+    db_session, payload, needs_decoder
 ):
+    needs_decoder("aprs")
     payload["vfos"][0].update(decoder="aprs", decoder_parameters={"aprs_baudrate": 1200})
     definition = Definition.model_validate(payload)
     saved = await continuous.create_definition(db_session, definition)

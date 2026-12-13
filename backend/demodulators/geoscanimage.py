@@ -26,7 +26,7 @@ from scipy import signal
 
 from constants import FramingType
 from demodulators.basedecoderprocess import BaseDecoderProcess
-from demodulators.decoderspec import DecoderCapabilities
+from demodulators.decoderspec import DecoderCapabilities, Parameter
 from demodulators.dsp import Mixer
 
 try:  # Keep the pure frame parser testable on hosts without the DSP stack.
@@ -568,6 +568,14 @@ __all__ = [
 
 
 # What the decoder registry needs to know about this decoder.
+PARAMETERS = (
+    Parameter("baudrate", int, above=0, maximum=1_000_000_000_000),
+    Parameter("deviation", float),
+    Parameter("frame_size", int, options=(66, 74), setting="framing_params"),
+    Parameter("syncword_threshold", int, minimum=0, maximum=32, setting="framing_params"),
+    Parameter("satellite_id", int, minimum=0, maximum=255, setting="framing_params"),
+)
+
 DECODER = DecoderCapabilities(
     name="geoscanimage",
     decoder_class=GeoscanImageDecoder,
@@ -579,5 +587,6 @@ DECODER = DecoderCapabilities(
     # transmitter may select a frequency, never a receiver profile.
     supports_transmitter_config=False,
     restart_on_params=["baudrate", "deviation", "framing_params"],
+    parameters=PARAMETERS,
     description="Geoscan/Alferov JPEG image decoder over raw-IQ FSK",
 )
