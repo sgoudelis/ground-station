@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { getSdrTuningRangeHz } from '../common/sdr-parameters.js';
 import {
-    calculateContinuousCenterFrequency, createContinuousObservation, createContinuousObservationFromSession, createContinuousVfo,
+    CONTINUOUS_DECODERS, calculateContinuousCenterFrequency, createContinuousObservation, createContinuousObservationFromSession, createContinuousVfo,
     getContinuousFrequencySpan, hasContinuousErrors,
     normalizeContinuousVfo, setContinuousDecoder, setContinuousModulation, validateContinuousObservation,
 } from './continuous-observation-utils.js';
@@ -254,5 +254,13 @@ describe('continuous observation configuration', () => {
         expect(errors(draft).vfos[0].decoder).toBe(false);
         draft.vfos[0].decoder_parameters.adsb_save_interval = '';
         expect(errors(draft).vfos[0].decoder).toBe(true);
+    });
+});
+
+describe('continuous decoders', () => {
+    it('offers no APT, which has no decoder behind it', () => {
+        const vfo = createContinuousVfo(137100000);
+        expect(CONTINUOUS_DECODERS.map(([value]) => value)).not.toContain('apt');
+        expect(setContinuousDecoder(vfo, 'apt').bandwidth).toBe(vfo.bandwidth);
     });
 });

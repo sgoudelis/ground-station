@@ -214,22 +214,6 @@ export const DECODERS = {
         allowRightEdgeDrag: true,
         bandwidthLabel: (bw) => `${(bw / 1000).toFixed(1)}kHz`,
     },
-    apt: {
-        internalName: 'apt',
-        displayName: 'APT',
-        get description() { return t('vfo_config.automatic_picture_transmission_noaa_weather_sate', { defaultValue: 'Automatic Picture Transmission (NOAA weather satellites)' }); },
-        hasStatusDisplay: true,
-        hasProgressDisplay: true,
-        hasTextOutput: false,
-        hasModeDisplay: false,
-        defaultBandwidth: 40000, // 40 kHz for APT (NOAA APT signal bandwidth)
-        bandwidthType: 'double-sided',
-        showBothEdges: true,
-        allowLeftEdgeDrag: true,
-        allowRightEdgeDrag: true,
-        bandwidthLabel: (bw) => `±${(bw / 2000).toFixed(1)}kHz`,
-        lockedBandwidth: false, // allows demodulator's lock setting to apply
-    },
     lora: {
         internalName: 'lora',
         displayName: 'LoRa',

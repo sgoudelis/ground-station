@@ -189,7 +189,6 @@ def test_unique_and_bounded_vfos(payload):
     "decoder,params",
     [
         ("none", {}),
-        ("apt", {}),
         ("sstv", {"sstv_mode": "auto"}),
         (
             "fsk",
@@ -274,6 +273,35 @@ def test_all_editor_decoder_profiles(payload, decoder, params):
     vfo = Definition.model_validate(payload).vfos[0]
     assert vfo.decoder_parameters == params
     assert vfo.modulation == ("fm" if decoder == "none" else "none")
+
+
+def test_apt_is_not_a_decoder(payload):
+    # No decoder stands behind the name, so a definition with it could never start.
+    payload["vfos"][0].update(decoder="apt", decoder_parameters={})
+    with pytest.raises(ValidationError, match="decoder"):
+        Definition.model_validate(payload)
+
+
+async def test_a_saved_definition_that_names_apt_is_listed_and_can_be_changed(db_session, payload):
+    await continuous.create_definition(db_session, Definition.model_validate(payload))
+    row = await db_session.get(ContinuousObservations, payload["id"])
+    # As a version that still offered APT saved it.
+    row.vfos = [{**vfo, "decoder": "apt", "modulation": "none"} for vfo in row.vfos]
+    await db_session.commit()
+
+    listed = await continuous.list_definitions(db_session, payload["id"])
+    fields = {key: listed[key] for key in Definition.model_fields}
+    assert fields["vfos"][0]["decoder"] == "apt"
+    # A start validates the definition first.
+    with pytest.raises(ValidationError, match="decoder"):
+        Definition.model_validate(fields)
+
+    fields["vfos"] = [{**fields["vfos"][0], "decoder": "none", "modulation": "fm"}]
+    changed = await continuous.update_definition(
+        db_session,
+        UpdateDefinition.model_validate({**fields, "expected_updated_at": listed["updated_at"]}),
+    )
+    assert changed["vfos"][0]["decoder"] == "none"
 
 
 @pytest.mark.parametrize(
