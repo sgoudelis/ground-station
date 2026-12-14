@@ -17,7 +17,7 @@ import pytest
 from scipy import signal
 
 import demodulators.dsp
-from demodulators.dsp import Decimator, Mixer
+from demodulators.dsp import Decimator, IIRDecimator, Mixer
 
 pytestmark = pytest.mark.unit
 
@@ -358,3 +358,100 @@ def test_decimating_keeps_the_other_cores_idle(tap_count, factor):
     assert result.returncode == 0, result.stderr
     others, thread = (float(value) for value in result.stdout.split())
     assert others < 0.5 * thread
+
+
+# Butterworth order, cutoff as a fraction of Nyquist, factor, and whether the impulse
+# response is short enough to be used. The first four are shapes the demodulators design:
+# the AM and SSB channel filter at 2.4 and 20 MS/s, the first FM stage and a wide FM channel.
+IIR_SHAPES = [
+    (6, 0.01, 50, True),
+    (6, 0.01, 416, True),
+    (4, 0.16, 5, True),
+    (4, 0.1, 10, True),
+    (4, 0.4, 2, True),
+    (4, 0.01, 10, False),
+    (4, 0.1, 2, False),
+    (6, 0.45, 1, False),
+]
+
+
+@pytest.mark.parametrize("order, cutoff, factor, uses_response", IIR_SHAPES)
+def test_an_iir_decimator_matches_filtering_the_whole_stream(order, cutoff, factor, uses_response):
+    b, a = signal.butter(order, cutoff)
+    samples = noise(25_000)
+    expected = signal.lfilter(b, a, samples)[::factor]
+
+    decimator = IIRDecimator(b, a, factor)
+    decimated = decimate_in_chunks(decimator, samples)
+
+    assert (decimator._response is not None) == uses_response
+    # Only one of the two forms does the work: the recursion's state stays at rest when
+    # the response is used.
+    assert np.any(decimator._state != 0) != uses_response
+    assert decimator.factor == factor
+    assert decimated.dtype == np.complex64
+    assert len(decimated) == len(expected)
+    assert np.max(np.abs(decimated - expected)) < 1e-5 * np.max(np.abs(expected))
+
+
+def one_pole(length):
+    """A filter whose impulse response takes ``length`` samples to decay to the tolerance."""
+    radius = np.exp(np.log(IIRDecimator.TOLERANCE) / (length - 1))
+    return [1 - radius], [1, -radius]
+
+
+# Factor and the longest response used: ten rows per unit of factor, 75 rows, and an
+# eighth of the decimator's product size.
+@pytest.mark.parametrize("factor, limit", [(5, 250), (50, 3750), (416, 8192)])
+def test_the_response_is_used_up_to_a_length_that_depends_on_the_factor(factor, limit):
+    short = IIRDecimator(*one_pole(limit - 0.5), factor)
+    long = IIRDecimator(*one_pole(limit + 0.5), factor)
+
+    assert len(short._response.taps) == limit - 1
+    assert long._response is None
+
+
+@pytest.mark.parametrize("pole", [1.0, 1.01])
+def test_a_filter_that_never_settles_runs_as_a_recursion(pole):
+    b, a = [1.0], [1.0, -pole]
+    samples = noise(300)
+
+    decimator = IIRDecimator(b, a, 50)
+    decimated = decimate_in_chunks(decimator, samples)
+
+    assert decimator._response is None
+    np.testing.assert_allclose(decimated, signal.lfilter(b, a, samples)[::50], rtol=1e-5)
+
+
+def test_a_filter_with_more_zeros_than_poles_runs_as_a_recursion():
+    b, a = [0.2, 0.3, 0.1], [1.0, -0.9]
+    samples = noise(5_000)
+
+    decimator = IIRDecimator(b, a, 3)
+    decimated = decimate_in_chunks(decimator, samples)
+
+    assert decimator._response is None
+    np.testing.assert_allclose(decimated, signal.lfilter(b, a, samples)[::3], atol=1e-5)
+
+
+@pytest.mark.parametrize("cutoff", [0.16, 0.01])
+def test_an_iir_decimator_reset_starts_a_new_stream(cutoff):
+    decimator = IIRDecimator(*signal.butter(4, cutoff), 5)
+    samples = noise(5_003)
+    first = decimator.process(samples)
+
+    decimator.reset()
+
+    np.testing.assert_array_equal(decimator.process(samples), first)
+
+
+@pytest.mark.parametrize("cutoff", [0.16, 0.01])
+def test_an_iir_decimator_filters_real_input_as_complex(cutoff):
+    b, a = signal.butter(4, cutoff)
+    samples = noise(4_000).real
+
+    decimated = IIRDecimator(b, a, 5).process(samples)
+
+    assert decimated.dtype == np.complex64
+    expected = signal.lfilter(b, a, samples)[::5]
+    assert np.max(np.abs(decimated - expected)) < 1e-5 * np.max(np.abs(expected))

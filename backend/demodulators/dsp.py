@@ -20,6 +20,7 @@ backend, so a decoder kept outside this repository can use it as well.
 """
 
 import numpy as np
+from scipy import signal
 
 TWO_PI = 2.0 * np.pi
 
@@ -193,3 +194,65 @@ class Decimator:
                 .reshape(self._groups, rows // self._groups, -1, step)
                 .transpose(2, 0, 1, 3),
             )
+
+
+class IIRDecimator:
+    """Filter complex samples with the IIR filter ``b``, ``a`` and keep every ``factor``-th one.
+
+    The output is the same as ``scipy.signal.lfilter(b, a, stream)[::factor]`` run over the
+    whole stream at once, as complex64: the filter starts at rest, and its state and the
+    position of the next kept sample carry over from one chunk to the next.
+
+    The filter's recursion has to run on every input sample, kept or not. A
+    :class:`Decimator` computes only the kept samples, and gives the same output when its
+    taps are the filter's impulse response. That response is cut where its slowest part has
+    decayed to ``TOLERANCE``, so the output differs from the recursion's by a few parts in
+    a million.
+
+    The response is used when it is short enough to be the faster of the two. It may be
+    ``ROWS_PER_FACTOR * factor`` times the factor long, because at a small factor few
+    samples are skipped. It may be ``MOST_ROWS`` times the factor long, because the work
+    per input sample grows with that number. And it may be an eighth of
+    ``Decimator.PRODUCT_TERMS`` long, because a longer one is multiplied fewer than eight
+    input rows at a time, which is slow. At those limits it measured at least 1.6 times
+    as fast as the recursion, on x86 and on ARM, for factors of 2 to 1500.
+    """
+
+    TOLERANCE = 1e-6
+    ROWS_PER_FACTOR = 10
+    MOST_ROWS = 75
+
+    def __init__(self, b, a, factor):
+        self._b = np.asarray(b, dtype=np.float64)
+        self._a = np.asarray(a, dtype=np.float64)
+        self.factor = int(factor)
+        # The response decays like the largest pole radius to the power of the sample
+        # number. A pole on or outside the unit circle never decays.
+        radius = np.abs(np.roots(self._a)).max()
+        length = 1 + np.log(self.TOLERANCE) / np.log(radius) if radius < 1 else np.inf
+        self._response = None
+        rows = min(self.ROWS_PER_FACTOR * self.factor, self.MOST_ROWS)
+        if length <= min(rows * self.factor, Decimator.PRODUCT_TERMS // 8):
+            impulse = np.zeros(int(length))
+            impulse[0] = 1.0
+            self._response = Decimator(signal.lfilter(self._b, self._a, impulse), self.factor)
+        self.reset()
+
+    def reset(self):
+        """Forget the filter state, for a new stream."""
+        if self._response is not None:
+            self._response.reset()
+        self._state = np.zeros(max(len(self._a), len(self._b)) - 1, dtype=np.complex128)
+        self._next = 0  # Index in the next chunk of the first sample to keep.
+
+    def process(self, samples):
+        """Return the kept samples of the filtered chunk, as complex64."""
+        if self._response is not None:
+            return self._response.process(samples)
+        if not len(samples):
+            # lfilter returns a wrong final state for an empty input.
+            return np.zeros(0, dtype=np.complex64)
+        filtered, self._state = signal.lfilter(self._b, self._a, samples, zi=self._state)
+        kept = filtered[self._next :: self.factor]
+        self._next = (self._next - len(filtered)) % self.factor
+        return kept.astype(np.complex64)
