@@ -52,6 +52,10 @@ class FMDemodulator(threading.Thread):
     process the same IQ samples without gaps.
     """
 
+    # Lowest cutoff of a decimation stage, as a part of the Nyquist rate it runs at. The
+    # 4th-order filters are applied as b and a, and below this that form loses accuracy.
+    LOWEST_CUTOFF = 0.001
+
     VALID_SQUELCH_MODES = {"carrier", "voice", "hybrid"}
     VALID_VAD_SENSITIVITIES = {"low", "medium", "high"}
 
@@ -252,7 +256,7 @@ class FMDemodulator(threading.Thread):
             # Single stage for low decimation
             nyquist = sdr_rate / 2.0
             cutoff = bandwidth / 2.0
-            normalized_cutoff = min(0.4, max(0.01, cutoff / nyquist))
+            normalized_cutoff = min(0.4, max(self.LOWEST_CUTOFF, cutoff / nyquist))
             b, a = signal.butter(4, normalized_cutoff, btype="low")
             stages.append(((b, a), total_decimation))
         else:
@@ -273,7 +277,7 @@ class FMDemodulator(threading.Thread):
                 nyquist2 = rate_after_stage1 / 2.0
                 # Final cutoff is bandwidth-limited
                 cutoff2 = min(bandwidth / 2.0, (rate_after_stage1 / stage2_decimation) * 0.4)
-                normalized_cutoff2 = min(0.4, max(0.01, cutoff2 / nyquist2))
+                normalized_cutoff2 = min(0.4, max(self.LOWEST_CUTOFF, cutoff2 / nyquist2))
                 b2, a2 = signal.butter(4, normalized_cutoff2, btype="low")
                 stages.append(((b2, a2), stage2_decimation))
 

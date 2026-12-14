@@ -17,7 +17,7 @@ import pytest
 from scipy import signal
 
 import demodulators.dsp
-from demodulators.dsp import Decimator, IIRDecimator, Mixer
+from demodulators.dsp import Decimator, IIRDecimator, Mixer, anti_alias_taps
 
 pytestmark = pytest.mark.unit
 
@@ -455,3 +455,42 @@ def test_an_iir_decimator_filters_real_input_as_complex(cutoff):
     assert decimated.dtype == np.complex64
     expected = signal.lfilter(b, a, samples)[::5]
     assert np.max(np.abs(decimated - expected)) < 1e-5 * np.max(np.abs(expected))
+
+
+def fold_bands(sample_rate, factor, passband):
+    """Frequencies up to Nyquist that keeping one sample in ``factor`` folds onto the passband."""
+    new_rate = sample_rate / factor
+    bands = [
+        np.linspace(multiple * new_rate - passband, multiple * new_rate + passband, 400)
+        for multiple in range(1, factor // 2 + 1)
+    ]
+    frequencies = np.concatenate(bands)
+    return frequencies[frequencies <= sample_rate / 2]
+
+
+def gain_db(taps, sample_rate, frequencies):
+    response = signal.freqz(taps, worN=2 * np.pi * np.asarray(frequencies) / sample_rate)[1]
+    return 20 * np.log10(np.abs(response))
+
+
+# A wide and a narrow passband, at a small, a common and a large factor.
+@pytest.mark.parametrize(
+    "sample_rate, factor, passband",
+    [
+        (330_000, 2, 22_000),
+        (2_400_000, 16, 2_700),
+        (20_000_000, 138, 10_000),
+        (61_440_000, 426, 1_500),
+    ],
+)
+def test_anti_alias_taps_pass_the_band_and_reject_what_folds_onto_it(sample_rate, factor, passband):
+    taps = anti_alias_taps(sample_rate, factor, passband).astype(np.float32)
+
+    passed = gain_db(taps, sample_rate, np.linspace(0, passband, 200))
+    folded = gain_db(taps, sample_rate, fold_bands(sample_rate, factor, passband))
+
+    assert np.max(np.abs(passed)) < 0.01
+    # About ANTI_ALIAS_REJECTION: no less, and no more than was asked for.
+    assert -84 < np.max(folded) < -76
+    # Free to roll off between the passband and the first fold, so it stays short.
+    assert len(taps) <= 8 * factor

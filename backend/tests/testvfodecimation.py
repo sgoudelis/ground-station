@@ -24,6 +24,7 @@ from scipy import signal
 
 from audio.audiostreamer import WebAudioStreamer
 from demodulators.amdemodulator import AMDemodulator
+from demodulators.dsp import Decimator
 from demodulators.fmdemodulator import FMDemodulator
 from demodulators.fmstereodemodulator import FMStereoDemodulator
 from demodulators.ssbdemodulator import SSBDemodulator
@@ -39,7 +40,7 @@ AUDIO_RATE = 44100
 # rest of the stream follows as one more chunk.
 LENGTHS = [0, 1, 7, 30_011, 5, 0, 65_536]
 
-SINGLE_STAGE = [(AMDemodulator, {}), (SSBDemodulator, {"mode": "usb"})]
+CHANNEL = [(AMDemodulator, {}), (SSBDemodulator, {"mode": "usb"})]
 STAGED = [FMDemodulator, FMStereoDemodulator]
 
 
@@ -60,25 +61,29 @@ def assert_same_stream(decimated, expected):
     assert np.max(np.abs(decimated - expected)) < 1e-5 * np.max(np.abs(expected))
 
 
-# 2.4 and 20 MS/s take the short way through the filter and 250 kS/s runs the recursion.
+# 2.4 and 20 MS/s have a first stage before the channel filter, and 250 kS/s has the
+# channel filter alone.
 @pytest.mark.parametrize(
     "sample_rate, bandwidth", [(2_400_000, 10_000), (20_000_000, 2_700), (250_000, 10_000)]
 )
-@pytest.mark.parametrize("demodulator_class, kwargs", SINGLE_STAGE)
-def test_am_and_ssb_decimation_is_the_designed_filter_over_the_whole_stream(
+@pytest.mark.parametrize("demodulator_class, kwargs", CHANNEL)
+def test_am_and_ssb_decimation_is_the_designed_stages_over_the_whole_stream(
     demodulator_class, kwargs, sample_rate, bandwidth
 ):
     demodulator = demodulator_class(
         queue.Queue(), queue.Queue(), "decimation", vfo_number=1, **kwargs
     )
-    (b, a), designed = demodulator._design_decimation_filter(sample_rate, bandwidth)
+    stages, designed = demodulator._design_decimation_filter(sample_rate, bandwidth)
     samples = noise(400_000)
-    expected = signal.lfilter(b, a, samples)[::designed]
+    expected = samples
+    for (b, a), factor in stages:
+        expected = signal.lfilter(b, a, expected)[::factor]
 
     design = demodulator._set_up_decimation(sample_rate, bandwidth)
     decimated = np.concatenate([demodulator._decimate(chunk) for chunk in in_chunks(samples)])
 
-    np.testing.assert_equal(design, ((b, a), designed))
+    np.testing.assert_equal(design, (stages, designed))
+    assert len(demodulator.decimators) == len(stages)
     assert_same_stream(decimated, expected)
 
 
@@ -119,8 +124,10 @@ def test_the_full_rate_stage_computes_only_the_samples_it_keeps():
     fm._set_up_decimation(2_400_000, 12_500)
     stereo._set_up_decimation(2_400_000, 150_000)
 
-    first_stages = [am.decimators[0], ssb.decimators[0], fm.decimators[0], stereo.decimators[0]]
-    assert all(stage._response is not None for stage in first_stages)
+    assert isinstance(am.decimators[0], Decimator)
+    assert isinstance(ssb.decimators[0], Decimator)
+    assert fm.decimators[0]._response is not None
+    assert stereo.decimators[0]._response is not None
 
 
 def carrier_beside_a_strong_signal(sample_rate, count):
