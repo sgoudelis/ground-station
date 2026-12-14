@@ -219,8 +219,8 @@ describe('decoders slice status lifecycle', () => {
             timestamp: 3,
             session_id: 'session-1',
             vfo: 2,
-            decoder_type: 'morse',
-            output: { text: 'CQ' },
+            decoder_type: 'sstv',
+            output: { filename: 'image.png' },
         }));
 
         state = reducer(state, clearGnssOutputsForDecoder({
@@ -231,6 +231,6 @@ describe('decoders slice status lifecycle', () => {
         expect(state.outputs).toHaveLength(2);
         expect(state.outputs.some((out) => out.decoder_type === 'gnss' && out.vfo === 2)).toBe(false);
         expect(state.outputs.some((out) => out.decoder_type === 'gnss' && out.vfo === 3)).toBe(true);
-        expect(state.outputs.some((out) => out.decoder_type === 'morse')).toBe(true);
+        expect(state.outputs.some((out) => out.decoder_type === 'sstv')).toBe(true);
     });
 });

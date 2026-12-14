@@ -38,7 +38,7 @@ class PerformanceMonitor(threading.Thread):
     Monitors:
     - IQ Broadcasters
     - Demodulators (FM, AM, SSB, etc.)
-    - Decoders (SSTV, Morse, etc.)
+    - Decoders (SSTV, etc.)
     - Audio Broadcasters
 
     Provides metrics including:
@@ -993,7 +993,7 @@ class PerformanceMonitor(threading.Thread):
                 # The node can still report queue depth and process health, and
                 # its counters will populate as soon as a stats update arrives.
 
-                # Get queue sizes - handle both audio_queue (SSTV, Morse) and iq_queue (BPSK, FSK family)
+                # Get queue sizes - handle both audio_queue and iq_queue (BPSK, FSK family)
                 input_queue_size = 0
                 input_queue_maxsize = None
                 if hasattr(decoder_instance, "audio_queue"):
@@ -1009,7 +1009,7 @@ class PerformanceMonitor(threading.Thread):
 
                 supplied_rates = stats_snapshot.get("rates") or {}
 
-                # For audio-based decoders (SSTV, Morse)
+                # For audio-based decoders
                 audio_chunks_in_rate = (
                     supplied_rates.get("audio_chunks_in_per_sec")
                     if supplied_rates

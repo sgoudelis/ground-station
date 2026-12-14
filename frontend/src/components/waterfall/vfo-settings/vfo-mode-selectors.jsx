@@ -313,7 +313,6 @@ export const DataDecoderSelector = ({
                 else if (newValue === 'geoscanimage') updates.bandwidth = 20000;
                 else if (newValue === 'lora') updates.bandwidth = 500000;
                 else if (newValue === 'gnss') updates.bandwidth = 2000000;
-                else if (newValue === 'morse') updates.bandwidth = 2500;
                 else if (newValue === 'aprs') updates.bandwidth = 12500;
                 else if (newValue === 'radiosonde') updates.bandwidth = 20000;
                 else if (newValue === 'adsb') updates.bandwidth = 2000000;
@@ -363,7 +362,6 @@ export const DataDecoderSelector = ({
                 {[
                     { value: 'none', label: t('vfo.decoders_modes.none', 'None') },
                     { value: 'sstv', label: t('vfo.decoders_modes.sstv', 'SSTV') },
-                    { value: 'morse', label: t('vfo.decoders_modes.morse', 'Morse') },
                     { value: 'lora', label: t('vfo.decoders_modes.lora', 'LoRa') },
                     { value: 'fsk', label: t('vfo.decoders_modes.fsk', 'FSK') },
                     { value: 'gmsk', label: t('vfo.decoders_modes.gmsk', 'GMSK') },
