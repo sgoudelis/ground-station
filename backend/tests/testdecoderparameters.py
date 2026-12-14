@@ -44,7 +44,6 @@ SETTINGS = {
         "has_crc",
         "invert_iq",
     },
-    "morse": set(),
     "radiosonde": {"radiosonde_type", "radiosonde_sample_rate", "radiosonde_save_interval"},
     "sstv": {"sstv_mode"},
 }
