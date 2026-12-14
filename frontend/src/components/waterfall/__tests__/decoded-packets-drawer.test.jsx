@@ -141,6 +141,19 @@ describe('mapOutputsToRows', () => {
             decoder_type: 'gmsk',
         }])[0].from).toBe('-');
     });
+
+    it('lists an SSTV image by its mode, without callsigns', () => {
+        const output = {
+            ...packet(100),
+            decoder_type: 'sstv',
+            output: { mode: 'Martin M1', parameters: '1200 baud', callsigns: { from: 'SV2TEST', to: 'GROUND' } },
+        };
+
+        expect(mapOutputsToRows([output])[0]).toMatchObject({ from: '-', to: '-', parameters: 'Martin M1' });
+        // SSTV is the only image decoder. Any other output keeps its packet fields.
+        expect(mapOutputsToRows([{ ...output, decoder_type: 'geoscanimage' }])[0])
+            .toMatchObject({ from: 'SV2TEST', to: 'GROUND', parameters: '1200 baud' });
+    });
 });
 
 describe('resolveDecodedAssetUrl', () => {
