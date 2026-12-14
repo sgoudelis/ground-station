@@ -104,6 +104,19 @@ logger = logging.getLogger("bpskdecoder")
 BATCH_INTERVAL_SECONDS = 5.0  # Batch processing interval
 BATCH_OVERLAP_SECONDS = 0.5  # Overlap between batches (tail retention)
 
+# The FLL bandwidth was tuned at 9600 baud.
+FLL_BANDWIDTH_HZ = 200
+FLL_TUNED_BAUDRATE = 9600
+
+
+def fll_bandwidth(baudrate):
+    """Return the FLL bandwidth in Hz for a baud rate.
+
+    Below the rate it was tuned at, 200 Hz is too wide for the signal and the receiver
+    decodes nothing. There it keeps the same fraction of the baud rate.
+    """
+    return min(FLL_BANDWIDTH_HZ, FLL_BANDWIDTH_HZ * baudrate / FLL_TUNED_BAUDRATE)
+
 
 class DecoderStatus(Enum):
     """Decoder status values."""
@@ -345,7 +358,7 @@ class BPSKFlowgraph(gr.top_block):
             # 200/80 Hz settings provided best results in testing
             options = argparse.Namespace(
                 rrc_alpha=0.35,
-                fll_bw=200,  # Balanced FLL bandwidth for low SNR (best tested setting)
+                fll_bw=fll_bandwidth(self.baudrate),  # 200 Hz at 9600 baud and above
                 clk_bw=0.08,  # Moderate bandwidth for symbol rate tracking
                 clk_limit=0.005,  # Moderate timing deviation tolerance
                 costas_bw=80,  # Balanced Costas bandwidth for low SNR (best tested setting)
@@ -672,7 +685,7 @@ class BPSKDecoder(BaseDecoderProcess):
     def _get_demodulator_params_metadata(self):
         """Return BPSK demodulator parameters"""
         return {
-            "fll_bandwidth_hz": 200,
+            "fll_bandwidth_hz": fll_bandwidth(self.baudrate),
             "costas_bandwidth_hz": 80,
             "rrc_alpha": 0.35,
             "clock_recovery_bandwidth": 0.08,
