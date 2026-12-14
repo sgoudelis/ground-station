@@ -169,7 +169,6 @@
     "decoders_modes": {
       "none": "无",
       "sstv": "SSTV",
-      "morse": "摩尔斯码",
       "lora": "LoRa",
       "gmsk": "GMSK",
       "gfsk": "GFSK",
@@ -587,7 +586,6 @@
     "no_decoder": "无解码器",
     "slow_scan_television_decoder": "慢扫描电视解码器",
     "geoscan_alferov_packetised_jpeg_image_decoder_fs": "Geoscan/Alferov 分组 JPEG 图像解码器（FSK）",
-    "morse_code_cw_decoder": "摩尔斯码（CW）解码器",
     "lora_decoder_processes_raw_iq_no_demodulator": "LoRa 解码器（处理原始 IQ，无解调器）",
     "gnss_sdr_decoder_wideband_raw_iq_no_demodulator": "GNSS-SDR 解码器（宽带原始 IQ，无解调器）",
     "gmsk_decoder_gaussian_msk_processes_raw_iq_no_de": "GMSK 解码器（高斯 MSK，处理原始 IQ，无解调器）",

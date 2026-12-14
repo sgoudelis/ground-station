@@ -42,7 +42,7 @@ class SocketEvents:
     # Audio
     AUDIO_DATA = "audio-data"
 
-    # Decoders (SSTV, AFSK, Morse, GMSK, etc.)
+    # Decoders (SSTV, AFSK, GMSK, etc.)
     DECODER_DATA = "decoder-data"
 
     # VFO

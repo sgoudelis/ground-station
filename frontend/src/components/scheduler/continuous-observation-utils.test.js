@@ -95,8 +95,8 @@ describe('continuous observation configuration', () => {
         state.waterfall.selectedOffsetMode = 'none';
         expect(() => createContinuousObservationFromSession(state, 'Stereo')).toThrow('sdr.continuous_observation_mode_unsupported');
         state.vfo.vfoMarkers[1].mode = 'FM';
-        state.vfo.vfoMarkers[1].decoder = 'morse';
-        expect(() => createContinuousObservationFromSession(state, 'Morse')).toThrow('sdr.continuous_observation_mode_unsupported');
+        state.vfo.vfoMarkers[1].decoder = 'unknown';
+        expect(() => createContinuousObservationFromSession(state, 'Unknown')).toThrow('sdr.continuous_observation_mode_unsupported');
     });
 
     it('defaults to automatic receiver centering from VFOs', () => {

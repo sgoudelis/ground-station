@@ -31,6 +31,7 @@ import logging
 import queue
 import threading
 import time
+from concurrent.futures import CancelledError
 from typing import Any, Dict
 
 import numpy as np
@@ -43,6 +44,10 @@ logger = logging.getLogger("audio-streamer")
 
 
 class WebAudioStreamer(threading.Thread):
+    # Seconds between log lines for sends that fail. A message that cannot be sent
+    # usually fails for every audio chunk, many times a second.
+    EMIT_ERROR_LOG_INTERVAL = 10.0
+
     def __init__(self, audio_queue, sio, loop):
         super().__init__(daemon=True, name="Ground Station - WebAudioStreamer")
         self.audio_queue = audio_queue
@@ -64,6 +69,8 @@ class WebAudioStreamer(threading.Thread):
         }
         self.stats_lock = threading.Lock()
         self.timing = TimingCollector()
+        self._emit_errors_unreported = 0
+        self._next_emit_error_report = 0.0
 
         # Per-session activity tracking
         self.session_stats: Dict[str, Dict[str, Any]] = {}
@@ -226,8 +233,12 @@ class WebAudioStreamer(threading.Thread):
                         failed = False
                         try:
                             future.result()
-                        except Exception:
+                        except CancelledError:
+                            # The event loop is shutting down.
                             failed = True
+                        except Exception as error:
+                            failed = True
+                            self._report_emit_error(session_id, error)
                         with self.stats_lock:
                             self.stats["pending_emits"] = max(0, self.stats["pending_emits"] - 1)
                             if failed:
@@ -278,6 +289,23 @@ class WebAudioStreamer(threading.Thread):
             except Exception as e:
                 logger.error(f"Audio consumer error: {e}")
                 continue
+
+    def _report_emit_error(self, session_id, error):
+        """Log a send that failed, at most once per EMIT_ERROR_LOG_INTERVAL seconds."""
+        now = time.monotonic()
+        with self.stats_lock:
+            self._emit_errors_unreported += 1
+            if now < self._next_emit_error_report:
+                return
+            count = self._emit_errors_unreported
+            self._emit_errors_unreported = 0
+            self._next_emit_error_report = now + self.EMIT_ERROR_LOG_INTERVAL
+        logger.error(
+            "Could not send audio to session %s: %r (%d failed since the last report)",
+            session_id,
+            error,
+            count,
+        )
 
     def stop(self):
         self.running = False

@@ -67,7 +67,7 @@ const initialState = {
     // UI state
     ui: {
         selectedOutput: null,      // Currently viewing output ID
-        galleryFilter: 'all',      // all, sstv, aprs, morse, gmsk, etc.
+        galleryFilter: 'all',      // all, sstv, aprs, gmsk, etc.
         showGallery: false,
         showDecoderPanel: false,
     }
@@ -218,37 +218,18 @@ export const decodersSlice = createSlice({
         decoderOutputReceived: (state, action) => {
             const output = action.payload;
 
-            // Special handling for Morse decoder - keep only latest output per session+VFO
-            if (output.decoder_type === 'morse') {
-                // Find and remove any existing Morse output for this session+VFO combination
-                state.outputs = state.outputs.filter(
-                    o => !(o.decoder_type === 'morse' && o.session_id === output.session_id && o.vfo === output.vfo)
-                );
-
-                // Add the new output with VFO in the ID
-                const outputId = output.vfo
-                    ? `output_${output.session_id}_vfo${output.vfo}_morse`
-                    : `output_${output.session_id}_morse`;
-
-                state.outputs.unshift({
-                    id: outputId,
-                    ...output
-                });
-            } else {
-                // Normal handling for other decoders (SSTV, etc.)
-                state.outputs.unshift({
-                    id: `output_${output.timestamp}`,
-                    ...output
-                });
-            }
+            state.outputs.unshift({
+                id: `output_${output.timestamp}`,
+                ...output
+            });
 
             // Limit to last 100 outputs
             if (state.outputs.length > 100) {
                 state.outputs = state.outputs.slice(0, 100);
             }
 
-            // Auto-select new output if gallery is open (but not for Morse)
-            if (state.ui.showGallery && output.decoder_type !== 'morse') {
+            // Auto-select new output if gallery is open
+            if (state.ui.showGallery) {
                 state.ui.selectedOutput = `output_${output.timestamp}`;
             }
         },

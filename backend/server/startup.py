@@ -1718,7 +1718,7 @@ async def restore_database_backup(request: Request):
             logger.warning("Failed to remove temporary database restore upload: %s", temp_path)
 
 
-# Mount data directories for recordings, snapshots, decoded data (SSTV, AFSK, Morse, etc.), and audio
+# Mount data directories for recordings, snapshots, decoded data (SSTV, AFSK, etc.), and audio
 # Ensure these directories exist before mounting
 backend_dir = os.path.dirname(os.path.abspath(__file__))
 satellites_dir = os.path.join(backend_dir, "..", "images", "satellites")
@@ -1918,9 +1918,7 @@ async def init_db():
         os.path.join(backend_dir, "data", "db"),
         os.path.join(backend_dir, "data", "recordings"),
         os.path.join(backend_dir, "data", "snapshots"),
-        os.path.join(
-            backend_dir, "data", "decoded"
-        ),  # For SSTV images, AFSK packets, Morse audio, etc.
+        os.path.join(backend_dir, "data", "decoded"),  # For SSTV images, AFSK packets, etc.
         os.path.join(backend_dir, "data", "audio"),  # For audio recordings
         os.path.join(backend_dir, "data", "configs"),  # For satellite decoder configurations
         os.path.join(backend_dir, "data", "uhd_images"),  # For UHD FPGA images

@@ -1024,7 +1024,7 @@ export const useSocketEventHandlers = (socket, enabled = true) => {
             }
         };
 
-        // Decoder data events (SSTV, APRS, Morse, GMSK, Transcription, etc.)
+        // Decoder data events (SSTV, APRS, GMSK, Transcription, etc.)
         listen('decoder-data', (data) => {
             // Some backends/bridges can emit an empty decoder payload transiently.
             // Guarding here avoids crashing the app shell on malformed events.

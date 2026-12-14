@@ -253,12 +253,6 @@ loggers:
       - default
     propagate: no
 
-  morsedecoder:
-    level: INFO
-    handlers:
-      - default
-    propagate: no
-
   telemetry.parser:
     level: INFO
     handlers:

@@ -32,7 +32,7 @@ class DecoderCapabilities:
     decoder_class: Type
     needs_raw_iq: bool  # True = subscribes directly to IQ broadcaster, False = needs audio
     required_demodulator: Optional[str]  # Name of demodulator needed (None if needs_raw_iq=True)
-    demodulator_mode: Optional[str]  # Specific mode for demodulator (e.g., "cw" for Morse)
+    demodulator_mode: Optional[str]  # Specific mode for demodulator (e.g., "cw")
     default_bandwidth: int  # Default bandwidth in Hz
     supports_transmitter_config: bool  # True = can use locked transmitter settings
     restart_on_params: List[
