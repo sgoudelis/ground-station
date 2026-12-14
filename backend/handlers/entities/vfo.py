@@ -25,7 +25,6 @@ from common.arguments import arguments
 from crud.preferences import fetch_integration_preferences_map
 from db import AsyncSessionLocal
 from db.models import Satellites, Transmitters
-from demodulators.loraconfig import LORA_DEFAULTS
 from handlers.entities.sdr import handle_vfo_demodulator_state
 from handlers.entities.transcriptionhelpers import fetch_transmitter_and_satellite
 from handlers.routing import get_auth_context
@@ -122,35 +121,7 @@ async def update_vfo_parameters(
     # These are sent from the UI when user changes decoder parameters
     # Format example: { baudrate: 9600, deviation: 5000, framing: "ax25", differential: false }
     decoder_param_overrides = {}
-    decoder_param_keys = [
-        "baudrate",
-        "deviation",
-        "framing",
-        "framing_params",  # Framing-specific parameters (e.g., GEOSCAN frame_size)
-        "differential",  # FSK/BPSK/etc
-        "af_carrier",
-        "pipeline",
-        "target_sample_rate",  # Other decoders
-        "sstv_mode",
-        "radiosonde_type",
-        "radiosonde_sample_rate",
-        "radiosonde_save_interval",
-        "adsb_save_interval",
-        "adsb_capture_messages",
-        # Live VFO controls use the same PHY fields as the LoRa config resolver.
-        # Keep the legacy forced-LDRO alias for saved client configurations.
-        *LORA_DEFAULTS,
-        "fldro",
-        "gnss_sample_rate",
-        "gnss_total_channels",
-        "gnss_output_rate_ms",
-        "gnss_doppler_max",
-        "gnss_enable_gps",
-        "gnss_enable_galileo",
-        "gnss_enable_glonass",
-        "gnss_enable_beidou",
-        "gnss_enable_qzss",
-    ]
+    decoder_param_keys = sorted(decoder_registry.parameter_settings())
 
     for key in decoder_param_keys:
         if key in data:

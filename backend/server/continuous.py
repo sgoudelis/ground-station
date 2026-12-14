@@ -175,9 +175,6 @@ class ContinuousObservations:
                     overrides = map_scheduler_decoder_parameters(
                         vfo.decoder, vfo.decoder_parameters
                     )
-                    # ADS-B exposes prefixed settings, just like its live VFO editor.
-                    if vfo.decoder == "adsb":
-                        overrides.update(vfo.decoder_parameters)
                     decoder_parameter_overrides[f"{session_id}_{number}"] = overrides
                     decoder_class = decoder_registry.get_decoder_class(vfo.decoder)
                     if decoder_class is None or not self.process_manager.start_decoder(

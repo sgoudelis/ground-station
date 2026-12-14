@@ -27,39 +27,9 @@ from db.models import Satellites, Transmitters
 from pipeline.registries.decoderregistry import decoder_registry
 from vfos.state import VFOManager
 
-_BACKEND_OVERRIDE_KEYS = {
-    "baudrate",
-    "deviation",
-    "framing",
-    "framing_params",
-    "differential",
-    "af_carrier",
-    "sf",
-    "bw",
-    "cr",
-    "sync_word",
-    "preamble_len",
-    "ldro_mode",
-    "implicit_header",
-    "payload_length",
-    "has_crc",
-    "invert_iq",
-    "fldro",
-    "gnss_sample_rate",
-    "gnss_total_channels",
-    "gnss_output_rate_ms",
-    "gnss_doppler_max",
-    "gnss_enable_gps",
-    "gnss_enable_galileo",
-    "gnss_enable_glonass",
-    "gnss_enable_beidou",
-    "gnss_enable_qzss",
-    "packet_size",
-    "sstv_mode",
-    "radiosonde_sample_rate",
-    "radiosonde_type",
-    "radiosonde_save_interval",
-}
+# What a stored task may set on a decoder: the settings the decoders declare. No decoder
+# declares packet_size. BPSK and FSK only show it in their label.
+_BACKEND_OVERRIDE_KEYS = decoder_registry.parameter_settings() | {"packet_size"}
 
 
 def map_scheduler_decoder_parameters(decoder_type: str, parameters: Any) -> Dict[str, Any]:
