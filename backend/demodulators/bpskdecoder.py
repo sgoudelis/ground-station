@@ -93,7 +93,7 @@ from scipy import signal  # noqa: E402
 from constants import FramingType  # noqa: E402
 from demodulators.basedecoderprocess import BaseDecoderProcess  # noqa: E402
 from demodulators.bpskdemodulator import create_bpsk_demodulator  # noqa: E402
-from demodulators.decoderspec import DecoderCapabilities, Parameter  # noqa: E402
+from demodulators.decoderspec import DecoderCapabilities, Parameter, packet_bandwidth  # noqa: E402
 from demodulators.deframerfactory import create_bpsk_deframer  # noqa: E402
 from demodulators.dsp import Decimator, Mixer  # noqa: E402
 from telemetry.parser import TelemetryParser  # noqa: E402
@@ -1172,6 +1172,7 @@ DECODER = DecoderCapabilities(
     required_demodulator=None,  # No demodulator needed
     demodulator_mode=None,
     default_bandwidth=20000,  # 20 kHz typical
+    bandwidth_rule=packet_bandwidth,
     supports_transmitter_config=True,
     restart_on_params=["baudrate", "differential", "framing", "framing_params"],
     parameters=PARAMETERS,

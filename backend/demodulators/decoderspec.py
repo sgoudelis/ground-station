@@ -1,7 +1,7 @@
 """What a decoder declares about itself, for the decoder registry."""
 
 from dataclasses import dataclass
-from typing import Any, List, Optional, Set, Tuple, Type
+from typing import Any, Callable, List, Optional, Set, Tuple, Type
 
 
 @dataclass(frozen=True)
@@ -24,6 +24,16 @@ class Parameter:
     aliases: Tuple[str, ...] = ()  # older configuration keys that are still accepted
 
 
+def packet_bandwidth(config: Any) -> int:
+    """Return the channel width in Hz of a packet signal, from its decoder's configuration.
+
+    Three times the baud rate, or the deviation on both sides plus the baud rate when that
+    is wider. The continuous-observation preset in the scheduler uses the same rule.
+    """
+    baudrate = config.baudrate or 0
+    return int(max(3 * baudrate, 2 * abs(config.deviation or 0) + baudrate))
+
+
 @dataclass
 class DecoderCapabilities:
     """Capabilities and requirements for a decoder"""
@@ -40,6 +50,8 @@ class DecoderCapabilities:
     ]  # List of DecoderConfig parameter names that trigger decoder restart
     description: str
     parameters: Tuple[Parameter, ...] = ()
+    # The bandwidth in Hz for a resolved configuration, when it depends on one.
+    bandwidth_rule: Optional[Callable[[Any], int]] = None
 
     @property
     def settings(self) -> Set[str]:
