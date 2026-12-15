@@ -38,3 +38,11 @@ async def test_a_decoder_the_registry_does_not_know_is_refused_with_the_list():
     assert reply["error"].startswith("Invalid decoder_type 'apt'")
     for name in DECODER_MODULES:
         assert name in reply["error"]
+
+
+@pytest.mark.asyncio
+async def test_the_geoscan_image_decoder_is_refused():
+    reply = await _ask("geoscanimage")
+
+    assert reply["success"] is False
+    assert reply["error"].startswith("Invalid decoder_type 'geoscanimage'")

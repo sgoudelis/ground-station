@@ -102,7 +102,6 @@ const DECODER_TYPES = [
 ];
 
 const SSTV_DEFAULT_BANDWIDTH = 12500;
-const GEOSCANIMAGE_DEFAULT_BANDWIDTH = 20000;
 const RADIOSONDE_DEFAULT_BANDWIDTH = 20000;
 
 const DEMODULATOR_TYPES = [
@@ -647,9 +646,7 @@ export default function MonitoredSatelliteDialog({ onExited }) {
                     ? RADIOSONDE_DEFAULT_BANDWIDTH
                     : value === 'sstv'
                         ? (currentTask.config.bandwidth ?? SSTV_DEFAULT_BANDWIDTH)
-                        : value === 'geoscanimage'
-                            ? (currentTask.config.bandwidth ?? GEOSCANIMAGE_DEFAULT_BANDWIDTH)
-                            : undefined;
+                        : undefined;
                 newTasks[index] = {
                     ...currentTask,
                     config: {
@@ -1927,12 +1924,6 @@ export default function MonitoredSatelliteDialog({ onExited }) {
                                                                             if (config.framing === 'geoscan' && config.framing_params?.frame_size) {
                                                                                 newParams.bpsk_geoscan_frame_size = config.framing_params.frame_size;
                                                                             }
-                                                                        } else if (decoderType === 'geoscanimage') {
-                                                                            if (config.baudrate) newParams.geoscanimage_baudrate = config.baudrate;
-                                                                            if (config.deviation !== null && config.deviation !== undefined) newParams.geoscanimage_deviation = config.deviation;
-                                                                            if (config.framing_params?.frame_size) newParams.geoscanimage_frame_size = config.framing_params.frame_size;
-                                                                            if (config.framing_params?.syncword_threshold !== undefined) newParams.geoscanimage_syncword_threshold = config.framing_params.syncword_threshold;
-                                                                            if (config.framing_params?.satellite_id !== undefined) newParams.geoscanimage_satellite_id = config.framing_params.satellite_id;
                                                                         } else if (decoderType === 'radiosonde') {
                                                                             newParams.radiosonde_type = config.radiosonde_type ?? 'auto';
                                                                             newParams.radiosonde_sample_rate = config.radiosonde_sample_rate ?? 48000;

@@ -489,6 +489,9 @@ def soapysdr_remote_worker_process(
         frame_counter = 0
 
         inbox = ConfigurationInbox(config_queue)
+        # Every read goes into this one buffer. Chunks are published from the new
+        # array that DC removal returns, so the next read never changes one.
+        samples_buffer = np.empty(0, dtype=np.complex64)
 
         # Main processing loop
         while not stop_event.is_set():
@@ -803,8 +806,9 @@ def soapysdr_remote_worker_process(
                     # Reopening failed after a device change; try again before reading.
                     rx_stream = open_stream()
 
-                # Create an accumulation buffer for collecting enough samples
-                samples_buffer = np.zeros(num_samples, dtype=np.complex64)
+                # A new buffer is needed only when the chunk size changes.
+                if samples_buffer.size != num_samples:
+                    samples_buffer = np.empty(num_samples, dtype=np.complex64)
                 buffer_position = 0
 
                 # Add frame counter for debugging
@@ -909,6 +913,8 @@ def soapysdr_remote_worker_process(
                 samples = require_complex64(samples, source="soapysdr-remote-worker")
 
                 # Match local Soapy worker behavior: remove per-chunk DC offset bias.
+                # This returns a new array, which both queues share: each copies it
+                # as it sends it and nothing changes it later.
                 samples = remove_dc_offset(samples)
                 chunk_sample_count = len(samples)
                 chunk_id = stream_chunk_id
@@ -922,7 +928,7 @@ def soapysdr_remote_worker_process(
                     try:
                         # Prepare IQ message with metadata
                         iq_message = {
-                            "samples": samples.copy(),  # Copy to prevent data races
+                            "samples": samples,
                             # `center_freq` must stay logical so demod/decoder math
                             # remains stable and independent of hardware tune offsets.
                             "center_freq": logical_center_freq,
@@ -949,9 +955,8 @@ def soapysdr_remote_worker_process(
                         if iq_queue_demod is not None:
                             try:
                                 if not iq_queue_demod.full():
-                                    # Make a copy for demod queue
                                     demod_message = {
-                                        "samples": samples.copy(),
+                                        "samples": samples,
                                         "center_freq": logical_center_freq,
                                         "logical_center_freq_hz": logical_center_freq,
                                         "rf_center_freq_hz": actual_freq,

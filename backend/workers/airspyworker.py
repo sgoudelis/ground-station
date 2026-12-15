@@ -399,6 +399,8 @@ def airspy_worker_process(
             while pending_samples.size >= num_samples and not stop_event.is_set():
                 chunk = pending_samples[:num_samples]
                 pending_samples = pending_samples[num_samples:]
+                # This returns a new array, which both queues share: each copies it
+                # as it sends it and nothing changes it later.
                 chunk = _remove_dc_offset(chunk)
 
                 chunk_sample_count = len(chunk)
@@ -415,7 +417,7 @@ def airspy_worker_process(
                         if not iq_queue_fft.full():
                             iq_queue_fft.put_nowait(
                                 {
-                                    "samples": chunk.copy(),
+                                    "samples": chunk,
                                     "center_freq": logical_center_freq,
                                     "logical_center_freq_hz": logical_center_freq,
                                     "rf_center_freq_hz": rf_center_freq,
@@ -444,7 +446,7 @@ def airspy_worker_process(
                         if not iq_queue_demod.full():
                             iq_queue_demod.put_nowait(
                                 {
-                                    "samples": chunk.copy(),
+                                    "samples": chunk,
                                     "center_freq": logical_center_freq,
                                     "logical_center_freq_hz": logical_center_freq,
                                     "rf_center_freq_hz": rf_center_freq,

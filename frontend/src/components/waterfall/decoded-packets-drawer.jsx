@@ -161,8 +161,7 @@ export const mapOutputsToRows = (outputs, rowLimit = DEFAULT_DRAWER_ROW_LIMIT) =
         )
         .slice(0, rowLimit)
         .map(output => {
-            const isSstv = output.decoder_type === 'sstv';
-            const isImage = isSstv || output.decoder_type === 'geoscanimage';
+            const isImage = output.decoder_type === 'sstv';
             const isLora = output.decoder_type === ModulationType.LORA;
 
             // Use identified NORAD ID from backend lookup, then configured satellite
@@ -385,8 +384,7 @@ const DecodedPacketsDrawer = React.memo(function DecodedPacketsDrawer({ embedded
             console.log('Opening telemetry for row:', row);
 
             // Image decoder metadata is already in the output.
-            const isSstv = row.decoderType === 'sstv';
-            const isImage = isSstv || row.decoderType === 'geoscanimage';
+            const isImage = row.decoderType === 'sstv';
 
             if (isImage) {
                 // Image decoders have inline base64 data and metadata filepath.

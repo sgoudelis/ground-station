@@ -382,7 +382,8 @@ def sigmf_playback_worker_process(
                             f"Moved to capture segment {idx}: freq={current_freq/1e6:.3f} MHz"
                         )
 
-                # Remove DC offset
+                # Remove DC offset. This returns a new array, which both queues
+                # share: each copies it as it sends it and nothing changes it later.
                 samples = remove_dc_offset(samples)
 
                 # Stream IQ data to consumers
@@ -414,10 +415,9 @@ def sigmf_playback_worker_process(
                             try:
                                 if not iq_queue_fft.full():
                                     iq_message = {
-                                        "samples": samples.copy(),
+                                        "samples": samples,
                                         "center_freq": current_freq,
                                         "sample_rate": sample_rate,
-                                        "stream_start_sample": total_samples_read - samples_read,
                                         "timestamp": timestamp,
                                         "stream_chunk_id": chunk_id,
                                         # File offset here; the demodulator message
@@ -457,7 +457,7 @@ def sigmf_playback_worker_process(
                             try:
                                 if not iq_queue_demod.full():
                                     demod_message = {
-                                        "samples": samples.copy(),
+                                        "samples": samples,
                                         "center_freq": current_freq,
                                         "sample_rate": sample_rate,
                                         "timestamp": timestamp,

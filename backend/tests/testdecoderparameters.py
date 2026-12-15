@@ -19,7 +19,6 @@ SETTINGS = {
     "fsk": PACKET,
     "gfsk": PACKET,
     "gmsk": PACKET,
-    "geoscanimage": {"baudrate", "deviation", "framing_params"},
     "gnss": {
         "gnss_sample_rate",
         "gnss_total_channels",
@@ -130,6 +129,7 @@ def test_a_stored_task_sets_adsb_settings_and_still_the_packet_size():
 def test_a_vfo_runs_no_decoder_or_a_loaded_one_that_reads_iq():
     assert set(continuous.PARAMETERS) == {"none"} | decoder_registry.get_raw_iq_decoder_names()
     assert "morse" not in continuous.PARAMETERS
+    assert "geoscanimage" not in continuous.PARAMETERS
     assert set(continuous.PARAMETERS["adsb"]) == {"save_interval", "capture_messages"}
 
 
