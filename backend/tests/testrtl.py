@@ -422,10 +422,13 @@ def test_usb_reader_reports_a_stream_that_ended_on_its_own():
         reader.read(100, timeout=0.05)
 
 
-def _run_usb_worker(monkeypatch, device, chunks_wanted, events, on_chunk=None, config_queue=None):
+def _run_usb_worker(
+    monkeypatch, device, chunks_wanted, events, on_chunk=None, config_queue=None, demod_queue=None
+):
     """Run the worker on a fake USB device until it has published the wanted chunks.
 
-    `on_chunk(count)` is called after each published chunk.
+    `on_chunk(count)` is called after each published chunk. `demod_queue` receives the
+    demodulator chunks.
     """
     stop_event = threading.Event()
 
@@ -455,7 +458,7 @@ def _run_usb_worker(monkeypatch, device, chunks_wanted, events, on_chunk=None, c
     data_queue: queue.Queue = queue.Queue()
     iq_queue = StoppingQueue()
 
-    rtlsdrworker.rtlsdr_worker_process(config_queue, data_queue, stop_event, iq_queue)
+    rtlsdrworker.rtlsdr_worker_process(config_queue, data_queue, stop_event, iq_queue, demod_queue)
 
     return list(iq_queue.queue), list(data_queue.queue)
 
@@ -471,6 +474,24 @@ def test_worker_publishes_usb_samples_without_gaps(monkeypatch):
     assert [chunk["stream_start_sample"] for chunk in chunks] == [0, 2048, 4096]
     published = np.concatenate([chunk["samples"] for chunk in chunks])
     assert np.array_equal(published, rtlsdrworker.bytes_to_iq(stream, len(stream)))
+    assert not [message for message in messages if message["type"] == "error"]
+
+
+def test_worker_gives_both_queues_the_same_chunk(monkeypatch):
+    stream = _counter_bytes(2 * 4096, start=7)
+    blocks = [stream[start : start + 4096] for start in range(0, len(stream), 4096)]
+    demod_queue = queue.Queue()
+
+    frames, messages = _run_usb_worker(
+        monkeypatch, FakeUsbDevice(blocks), 2, [], demod_queue=demod_queue
+    )
+    chunks = list(demod_queue.queue)
+
+    assert len(frames) == len(chunks) == 2
+    for frame, chunk, block in zip(frames, chunks, blocks):
+        assert frame["samples"] is chunk["samples"]
+        expected = rtlsdrworker.remove_dc_offset(rtlsdrworker.bytes_to_iq(block, len(block)))
+        assert np.array_equal(chunk["samples"], expected)
     assert not [message for message in messages if message["type"] == "error"]
 
 

@@ -27,6 +27,8 @@ def _run_remote_worker(
     rate_error=0.0,
     refuse_first_rate=None,
     fail_first_rate_readback=None,
+    fft_queue=None,
+    dc_removal=None,
 ):
     """Run the remote worker against a fake device that streams a sample counter.
 
@@ -37,7 +39,9 @@ def _run_remote_worker(
     cleanup before it takes effect. `configure_receiver(receiver, channel_state)` may
     replace parts of the fake device.
     `fail_first_rate_readback` raises once after that sample rate is accepted.
-    Returns the demodulator chunks, worker messages and ordered event log.
+    `fft_queue` receives the waterfall chunks. `dc_removal` replaces the stand-in for
+    the worker's DC removal. Returns the demodulator chunks, worker messages and ordered
+    event log.
     """
     worker = importlib.import_module("workers.soapysdrremoteworker")
     stopped = threading.Event()
@@ -184,8 +188,9 @@ def _run_remote_worker(
     monkeypatch.setattr(worker, "SoapySDR", soapy)
     monkeypatch.setattr(worker.time, "sleep", lambda seconds: events.append(("sleep", seconds)))
     monkeypatch.setattr(worker, "get_supported_sample_rates", lambda *_args: [])
-    # Keep the counter values intact so the published stream can be checked.
-    monkeypatch.setattr(worker, "remove_dc_offset", lambda samples: samples)
+    # Keep the counter values intact so the published stream can be checked. Like the
+    # real one, the stand-in returns a new array.
+    monkeypatch.setattr(worker, "remove_dc_offset", dc_removal or (lambda samples: samples.copy()))
     # 15 kS/s with a 1024-point FFT gives 1024-sample chunks.
     configs.put(
         {
@@ -199,7 +204,7 @@ def _run_remote_worker(
         }
     )
 
-    worker.soapysdr_remote_worker_process(configs, messages, stopped, None, demod_queue)
+    worker.soapysdr_remote_worker_process(configs, messages, stopped, fft_queue, demod_queue)
 
     return list(demod_queue.queue), list(messages.queue), events
 
@@ -218,6 +223,83 @@ def test_remote_worker_publishes_every_sample_when_reads_do_not_fit_the_chunk(mo
     published = np.concatenate([chunk["samples"] for chunk in chunks])
     # The counter has no holes: nothing was dropped at the chunk boundaries.
     assert np.array_equal(published.real, np.arange(4 * 1024))
+    assert not [item for item in messages if item["type"] == "error"]
+
+
+def _record_reads(buffers_read, squared=False):
+    """Return a `configure_receiver` that notes the buffer each read goes into.
+
+    With `squared`, each sample is the square of its position instead.
+    """
+
+    def configure_receiver(receiver, _channel_state):
+        read = receiver.readStream
+
+        def recorded(stream, buffers, count, **kwargs):
+            buffers_read.append(buffers[0].base)
+            result = read(stream, buffers, count, **kwargs)
+            if squared:
+                buffers[0][: result.ret] **= 2
+            return result
+
+        receiver.readStream = recorded
+
+    return configure_receiver
+
+
+def test_remote_worker_reads_into_one_buffer_and_both_queues_share_each_chunk(monkeypatch):
+    pytest.importorskip("SoapySDR")
+    worker = importlib.import_module("workers.soapysdrremoteworker")
+    buffers_read = []
+
+    def on_read(count, _configs, stopped):
+        # Two reads fill a chunk (714 + 310). Stop once three chunks are complete.
+        if count == 6:
+            stopped.set()
+
+    fft_queue = queue.Queue()
+    chunks, messages, _events = _run_remote_worker(
+        monkeypatch,
+        on_read,
+        # Squares keep their shape through DC removal, so each chunk differs from the next.
+        configure_receiver=_record_reads(buffers_read, squared=True),
+        fft_queue=fft_queue,
+        dc_removal=worker.remove_dc_offset,
+    )
+    frames = list(fft_queue.queue)
+
+    assert len(chunks) == len(frames) == 3
+    assert len(buffers_read) == 6
+    assert all(buffer is buffers_read[0] for buffer in buffers_read)
+    for index, (chunk, frame) in enumerate(zip(chunks, frames)):
+        # One array serves both queues, and the reads after it left it as it was published.
+        assert chunk["samples"] is frame["samples"]
+        squares = (np.arange(index * 1024, (index + 1) * 1024) ** 2).astype(np.complex64)
+        assert np.array_equal(chunk["samples"], worker.remove_dc_offset(squares))
+    assert not [item for item in messages if item["type"] == "error"]
+
+
+def test_remote_worker_reads_into_a_new_buffer_when_the_chunk_size_changes(monkeypatch):
+    pytest.importorskip("SoapySDR")
+    buffers_read = []
+
+    def larger_fft_after_one_chunk(count, configs, stopped):
+        if count == 2:
+            configs.put({"fft_size": 2048})
+        # One chunk of 1024 (714 + 310), then two of 2048 (714 + 714 + 620 each).
+        if count == 8:
+            stopped.set()
+
+    chunks, messages, _events = _run_remote_worker(
+        monkeypatch, larger_fft_after_one_chunk, configure_receiver=_record_reads(buffers_read)
+    )
+
+    assert [len(chunk["samples"]) for chunk in chunks] == [1024, 2048, 2048]
+    published = np.concatenate([chunk["samples"] for chunk in chunks])
+    assert np.array_equal(published.real, np.arange(5 * 1024))
+    assert [len(buffer) for buffer in buffers_read] == [1024] * 2 + [2048] * 6
+    assert buffers_read[0] is buffers_read[1]
+    assert all(buffer is buffers_read[2] for buffer in buffers_read[2:])
     assert not [item for item in messages if item["type"] == "error"]
 
 
