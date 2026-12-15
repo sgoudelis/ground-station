@@ -74,9 +74,6 @@
       "satellite_changed": "目标卫星已更改",
       "satellite_info": "{{name}}（NORAD {{noradId}}）"
     },
-    "decoder": {
-      "output_received": "已收到解码器输出"
-    },
     "sdr": {
       "configure_failed": "配置 SDR 失败：{{error}}"
     },
@@ -268,7 +265,6 @@
       "decoder_type_bpsk": "BPSK",
       "decoder_type_aprs": "APRS",
       "decoder_type_sstv": "SSTV",
-      "decoder_type_geoscanimage": "Geoscan 图像",
       "decoder_parameters_label": "解码器参数",
       "demodulator_label": "解调器",
       "demodulator_fm": "FM（调频）",
@@ -1231,10 +1227,6 @@
     "frequency_deviation": "频率偏移",
     "geoscan_frame_size": "GEOSCAN 帧长度",
     "frame_size_in_bytes_satellite_specific": "帧长度（字节，卫星特定）",
-    "fsk_symbol_rate": "FSK 符号速率",
-    "fsk_deviation_in_hz": "FSK 偏移（Hz）",
-    "geoscan_frame_size_2": "Geoscan 帧长度",
-    "geoscan_satellite_byte_9_is_239_alferov": "Geoscan 卫星字节；9 表示 239 Alferov",
     "ignore_vis_and_decode_as_robot_36": "忽略 VIS，按 Robot 36 解码",
     "ignore_vis_and_decode_as_martin_m1": "忽略 VIS，按 Martin M1 解码",
     "ignore_vis_and_decode_as_martin_m2": "忽略 VIS，按 Martin M2 解码",
@@ -1259,10 +1251,6 @@
     "symbol_rate_in_symbols_second": "符号速率（符号/秒）",
     "old_rtty_standard": "旧式 RTTY 标准",
     "most_common_e_g_geoscan_edelveis": "最常见（例如 GEOSCAN-Edelveis）",
-    "on_air_frame_length_including_the_cc11xx_crc": "空中帧长度，包含 CC11xx CRC",
-    "sync_word_errors": "同步字误码",
-    "maximum_bit_errors_accepted_in_the_32_bit_geosca": "在 32 位 Geoscan 同步字中允许的最大误码数",
-    "satellite_id": "卫星编号",
     "some_satellites": "部分卫星",
     "some_satellite_aprs_variants": "部分卫星的 APRS 变体",
     "standard_for_1200_baud_bell_202": "1200 波特（Bell 202）的标准",

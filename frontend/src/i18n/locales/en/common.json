@@ -91,9 +91,6 @@
       "satellite_changed": "Target satellite changed",
       "satellite_info": "{{name}} (NORAD {{noradId}})"
     },
-    "decoder": {
-      "output_received": "Decoder output received"
-    },
     "sdr": {
       "configure_failed": "Failed to configure SDR: {{error}}"
     },
@@ -286,7 +283,6 @@
       "decoder_type_bpsk": "BPSK",
       "decoder_type_aprs": "APRS",
       "decoder_type_sstv": "SSTV",
-      "decoder_type_geoscanimage": "Geoscan Image",
       "decoder_parameters_label": "Decoder Parameters",
       "demodulator_label": "Demodulator",
       "demodulator_fm": "FM (Frequency Modulation)",
@@ -1243,14 +1239,6 @@
     "ccsds_reed_solomon_frames_e_g_chomptt": "CCSDS Reed-Solomon frames (e.g., Chomptt)",
     "differential_mode_dbpsk": "Differential Mode (DBPSK)",
     "enable_for_non_coherent_differential_bpsk_decodi": "Enable for non-coherent differential BPSK decoding",
-    "fsk_symbol_rate": "FSK symbol rate",
-    "fsk_deviation_in_hz": "FSK deviation in Hz",
-    "geoscan_frame_size_2": "Geoscan Frame Size",
-    "on_air_frame_length_including_the_cc11xx_crc": "On-air frame length, including the CC11xx CRC",
-    "sync_word_errors": "Sync Word Errors",
-    "maximum_bit_errors_accepted_in_the_32_bit_geosca": "Maximum bit errors accepted in the 32-bit Geoscan sync word",
-    "satellite_id": "Satellite ID",
-    "geoscan_satellite_byte_9_is_239_alferov": "Geoscan satellite byte; 9 is 239 Alferov",
     "some_satellites": "Some satellites",
     "bell_202_aprs_vhf_packet_radio": "Bell 202 (APRS, VHF packet radio)",
     "some_satellite_aprs_variants": "Some satellite APRS variants",

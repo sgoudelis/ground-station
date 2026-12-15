@@ -226,16 +226,6 @@ def test_unique_and_bounded_vfos(payload):
         ("bpsk", {"bpsk_baudrate": 1200, "bpsk_framing": "ax25", "bpsk_differential": False}),
         ("aprs", {"aprs_baudrate": 1200, "aprs_af_carrier": 1700, "aprs_deviation": 500}),
         (
-            "geoscanimage",
-            {
-                "geoscanimage_baudrate": 9600,
-                "geoscanimage_deviation": 5000,
-                "geoscanimage_frame_size": 74,
-                "geoscanimage_syncword_threshold": 4,
-                "geoscanimage_satellite_id": 9,
-            },
-        ),
-        (
             "radiosonde",
             {
                 "radiosonde_type": "auto",
@@ -320,13 +310,6 @@ RULES = {
             ["pd120"],
         )
     },
-    "geoscanimage": {
-        "baudrate": LARGE,
-        "deviation": ([-2400.0, 0.0], [None, INFINITE]),
-        "frame_size": FRAME_SIZE,
-        "syncword_threshold": ([0, 32], [-1, 33]),
-        "satellite_id": ([0, 255], [-1, 256]),
-    },
     "radiosonde": {
         "type": (["auto", "rs41", "dfm", "m10m20"], ["rs92"]),
         "sample_rate": ([48000, 96000], [44100]),
@@ -373,6 +356,13 @@ def test_apt_is_not_a_decoder(payload):
     # No decoder stands behind the name, so a definition with it could never start.
     payload["vfos"][0].update(decoder="apt", decoder_parameters={})
     with pytest.raises(ValidationError, match="decoder"):
+        Definition.model_validate(payload)
+
+
+def test_the_geoscan_image_decoder_is_refused(payload):
+    # The decoder is gone, so a definition with it could never start.
+    payload["vfos"][0].update(decoder="geoscanimage", decoder_parameters={})
+    with pytest.raises(ValidationError, match="Unsupported decoder: geoscanimage"):
         Definition.model_validate(payload)
 
 

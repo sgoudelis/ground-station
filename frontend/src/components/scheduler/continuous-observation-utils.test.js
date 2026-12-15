@@ -263,4 +263,10 @@ describe('continuous decoders', () => {
         expect(CONTINUOUS_DECODERS.map(([value]) => value)).not.toContain('apt');
         expect(setContinuousDecoder(vfo, 'apt').bandwidth).toBe(vfo.bandwidth);
     });
+
+    it('offers no Geoscan image decoder, which is gone', () => {
+        const vfo = createContinuousVfo(436200000);
+        expect(CONTINUOUS_DECODERS.map(([value]) => value)).not.toContain('geoscanimage');
+        expect(setContinuousDecoder(vfo, 'geoscanimage').bandwidth).toBe(vfo.bandwidth);
+    });
 });
