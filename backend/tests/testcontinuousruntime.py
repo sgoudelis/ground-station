@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from common.continuous import Definition, UpdateDefinition
 from crud import continuous
+from db.models import ContinuousObservations as StoredDefinition
 from db.models import SDRs, SDRType
 from handlers.entities import continuous as handlers
 from server import runtimestate
@@ -334,6 +335,28 @@ async def test_auto_start_failure_does_not_prevent_later_enabled_definition(runt
     assert runner.snapshot(saved["id"])["status"] == "failed"
     assert runner.snapshot(second["id"])["status"] == "running"
     assert runner.snapshot(third["id"])["status"] == "not_started"
+
+
+async def test_a_saved_geoscan_image_vfo_is_refused_and_the_others_still_start(runtime):
+    runner, _, saved, session = runtime
+    second = editable(saved)
+    second.update(id=str(uuid4()), name="Second definition")
+    second = await continuous.create_definition(session, Definition.model_validate(second))
+    row = await session.get(StoredDefinition, saved["id"])
+    # As a version that still had the Geoscan image decoder saved it.
+    row.vfos = [{**vfo, "decoder": "geoscanimage", "modulation": "none"} for vfo in row.vfos]
+    await session.commit()
+
+    runner.start_automatic()
+    await asyncio.gather(*runner.background)
+    assert runner.snapshot(saved["id"])["status"] == "not_started"
+    assert runner.snapshot(second["id"])["status"] == "running"
+
+    listed = await continuous.list_definitions(session, saved["id"])
+    request = {"id": saved["id"], "expected_updated_at": listed["updated_at"]}
+    reply = await handlers.start_observation(runner.sio, request, logging.getLogger(), "browser")
+    assert not reply["success"] and reply["code"] == "runtime"
+    assert "Unsupported decoder: geoscanimage" in reply["error"]
 
 
 async def test_runtime_api_returns_structured_status_and_idempotent_stop(runtime):
