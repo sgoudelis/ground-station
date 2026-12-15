@@ -1,6 +1,7 @@
 # Copyright (c) 2026 Efstratios Goudelis
 
 import asyncio
+import json
 import logging
 import multiprocessing
 import os
@@ -10,6 +11,7 @@ from unittest.mock import AsyncMock, Mock
 
 import numpy as np
 import pytest
+import socketio
 
 from common.events import EventBroker
 from common.sharediqqueue import MIN_SHARED_BYTES, SharedIQQueue, create_memory
@@ -551,6 +553,101 @@ async def test_worker_error_uses_pending_start_reply_and_notifies_other_viewers(
             {"room": "viewer"},
         )
     ]
+
+
+async def _server_with_viewers(count):
+    """A real Socket.IO server with ``count`` viewers in the SDR's room.
+
+    Sending to a room makes a task per viewer and waits for them, so every emit lets
+    other tasks run. Only the transport is replaced, to record what each viewer is sent.
+    """
+    server = socketio.AsyncServer(async_mode="asgi")
+    sent = []
+
+    async def record(eio_sid, eio_packet):
+        sent.append((eio_sid, eio_packet.data))
+
+    server._send_eio_packet = record
+    viewers = []
+    for index in range(count):
+        sid = await server.manager.connect(f"eio-{index}", "/")
+        await server.enter_room(sid, "sdr-1")
+        viewers.append(sid)
+    return server, viewers, sent
+
+
+def _statuses(sent):
+    """The sdr-status payloads each viewer was sent, by engine.io session."""
+    statuses = {}
+    for eio_sid, data in sent:
+        event, *payload = json.loads(data[data.index("[") :])
+        if event == "sdr-status":
+            statuses.setdefault(eio_sid, []).extend(payload)
+    return statuses
+
+
+def _terminated_worker(clients):
+    messages = queue.Queue()
+    messages.put({"type": "terminated", "message": "SDR configuration rejected"})
+    return {
+        "process": _StoppedProcess(),
+        "fft_process": None,
+        "data_queue": messages,
+        "stop_event": asyncio.Event(),
+        "clients": set(clients),
+        "iq_broadcaster": _Broadcaster(),
+        "streaming_started": False,
+        "startup_ready": False,
+        "ready_waiters": [],
+        "worker_stats": {"samples_read": 0},
+        "failure_reported": False,
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_failed_start_stops_cleanly_while_its_client_leaves(caplog):
+    server, (starter,), sent = await _server_with_viewers(1)
+    process_info = _terminated_worker({starter})
+    processes = {"sdr-1": process_info}
+    manager = _new_manager(processes)
+    manager.sio = server
+    ready = manager._create_ready_waiter(process_info, starter)
+
+    async def start():
+        # What _start_sdr_process does when the worker it waits for fails.
+        try:
+            await manager._wait_until_sdr_ready("sdr-1", process_info, ready)
+        except Exception:
+            await manager.stop_sdr_process("sdr-1", starter)
+            raise
+
+    starting = asyncio.create_task(start())
+    with caplog.at_level(logging.ERROR, logger="process-lifecycle"):
+        await asyncio.wait_for(manager._monitor_data_queue("sdr-1", expected_process_pid=42), 1)
+        with pytest.raises(RuntimeError, match="SDR configuration rejected"):
+            await asyncio.wait_for(starting, 1)
+
+    # The start request has the error. The client leaving during the notice raised
+    # "Set changed size during iteration" in the monitor before.
+    assert [record.getMessage() for record in caplog.records] == []
+    assert _statuses(sent) == {"eio-0": [{"streaming": False}]}
+    assert "sdr-1" not in processes
+
+
+@pytest.mark.asyncio
+async def test_every_viewer_is_told_once_that_the_worker_stopped():
+    server, viewers, sent = await _server_with_viewers(3)
+    manager = _new_manager({"sdr-1": _terminated_worker(viewers)})
+    manager.sio = server
+    # The stop that follows sends its own notice to the viewers it detaches. Only the
+    # monitor's notice is counted here.
+    manager.stop_sdr_process = AsyncMock()
+
+    await asyncio.wait_for(manager._monitor_data_queue("sdr-1", expected_process_pid=42), 1)
+
+    # Before, the room was sent the notice once per client, so each viewer had three.
+    assert _statuses(sent) == {f"eio-{index}": [{"streaming": False}] for index in range(3)}
+    manager.stop_sdr_process.assert_awaited_once_with("sdr-1")
 
 
 def test_decoder_error_status_is_logged(caplog):
