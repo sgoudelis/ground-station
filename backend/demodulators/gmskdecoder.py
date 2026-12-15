@@ -27,6 +27,7 @@
 # for clarity when dealing with GMSK-specific satellites.
 
 from demodulators.decoderspec import DecoderCapabilities
+from pipeline.config.packetconfig import PacketConfig
 
 from .fskdecoder import PARAMETERS, DecoderStatus, FSKDecoder, FSKFlowgraph, FSKMessageHandler
 
@@ -97,5 +98,6 @@ DECODER = DecoderCapabilities(
     supports_transmitter_config=True,
     restart_on_params=["baudrate", "deviation", "framing", "framing_params"],
     parameters=PARAMETERS,
+    configure=PacketConfig("gmsk"),
     description="Gaussian Minimum Shift Keying decoder (alias to FSK)",
 )

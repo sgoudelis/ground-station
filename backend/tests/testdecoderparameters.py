@@ -7,6 +7,7 @@ from common import continuous
 from common.continuous import Definition
 from demodulators.decoderspec import DecoderCapabilities, Parameter
 from observations.tasks.decoderhandler import map_scheduler_decoder_parameters
+from pipeline.config.parameterrules import parameter_rule
 from pipeline.registries import decoderregistry
 from pipeline.registries.decoderregistry import decoder_registry
 
@@ -50,7 +51,7 @@ SETTINGS = {
 
 def _accepts(parameter, value):
     try:
-        TypeAdapter(continuous._rule(parameter)).validate_python(value, strict=True)
+        TypeAdapter(parameter_rule(parameter)).validate_python(value, strict=True)
     except ValidationError:
         return False
     return True
@@ -150,8 +151,8 @@ def test_a_decoder_that_cannot_be_loaded_is_refused_with_the_reason(payload, mon
 
 def test_a_parameter_without_limits_is_checked_as_its_plain_type():
     # The model tells a flag from a number by this.
-    assert continuous._rule(Parameter("flag", bool)) is bool
-    assert continuous._rule(Parameter("count", int)) is int
+    assert parameter_rule(Parameter("flag", bool)) is bool
+    assert parameter_rule(Parameter("count", int)) is int
 
 
 def test_a_parameter_with_options_takes_only_those():

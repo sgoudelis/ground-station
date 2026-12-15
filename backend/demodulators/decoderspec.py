@@ -1,7 +1,7 @@
 """What a decoder declares about itself, for the decoder registry."""
 
-from dataclasses import dataclass
-from typing import Any, List, Optional, Set, Tuple, Type
+from dataclasses import dataclass, field
+from typing import Any, Callable, List, Optional, Set, Tuple, Type
 
 
 @dataclass(frozen=True)
@@ -39,6 +39,12 @@ class DecoderCapabilities:
         str
     ]  # List of DecoderConfig parameter names that trigger decoder restart
     description: str
+    # Resolves the decoder's configuration from the satellite, the transmitter and the
+    # overrides. Without it, the configuration holds the overrides of the declared
+    # parameters as they are given.
+    configure: Optional[Callable[[dict, dict, dict], Any]] = field(default=None, kw_only=True)
+    # Refuse overrides that do not fit the declared parameters before configuring.
+    check_overrides: bool = field(default=False, kw_only=True)
     parameters: Tuple[Parameter, ...] = ()
 
     @property

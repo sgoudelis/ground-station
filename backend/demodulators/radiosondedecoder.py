@@ -12,7 +12,7 @@ import time
 from collections import deque
 from dataclasses import dataclass
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Dict
 
 import numpy as np
 import psutil
@@ -24,6 +24,7 @@ from common.sondestorage import SondeStorage
 from demodulators.basedecoderprocess import BaseDecoderProcess
 from demodulators.decoderspec import DecoderCapabilities, Parameter
 from demodulators.dsp import Mixer
+from pipeline.config.decoderconfig import DecoderConfig
 from telemetry.context import ParseContext
 from telemetry.parser import TelemetryParser
 from telemetry.radiosonde import RadiosondeParser
@@ -715,6 +716,28 @@ PARAMETERS = (
     Parameter("save_interval", int, minimum=0, maximum=3600, setting="radiosonde_save_interval"),
 )
 
+# The symbol rate of each family. Automatic detection starts without one.
+BAUDRATES = {"auto": 0, "rs41": 4800, "dfm": 2500, "m10m20": 9600}
+
+
+def radiosonde_config(satellite: Dict, transmitter: Dict, overrides: Dict) -> DecoderConfig:
+    """The selected family sets the framing and the symbol rate.
+
+    Satellite metadata must not turn this into an AX.25 receiver.
+    """
+    family = overrides.get("radiosonde_type", "auto")
+    return DecoderConfig(
+        baudrate=BAUDRATES[family],
+        framing=family,
+        radiosonde_type=family,
+        config_source="manual" if overrides else "radiosonde_defaults",
+        radiosonde_sample_rate=overrides.get("radiosonde_sample_rate", 48000),
+        radiosonde_save_interval=overrides.get("radiosonde_save_interval", 5),
+        satellite=satellite or None,
+        transmitter=transmitter or None,
+    )
+
+
 DECODER = DecoderCapabilities(
     name="radiosonde",
     decoder_class=RadiosondeDecoder,
@@ -729,5 +752,7 @@ DECODER = DecoderCapabilities(
         "radiosonde_save_interval",
     ],
     parameters=PARAMETERS,
+    configure=radiosonde_config,
+    check_overrides=True,
     description="Automatic RS41, DFM and M10/M20 telemetry from VFO-centered IQ (RS)",
 )

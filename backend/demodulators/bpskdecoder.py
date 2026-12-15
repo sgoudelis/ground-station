@@ -96,6 +96,7 @@ from demodulators.bpskdemodulator import create_bpsk_demodulator  # noqa: E402
 from demodulators.decoderspec import DecoderCapabilities, Parameter  # noqa: E402
 from demodulators.deframerfactory import create_bpsk_deframer  # noqa: E402
 from demodulators.dsp import Decimator, Mixer  # noqa: E402
+from pipeline.config.packetconfig import PacketConfig  # noqa: E402
 from telemetry.parser import TelemetryParser  # noqa: E402
 
 logger = logging.getLogger("bpskdecoder")
@@ -1188,5 +1189,6 @@ DECODER = DecoderCapabilities(
     supports_transmitter_config=True,
     restart_on_params=["baudrate", "differential", "framing", "framing_params"],
     parameters=PARAMETERS,
+    configure=PacketConfig("bpsk"),
     description="Binary Phase Shift Keying decoder",
 )
