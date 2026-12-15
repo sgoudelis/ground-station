@@ -32,24 +32,41 @@ def test_maps_aprs_scheduler_parameters_to_decoder_overrides():
     }
 
 
-def test_maps_geoscan_image_scheduler_parameters_to_decoder_overrides():
-    assert map_scheduler_decoder_parameters(
-        "geoscanimage",
-        {
-            "geoscanimage_baudrate": 9600,
-            "geoscanimage_deviation": 5000,
-            "geoscanimage_frame_size": 74,
-            "geoscanimage_syncword_threshold": 4,
-            "geoscanimage_satellite_id": 9,
-        },
-    ) == {
-        "baudrate": 9600,
-        "deviation": 5000,
-        "framing_params": {"frame_size": 74, "syncword_threshold": 4, "satellite_id": 9},
-    }
+# The settings a task saved for the Geoscan image decoder, which is gone.
+GEOSCAN_IMAGE_SETTINGS = {
+    "geoscanimage_baudrate": 9600,
+    "geoscanimage_deviation": 5000,
+    "geoscanimage_frame_size": 74,
+    "geoscanimage_syncword_threshold": 4,
+    "geoscanimage_satellite_id": 9,
+}
 
 
-def test_preserves_false_values_and_accepts_normalized_parameters():
+def test_a_stored_geoscan_image_task_sets_no_decoder_settings():
+    assert map_scheduler_decoder_parameters("geoscanimage", GEOSCAN_IMAGE_SETTINGS) == {}
+
+
+async def test_a_stored_geoscan_image_task_does_not_start(monkeypatch):
+    started = []
+    manager = SimpleNamespace(
+        processes={"sdr-1": {"data_queue": object()}},
+        start_decoder=lambda **kwargs: started.append(kwargs) or True,
+    )
+    monkeypatch.setattr(VFOManager, "configure_internal_vfo", lambda _manager, **_kwargs: None)
+
+    assert not await DecoderHandler(manager).start_decoder_task(
+        observation_id="observation-1",
+        session_id="session-1",
+        sdr_id="sdr-1",
+        sdr_config={"center_freq": 436_200_000},
+        task_config={"decoder_type": "geoscanimage", "parameters": GEOSCAN_IMAGE_SETTINGS},
+        vfo_number=1,
+    )
+    assert started == []
+
+
+def test_preserves_false_values_and_accepts_normalized_parameters(needs_decoder):
+    needs_decoder("bpsk")
     parameters = {
         "bpsk_baudrate": 1200,
         "bpsk_differential": False,
@@ -168,7 +185,8 @@ async def test_scheduled_radiosonde_uses_channel_default_and_bundle_directory(
     assert started["output_dir"] == str(tmp_path / "decoded")
 
 
-def test_maps_complete_lora_scheduler_parameters():
+def test_maps_complete_lora_scheduler_parameters(needs_decoder):
+    needs_decoder("lora")
     values = {
         "sf": 8,
         "bw": 125000,

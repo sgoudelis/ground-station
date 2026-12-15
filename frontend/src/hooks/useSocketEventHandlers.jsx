@@ -21,7 +21,6 @@ import { fetchContinuousObservations } from '../components/scheduler/continuous-
 import { useEffect, useRef } from 'react';
 import { useDispatch, useSelector } from 'react-redux';
 import { toast } from '../utils/toast-with-timestamp.jsx';
-import { Box } from '@mui/material';
 import { useTranslation } from 'react-i18next';
 
 // Toast message component with title and body
@@ -96,7 +95,6 @@ import { loadAuthStatus } from '../components/auth/auth-slice.jsx';
 import { fetchSatelliteGroups } from '../components/earthview/earthview-slice.jsx';
 import { addTranscription } from '../components/waterfall/transcription-slice.jsx';
 import { fetchSoapySDRServers } from '../components/hardware/sdr-slice.jsx';
-import ImageIcon from '@mui/icons-material/Image';
 import VisibilityIcon from '@mui/icons-material/Visibility';
 import CheckCircleIcon from '@mui/icons-material/CheckCircle';
 import CancelIcon from '@mui/icons-material/Cancel';
@@ -979,52 +977,15 @@ export const useSocketEventHandlers = (socket, enabled = true) => {
             }));
         };
 
-        const showDecodedImageToast = (data) => {
-            const outputType = data.output.format;
-            const fileName = data.output.filename;
-            const imageData = data.output.image_data;
-
-            toast.success(
-                <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
-                    <ToastMessage
-                        title={t('notifications.decoder.output_received')}
-                        body={`${data.decoder_type.toUpperCase()}: ${fileName}`}
-                    />
-                    <Box
-                        component="img"
-                        src={`data:${outputType};base64,${imageData}`}
-                        alt={fileName}
-                        sx={{
-                            maxWidth: '100%',
-                            maxHeight: '200px',
-                            objectFit: 'contain',
-                            borderRadius: '4px',
-                            marginTop: '8px'
-                        }}
-                    />
-                </Box>,
-                {
-                    icon: () => <ImageIcon />,
-                    autoClose: 10000,
-                }
-            );
-        };
-
         const handleDecoderOutput = (data) => {
             // Keep a persisted GNSS fix lifecycle timeline updated from live decoder output.
             if (data.decoder_type === 'gnss') {
                 dispatch(updateGnssFixLifecycleFromOutput(data));
             }
             store.dispatch(decoderOutputReceived(data));
-
-            // SSTV images appear in the decoded output UI without interrupting the user.
-            // Keep the image toast for GeoScan output; text decoders are too frequent for toasts.
-            if (data.decoder_type === 'geoscanimage' && data.output.image_data) {
-                showDecodedImageToast(data);
-            }
         };
 
-        // Decoder data events (SSTV, APRS, Morse, GMSK, Transcription, etc.)
+        // Decoder data events (SSTV, APRS, GMSK, Transcription, etc.)
         listen('decoder-data', (data) => {
             // Some backends/bridges can emit an empty decoder payload transiently.
             // Guarding here avoids crashing the app shell on malformed events.

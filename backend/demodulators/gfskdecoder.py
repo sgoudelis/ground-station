@@ -28,7 +28,7 @@
 
 from demodulators.decoderspec import DecoderCapabilities
 
-from .fskdecoder import DecoderStatus, FSKDecoder, FSKFlowgraph, FSKMessageHandler
+from .fskdecoder import PARAMETERS, DecoderStatus, FSKDecoder, FSKFlowgraph, FSKMessageHandler
 
 # Create aliases for GFSK (backward compatibility)
 GFSKFlowgraph = FSKFlowgraph
@@ -96,5 +96,6 @@ DECODER = DecoderCapabilities(
     default_bandwidth=20000,  # 20 kHz typical
     supports_transmitter_config=True,
     restart_on_params=["baudrate", "deviation", "framing", "framing_params"],
+    parameters=PARAMETERS,
     description="Gaussian Frequency Shift Keying decoder",
 )

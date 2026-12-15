@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from common.continuous import Definition, UpdateDefinition
 from crud import continuous
+from db.models import ContinuousObservations as StoredDefinition
 from db.models import SDRs, SDRType
 from handlers.entities import continuous as handlers
 from server import runtimestate
@@ -132,7 +133,8 @@ async def test_fixed_internal_vfos_and_idempotent_start_stop(runtime):
     assert sid not in VFOManager().get_all_session_ids()
 
 
-async def test_ten_slots_and_decoder_parameter_mapping(runtime):
+async def test_ten_slots_and_decoder_parameter_mapping(runtime, needs_decoder):
+    needs_decoder("aprs")
     runner, manager, saved, session = runtime
     definition = editable(saved)
     definition["vfos"] = [
@@ -163,6 +165,28 @@ async def test_ten_slots_and_decoder_parameter_mapping(runtime):
     assert manager.start_demodulator.call_args.kwargs["mode"] == "usb"
     assert manager.start_decoder.call_args.kwargs["decoder_param_overrides"] == {"baudrate": 1200}
     assert manager.start_decoder.call_args.kwargs["vfo"] == 10
+
+
+async def test_adsb_settings_reach_the_decoder(runtime):
+    runner, manager, saved, session = runtime
+    settings = {"adsb_save_interval": 0, "adsb_capture_messages": True}
+    definition = editable(saved)
+    definition["vfos"] = [
+        {
+            **definition["vfos"][0],
+            "modulation": "none",
+            "decoder": "adsb",
+            "decoder_parameters": settings,
+        }
+    ]
+    await continuous.update_definition(
+        session,
+        UpdateDefinition.model_validate({**definition, "expected_updated_at": saved["updated_at"]}),
+    )
+
+    await runner.start(saved["id"])
+
+    assert manager.start_decoder.call_args.kwargs["decoder_param_overrides"] == settings
 
 
 async def test_stale_start_cannot_allocate_receiver(runtime):
@@ -311,6 +335,28 @@ async def test_auto_start_failure_does_not_prevent_later_enabled_definition(runt
     assert runner.snapshot(saved["id"])["status"] == "failed"
     assert runner.snapshot(second["id"])["status"] == "running"
     assert runner.snapshot(third["id"])["status"] == "not_started"
+
+
+async def test_a_saved_geoscan_image_vfo_is_refused_and_the_others_still_start(runtime):
+    runner, _, saved, session = runtime
+    second = editable(saved)
+    second.update(id=str(uuid4()), name="Second definition")
+    second = await continuous.create_definition(session, Definition.model_validate(second))
+    row = await session.get(StoredDefinition, saved["id"])
+    # As a version that still had the Geoscan image decoder saved it.
+    row.vfos = [{**vfo, "decoder": "geoscanimage", "modulation": "none"} for vfo in row.vfos]
+    await session.commit()
+
+    runner.start_automatic()
+    await asyncio.gather(*runner.background)
+    assert runner.snapshot(saved["id"])["status"] == "not_started"
+    assert runner.snapshot(second["id"])["status"] == "running"
+
+    listed = await continuous.list_definitions(session, saved["id"])
+    request = {"id": saved["id"], "expected_updated_at": listed["updated_at"]}
+    reply = await handlers.start_observation(runner.sio, request, logging.getLogger(), "browser")
+    assert not reply["success"] and reply["code"] == "runtime"
+    assert "Unsupported decoder: geoscanimage" in reply["error"]
 
 
 async def test_runtime_api_returns_structured_status_and_idempotent_stop(runtime):

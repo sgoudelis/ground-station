@@ -74,9 +74,6 @@
       "below_min_azimuth": "Objetivo por debajo del azimut mínimo",
       "above_max_azimuth": "Objetivo por encima del máximo azimut"
     },
-    "decoder": {
-      "output_received": "Salida del decodificador recibida"
-    },
     "sdr": {
       "configure_failed": "No se pudo configurar el SDR: {{error}}"
     },
@@ -430,7 +427,6 @@
       "decoder_type_bpsk": "BPSK",
       "decoder_type_aprs": "APRS",
       "decoder_type_sstv": "SSTV",
-      "decoder_type_geoscanimage": "Imagen geoescana",
       "decoder_parameters_label": "Parámetros de decodificación",
       "demodulator_label": "Demodulador",
       "demodulator_fm": "FM (modulación de frecuencia)",
@@ -1161,14 +1157,6 @@
     "ccsds_reed_solomon_frames_e_g_chomptt": "Tramas Reed-Solomon CCSDS (p. ej., Chomptt)",
     "differential_mode_dbpsk": "Modo diferencial (DBPSK)",
     "enable_for_non_coherent_differential_bpsk_decodi": "Actívalo para decodificación diferencial BPSK no coherente",
-    "fsk_symbol_rate": "Tasa de símbolos FSK",
-    "fsk_deviation_in_hz": "Desviación FSK en Hz",
-    "geoscan_frame_size_2": "Tamaño de trama Geoscan",
-    "on_air_frame_length_including_the_cc11xx_crc": "Longitud de trama en emisión, incluido el CRC CC11xx",
-    "sync_word_errors": "Errores de palabra de sincronía",
-    "maximum_bit_errors_accepted_in_the_32_bit_geosca": "Máximo de errores de bit aceptados en la palabra de sincronía Geoscan de 32 bits",
-    "satellite_id": "ID de satélite",
-    "geoscan_satellite_byte_9_is_239_alferov": "Byte de satélite Geoscan; 9 es 239 Alferov",
     "some_satellites": "Algunos satélites",
     "bell_202_aprs_vhf_packet_radio": "Bell 202 (APRS, radio de paquetes VHF)",
     "some_satellite_aprs_variants": "Algunas variantes de APRS satelital",

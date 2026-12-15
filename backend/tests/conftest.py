@@ -68,3 +68,17 @@ async def db_session(db_engine):
     async with async_session() as session:
         yield session
         await session.rollback()
+
+
+@pytest.fixture
+def needs_decoder():
+    """Skip a test where a decoder it uses cannot be loaded, as without GNU Radio."""
+
+    def check(name):
+        from pipeline.registries.decoderregistry import decoder_registry
+
+        reason = decoder_registry.get_unavailable_reason(name)
+        if reason:
+            pytest.skip(f"the {name} decoder cannot be loaded here: {reason}")
+
+    return check

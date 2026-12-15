@@ -27,39 +27,9 @@ from db.models import Satellites, Transmitters
 from pipeline.registries.decoderregistry import decoder_registry
 from vfos.state import VFOManager
 
-_BACKEND_OVERRIDE_KEYS = {
-    "baudrate",
-    "deviation",
-    "framing",
-    "framing_params",
-    "differential",
-    "af_carrier",
-    "sf",
-    "bw",
-    "cr",
-    "sync_word",
-    "preamble_len",
-    "ldro_mode",
-    "implicit_header",
-    "payload_length",
-    "has_crc",
-    "invert_iq",
-    "fldro",
-    "gnss_sample_rate",
-    "gnss_total_channels",
-    "gnss_output_rate_ms",
-    "gnss_doppler_max",
-    "gnss_enable_gps",
-    "gnss_enable_galileo",
-    "gnss_enable_glonass",
-    "gnss_enable_beidou",
-    "gnss_enable_qzss",
-    "packet_size",
-    "sstv_mode",
-    "radiosonde_sample_rate",
-    "radiosonde_type",
-    "radiosonde_save_interval",
-}
+# What a stored task may set on a decoder: the settings the decoders declare. No decoder
+# declares packet_size. BPSK and FSK only show it in their label.
+_BACKEND_OVERRIDE_KEYS = decoder_registry.parameter_settings() | {"packet_size"}
 
 
 def map_scheduler_decoder_parameters(decoder_type: str, parameters: Any) -> Dict[str, Any]:
@@ -81,11 +51,6 @@ def map_scheduler_decoder_parameters(decoder_type: str, parameters: Any) -> Dict
             "bpsk_baudrate": "baudrate",
             "bpsk_framing": "framing",
             "bpsk_differential": "differential",
-        }
-    elif decoder_type == "geoscanimage":
-        frontend_to_backend = {
-            "geoscanimage_baudrate": "baudrate",
-            "geoscanimage_deviation": "deviation",
         }
     elif decoder_type == "aprs":
         frontend_to_backend = {
@@ -135,19 +100,6 @@ def map_scheduler_decoder_parameters(decoder_type: str, parameters: Any) -> Dict
         and geoscan_frame_size_key in parameters
     ):
         overrides["framing_params"] = {"frame_size": parameters[geoscan_frame_size_key]}
-
-    if decoder_type == "geoscanimage":
-        framing_params = {
-            backend_key: parameters[frontend_key]
-            for frontend_key, backend_key in {
-                "geoscanimage_frame_size": "frame_size",
-                "geoscanimage_syncword_threshold": "syncword_threshold",
-                "geoscanimage_satellite_id": "satellite_id",
-            }.items()
-            if frontend_key in parameters
-        }
-        if framing_params:
-            overrides["framing_params"] = framing_params
 
     return overrides
 

@@ -236,31 +236,6 @@ const VFOMarkersContainer = ({
         return internalSessions;
     }, [runtimeSnapshot, activeDecoders, selectedSdrId]);
 
-    // Helper function to get morse decoder output text for a VFO
-    const getMorseOutputForVFO = useCallback((vfoNumber) => {
-        // Find decoder info first (already filtered by current session)
-        const decoderInfo = getDecoderInfoForVFO(vfoNumber);
-        if (!decoderInfo || decoderInfo.decoder_type !== 'morse') {
-            return null;
-        }
-
-        // Find the output for this decoder session AND VFO
-        // Note: getDecoderInfoForVFO already ensures session_id matches currentSessionId
-        const output = decoderOutputs?.find(
-            out => out.session_id === decoderInfo.session_id &&
-                   out.decoder_type === 'morse' &&
-                   out.vfo === vfoNumber
-        );
-
-        if (output && output.output && output.output.text) {
-            // Trim to last 300 chars as requested, then take last 30 for display
-            const fullText = output.output.text.slice(-300);
-            const displayText = fullText.slice(-30);
-            return displayText;
-        }
-        return null;
-    }, [decoderOutputs, getDecoderInfoForVFO]);
-
     // Helper function to get AX.25 packet decoder outputs for a VFO.
     const getPacketDecoderOutputsForVFO = useCallback((vfoNumber) => {
         // Find decoder info first (already filtered by current session)
@@ -565,7 +540,6 @@ const VFOMarkersContainer = ({
                 false, // not selected
                 isLocked, // use actual lock state
                 decoderInfoForLabel,
-                null, // no morse text
                 false, // not streaming
                 null, // no packet outputs
                 decoderInfo?.decoder_type === 'gnss'
@@ -644,9 +618,6 @@ const VFOMarkersContainer = ({
             const labelText = generateVFOLabelText(marker, mode, bandwidth, formatFrequency);
             const isLocked = marker.lockedTransmitterId && marker.lockedTransmitterId !== 'none';
 
-            // Get morse output text if this VFO has a morse decoder
-            const morseText = getMorseOutputForVFO(parseInt(markerIdx));
-
             // Get packet decoder output info when this VFO has an AX.25 decoder.
             const packetOutputs = getPacketDecoderOutputsForVFO(parseInt(markerIdx));
             const gnssVerifiedSatCount = decoderInfo?.decoder_type === 'gnss'
@@ -674,7 +645,6 @@ const VFOMarkersContainer = ({
                 isSelected,
                 isLocked,
                 decoderInfo,
-                morseText,
                 isStreaming,
                 packetOutputs,
                 gnssVerifiedSatCount,

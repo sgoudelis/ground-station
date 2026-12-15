@@ -22,7 +22,7 @@ from common.aircraft import AircraftDatabase, aircraft_database
 from common.iqsamples import require_complex64
 from common.resampler import StreamResampler
 from demodulators.basedecoderprocess import BaseDecoderProcess
-from demodulators.decoderspec import DecoderCapabilities
+from demodulators.decoderspec import DecoderCapabilities, Parameter
 from demodulators.dsp import Mixer
 
 logger = logging.getLogger("adsbdecoder")
@@ -492,6 +492,11 @@ class AdsbDecoder(BaseDecoderProcess):
 
 
 # What the decoder registry needs to know about this decoder.
+PARAMETERS = (
+    Parameter("save_interval", int, minimum=0, maximum=3600, setting="adsb_save_interval"),
+    Parameter("capture_messages", bool, setting="adsb_capture_messages"),
+)
+
 DECODER = DecoderCapabilities(
     name="adsb",
     decoder_class=AdsbDecoder,
@@ -501,5 +506,6 @@ DECODER = DecoderCapabilities(
     default_bandwidth=2000000,
     supports_transmitter_config=False,
     restart_on_params=["adsb_save_interval", "adsb_capture_messages"],
+    parameters=PARAMETERS,
     description="Manual 1090 MHz ADS-B receiver through readsb",
 )

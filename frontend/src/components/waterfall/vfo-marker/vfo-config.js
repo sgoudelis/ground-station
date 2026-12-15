@@ -159,7 +159,6 @@ export const DECODERS = {
         get description() { return t('vfo_config.no_decoder', { defaultValue: 'No decoder' }); },
         hasStatusDisplay: false,
         hasProgressDisplay: false,
-        hasTextOutput: false,
         lockedBandwidth: false, // allows demodulator's lock setting to apply
     },
     sstv: {
@@ -168,7 +167,6 @@ export const DECODERS = {
         get description() { return t('vfo_config.slow_scan_television_decoder', { defaultValue: 'Slow Scan Television decoder' }); },
         hasStatusDisplay: true, // shows decoder status (e.g., "detecting", "decoding")
         hasProgressDisplay: true, // shows percentage progress
-        hasTextOutput: false, // no text output, outputs images
         hasModeDisplay: true, // shows SSTV mode (e.g., "Martin M1", "Scottie S1")
         defaultBandwidth: 12500, // 12.5 kHz for SSTV (typical NFM channel bandwidth)
         bandwidthType: 'double-sided',
@@ -178,49 +176,12 @@ export const DECODERS = {
         bandwidthLabel: (bw) => `±${(bw / 2000).toFixed(1)}kHz`,
         lockedBandwidth: false, // allows demodulator's lock setting to apply
     },
-    geoscanimage: {
-        internalName: 'geoscanimage',
-        displayName: 'Geoscan Image',
-        get description() { return t('vfo_config.geoscan_alferov_packetised_jpeg_image_decoder_fs', { defaultValue: 'Geoscan/Alferov packetised JPEG image decoder (FSK)' }); },
-        hasStatusDisplay: true,
-        hasProgressDisplay: false,
-        hasTextOutput: false,
-        hasModeDisplay: true,
-        defaultBandwidth: 20000,
-        bandwidthType: 'double-sided',
-        showBothEdges: true,
-        allowLeftEdgeDrag: true,
-        allowRightEdgeDrag: true,
-        bandwidthLabel: (bw) => `±${(bw / 2000).toFixed(1)}kHz`,
-        lockedBandwidth: false,
-    },
-    morse: {
-        internalName: 'morse',
-        displayName: 'Morse',
-        get description() { return t('vfo_config.morse_code_cw_decoder', { defaultValue: 'Morse code (CW) decoder' }); },
-        hasStatusDisplay: false, // no status, always listening
-        hasProgressDisplay: false, // no progress bar
-        hasTextOutput: true, // outputs decoded text
-        hasModeDisplay: false,
-        textDisplayLength: 30, // how many chars to show in VFO label
-        textBufferLength: 300, // how many chars to keep in buffer
-        textPlaceholder: 'listening', // what to show when no text yet
-        defaultBandwidth: 2500, // 2.5 kHz for Morse decoder (narrowband)
-        lockedBandwidth: false, // allows demodulator's lock setting to apply
-        // Bandwidth display override - render like CW mode (single-sided-upper)
-        bandwidthType: 'single-sided-upper',
-        showBothEdges: false,
-        allowLeftEdgeDrag: false,
-        allowRightEdgeDrag: true,
-        bandwidthLabel: (bw) => `${(bw / 1000).toFixed(1)}kHz`,
-    },
     lora: {
         internalName: 'lora',
         displayName: 'LoRa',
         get description() { return t('vfo_config.lora_decoder_processes_raw_iq_no_demodulator', { defaultValue: 'LoRa decoder (processes raw IQ, no demodulator)' }); },
         hasStatusDisplay: true,
         hasProgressDisplay: false,
-        hasTextOutput: false,
         hasModeDisplay: true, // shows LoRa parameters (SF, BW, CR)
         defaultBandwidth: 125000, // Actual receiver bandwidth comes from LoRa parameters
         bandwidthType: 'double-sided',
@@ -233,7 +194,7 @@ export const DECODERS = {
     adsb: {
         internalName: 'adsb', displayName: 'ADS-B',
         get description() { return t('vfo_config.adsb', {defaultValue: '1090 MHz aircraft decoder (readsb)'}); },
-        hasStatusDisplay: true, hasProgressDisplay: false, hasTextOutput: false, hasModeDisplay: false,
+        hasStatusDisplay: true, hasProgressDisplay: false, hasModeDisplay: false,
         defaultBandwidth: 2000000, minBandwidth: 2000000, maxBandwidth: 2000000,
         bandwidthType: 'double-sided', showBothEdges: true,
         allowLeftEdgeDrag: false, allowRightEdgeDrag: false,
@@ -245,7 +206,6 @@ export const DECODERS = {
         get description() { return t('vfo_config.radiosonde', { defaultValue: 'Automatic RS41, DFM and M10/M20 radiosonde decoder' }); },
         hasStatusDisplay: true,
         hasProgressDisplay: false,
-        hasTextOutput: false,
         hasModeDisplay: true,
         defaultBandwidth: 20000,
         minBandwidth: 8000,
@@ -263,7 +223,6 @@ export const DECODERS = {
         get description() { return t('vfo_config.gnss_sdr_decoder_wideband_raw_iq_no_demodulator', { defaultValue: 'GNSS-SDR decoder (wideband raw IQ, no demodulator)' }); },
         hasStatusDisplay: true,
         hasProgressDisplay: false,
-        hasTextOutput: false,
         hasModeDisplay: false,
         defaultBandwidth: 2000000, // 2 MHz default for initial L1 acquisition window
         bandwidthType: 'double-sided',
@@ -279,7 +238,6 @@ export const DECODERS = {
         get description() { return t('vfo_config.gmsk_decoder_gaussian_msk_processes_raw_iq_no_de', { defaultValue: 'GMSK decoder (Gaussian MSK, processes raw IQ, no demodulator)' }); },
         hasStatusDisplay: true,
         hasProgressDisplay: false,
-        hasTextOutput: false,
         hasModeDisplay: false,
         defaultBandwidth: 25000, // 25 kHz default (suitable for 2400-4800 baud + Doppler)
         bandwidthType: 'double-sided', // bandwidth is divided equally on both sides of center
@@ -303,7 +261,6 @@ export const DECODERS = {
         get description() { return t('vfo_config.gfsk_decoder_gaussian_fsk_processes_raw_iq_no_de', { defaultValue: 'GFSK decoder (Gaussian FSK, processes raw IQ, no demodulator)' }); },
         hasStatusDisplay: true,
         hasProgressDisplay: false,
-        hasTextOutput: false,
         hasModeDisplay: false,
         defaultBandwidth: 30000, // 30 kHz default (suitable for ~9600-10000 baud + Doppler)
         bandwidthType: 'double-sided', // bandwidth is divided equally on both sides of center
@@ -327,7 +284,6 @@ export const DECODERS = {
         get description() { return t('vfo_config.fsk_decoder_frequency_shift_keying_processes_raw', { defaultValue: 'FSK decoder (Frequency Shift Keying, processes raw IQ, no demodulator)' }); },
         hasStatusDisplay: true,
         hasProgressDisplay: false,
-        hasTextOutput: false,
         hasModeDisplay: false,
         defaultBandwidth: 25000, // 25 kHz default (suitable for 1200-9600 baud + Doppler)
         bandwidthType: 'double-sided', // bandwidth is divided equally on both sides of center
@@ -351,7 +307,6 @@ export const DECODERS = {
         get description() { return t('vfo_config.bpsk_decoder_with_ax_25_support_processes_raw_iq', { defaultValue: 'BPSK decoder with AX.25 support (processes raw IQ, no demodulator)' }); },
         hasStatusDisplay: true,
         hasProgressDisplay: false,
-        hasTextOutput: false,
         hasModeDisplay: false,
         defaultBandwidth: 30000, // 30 kHz default (suitable for 9600 baud + Doppler)
         bandwidthType: 'double-sided', // bandwidth is divided equally on both sides of center
@@ -375,7 +330,6 @@ export const DECODERS = {
         get description() { return t('vfo_config.aprs_bell_202_decoder_processes_raw_iq_with_inte', { defaultValue: 'APRS Bell 202 decoder (processes raw IQ with integrated FM demodulation)' }); },
         hasStatusDisplay: true,
         hasProgressDisplay: false,
-        hasTextOutput: false,
         hasModeDisplay: false,
         defaultBandwidth: 12500,
         bandwidthType: 'double-sided',
@@ -400,7 +354,7 @@ export const getDemodulatorConfig = (mode) => {
 
 /**
  * Helper function to get decoder configuration
- * @param {string} decoder - Decoder internal name (e.g., 'sstv', 'morse', 'none')
+ * @param {string} decoder - Decoder internal name (e.g., 'sstv', 'none')
  * @returns {Object} Decoder config (defaults to 'none' if not found)
  */
 export const getDecoderConfig = (decoder) => {
@@ -634,36 +588,6 @@ export const shouldShowDecoderProgress = (decoder) => {
 export const shouldShowDecoderMode = (decoder) => {
     const decoderConfig = getDecoderConfig(decoder);
     return decoderConfig.hasModeDisplay;
-};
-
-/**
- * Check if a decoder has text output
- *
- * @param {string} decoder - Decoder internal name
- * @returns {boolean} True if decoder outputs text
- */
-export const hasTextOutput = (decoder) => {
-    const decoderConfig = getDecoderConfig(decoder);
-    return decoderConfig.hasTextOutput;
-};
-
-/**
- * Get text display configuration for a decoder
- *
- * @param {string} decoder - Decoder internal name
- * @returns {Object|null} Object with display length, buffer length, and placeholder, or null
- */
-export const getTextDisplayConfig = (decoder) => {
-    const decoderConfig = getDecoderConfig(decoder);
-    if (!decoderConfig.hasTextOutput) {
-        return null;
-    }
-
-    return {
-        displayLength: decoderConfig.textDisplayLength || 30,
-        bufferLength: decoderConfig.textBufferLength || 300,
-        placeholder: decoderConfig.textPlaceholder || 'listening'
-    };
 };
 
 /**

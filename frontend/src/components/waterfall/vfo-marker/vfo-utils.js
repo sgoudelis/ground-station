@@ -24,7 +24,6 @@ import {
     shouldShowDecoderStatus,
     shouldShowDecoderProgress,
     shouldShowDecoderMode,
-    getTextDisplayConfig,
     getDemodulatorConfig,
     getDecoderConfig
 } from './vfo-config.js';
@@ -115,7 +114,6 @@ export const canvasDrawingUtils = {
         isSelected,
         locked = false,
         decoderInfo = null,
-        morseText = null,
         isStreaming = false,
         bpskOutputs = null,
         gnssVerifiedSatCount = null,
@@ -250,152 +248,118 @@ export const canvasDrawingUtils = {
                 ctx.fillStyle = '#ffffff';
                 ctx.textAlign = 'center';
                 ctx.fillText(fullText, centerX, secondaryLabelTop + 12);
-            } else {
-                // Check if this decoder has text output (like morse)
-                const textDisplayConfig = getTextDisplayConfig(decoderType);
+            } else if (decoderType === 'lora') {
+                // LoRa-specific label format
+                const status = decoderInfo.status || 'listening';
+                const sf = decoderInfo.info?.spreading_factor;
+                const bw = decoderInfo.info?.bandwidth_khz;
+                const cr = decoderInfo.info?.coding_rate;
 
-                if (textDisplayConfig) {
-                    // Text-based decoder display (e.g., morse)
-                    let staticPart = `${decoderType.toUpperCase()}`;
-
-                    // Add WPM for morse decoder if available
-                    if (decoderType === 'morse' && decoderInfo.info?.wpm !== null && decoderInfo.info?.wpm !== undefined) {
-                        staticPart += ` ${decoderInfo.info.wpm} WPM`;
-                    }
-
-                    staticPart += ' | ';
-                    const displayText = morseText || textDisplayConfig.placeholder;
-                    const fullText = staticPart + displayText;
-
-                    ctx.font = '10px Monospace';
-                    const fullTextMetrics = ctx.measureText(fullText);
-                    const decoderLabelWidth = fullTextMetrics.width + 8;
-                    const decoderLabelHeight = 16;
-
-                    // Draw background
-                    ctx.fillStyle = `${color}${opacity}`;
-                    ctx.beginPath();
-                    ctx.roundRect(centerX - decoderLabelWidth / 2, secondaryLabelTop, decoderLabelWidth, decoderLabelHeight, 2);
-                    ctx.fill();
-
-                    // Draw text
-                    ctx.fillStyle = '#ffffff';
-                    ctx.textAlign = 'center';
-                    ctx.fillText(fullText, centerX, secondaryLabelTop + 12);
-                } else if (decoderType === 'lora') {
-                    // LoRa-specific label format
-                    const status = decoderInfo.status || 'listening';
-                    const sf = decoderInfo.info?.spreading_factor;
-                    const bw = decoderInfo.info?.bandwidth_khz;
-                    const cr = decoderInfo.info?.coding_rate;
-
-                    // Build LoRa parameters part
-                    let loraParams;
-                    if (sf !== null && bw !== null && cr !== null) {
-                        loraParams = `SF${sf} BW${bw} CR${cr}`;
-                    } else {
-                        loraParams = 'DETECTING';
-                    }
-
-                    const decoderText = `${status.toUpperCase()} | ${loraParams}`;
-
-                    ctx.font = '10px Monospace';
-                    const decoderTextMetrics = ctx.measureText(decoderText);
-                    const decoderLabelWidth = decoderTextMetrics.width + 8;
-                    const decoderLabelHeight = 16;
-
-                    // Draw background
-                    ctx.fillStyle = `${color}${opacity}`;
-                    ctx.beginPath();
-                    ctx.roundRect(centerX - decoderLabelWidth / 2, secondaryLabelTop, decoderLabelWidth, decoderLabelHeight, 2);
-                    ctx.fill();
-
-                    // Draw text
-                    ctx.fillStyle = '#ffffff';
-                    ctx.textAlign = 'center';
-                    ctx.fillText(decoderText, centerX, secondaryLabelTop + 12);
-                } else if (decoderType === 'gnss') {
-                    const decoderText = formatGnssMarkerLabel(decoderInfo, gnssVerifiedSatCount);
-
-                    ctx.font = '10px Monospace';
-                    const decoderTextMetrics = ctx.measureText(decoderText);
-                    const decoderLabelWidth = decoderTextMetrics.width + 8;
-                    const decoderLabelHeight = 16;
-
-                    // Draw background
-                    ctx.fillStyle = `${color}${opacity}`;
-                    ctx.beginPath();
-                    ctx.roundRect(centerX - decoderLabelWidth / 2, secondaryLabelTop, decoderLabelWidth, decoderLabelHeight, 2);
-                    ctx.fill();
-
-                    // Draw text
-                    ctx.fillStyle = '#ffffff';
-                    ctx.textAlign = 'center';
-                    ctx.fillText(decoderText, centerX, secondaryLabelTop + 12);
-                } else if (decoderType === 'transcription') {
-                    // Transcription decoder-specific label format
-                    const status = decoderInfo.status || 'idle';
-                    const language = decoderInfo.info?.language || 'auto';
-                    const translateTo = decoderInfo.info?.translate_to || 'none';
-                    const provider = (decoderInfo.info?.provider || '').toLowerCase();
-
-                    // Show translation indicator if enabled
-                    const translationIndicator = (translateTo !== 'none') ? ` → ${translateTo.toUpperCase()}` : '';
-                    const decoderText = `${status.toUpperCase()} | ${language.toUpperCase()}${translationIndicator}`;
-
-                    ctx.font = '10px Monospace';
-                    const decoderTextMetrics = ctx.measureText(decoderText);
-                    const decoderLabelWidth = decoderTextMetrics.width + 8;
-                    const decoderLabelHeight = 16;
-
-                    // Draw background
-                    ctx.fillStyle = `${color}${opacity}`;
-                    ctx.beginPath();
-                    ctx.roundRect(centerX - decoderLabelWidth / 2, secondaryLabelTop, decoderLabelWidth, decoderLabelHeight, 2);
-                    ctx.fill();
-
-                    // Draw text
-                    ctx.fillStyle = '#ffffff';
-                    ctx.textAlign = 'center';
-                    ctx.fillText(decoderText, centerX, secondaryLabelTop + 12);
+                // Build LoRa parameters part
+                let loraParams;
+                if (sf !== null && bw !== null && cr !== null) {
+                    loraParams = `SF${sf} BW${bw} CR${cr}`;
                 } else {
-                    // Standard decoder label (status/progress/mode)
-                    const parts = [];
-                    if (decoderType) parts.push(decoderType.toUpperCase());
+                    loraParams = 'DETECTING';
+                }
 
-                    if (shouldShowDecoderStatus(decoderType) && decoderInfo.status) {
-                        parts.push(decoderInfo.status);
-                    }
-                    // Mode can be in top-level (legacy) or info field (standardized)
-                    const mode = decoderInfo.info?.mode || decoderInfo.mode;
-                    if (shouldShowDecoderMode(decoderType) && mode) {
-                        parts.push(mode);
-                    }
-                    if (shouldShowDecoderProgress(decoderType) &&
-                        decoderInfo.progress !== null &&
-                        decoderInfo.progress !== undefined) {
-                        parts.push(`${Math.round(decoderInfo.progress)}%`);
-                    }
+                const decoderText = `${status.toUpperCase()} | ${loraParams}`;
 
-                    const decoderText = parts.join(' | ');
+                ctx.font = '10px Monospace';
+                const decoderTextMetrics = ctx.measureText(decoderText);
+                const decoderLabelWidth = decoderTextMetrics.width + 8;
+                const decoderLabelHeight = 16;
 
-                    if (decoderText) {
-                        ctx.font = '10px Monospace';
-                        const decoderTextMetrics = ctx.measureText(decoderText);
-                        const decoderLabelWidth = decoderTextMetrics.width + 8;
-                        const decoderLabelHeight = 16;
+                // Draw background
+                ctx.fillStyle = `${color}${opacity}`;
+                ctx.beginPath();
+                ctx.roundRect(centerX - decoderLabelWidth / 2, secondaryLabelTop, decoderLabelWidth, decoderLabelHeight, 2);
+                ctx.fill();
 
-                        // Draw background with same color scheme as primary label
-                        ctx.fillStyle = `${color}${opacity}`;
-                        ctx.beginPath();
-                        ctx.roundRect(centerX - decoderLabelWidth / 2, secondaryLabelTop, decoderLabelWidth, decoderLabelHeight, 2);
-                        ctx.fill();
+                // Draw text
+                ctx.fillStyle = '#ffffff';
+                ctx.textAlign = 'center';
+                ctx.fillText(decoderText, centerX, secondaryLabelTop + 12);
+            } else if (decoderType === 'gnss') {
+                const decoderText = formatGnssMarkerLabel(decoderInfo, gnssVerifiedSatCount);
 
-                        // Draw text
-                        ctx.fillStyle = '#ffffff';
-                        ctx.textAlign = 'center';
-                        ctx.fillText(decoderText, centerX, secondaryLabelTop + 12);
-                    }
+                ctx.font = '10px Monospace';
+                const decoderTextMetrics = ctx.measureText(decoderText);
+                const decoderLabelWidth = decoderTextMetrics.width + 8;
+                const decoderLabelHeight = 16;
+
+                // Draw background
+                ctx.fillStyle = `${color}${opacity}`;
+                ctx.beginPath();
+                ctx.roundRect(centerX - decoderLabelWidth / 2, secondaryLabelTop, decoderLabelWidth, decoderLabelHeight, 2);
+                ctx.fill();
+
+                // Draw text
+                ctx.fillStyle = '#ffffff';
+                ctx.textAlign = 'center';
+                ctx.fillText(decoderText, centerX, secondaryLabelTop + 12);
+            } else if (decoderType === 'transcription') {
+                // Transcription decoder-specific label format
+                const status = decoderInfo.status || 'idle';
+                const language = decoderInfo.info?.language || 'auto';
+                const translateTo = decoderInfo.info?.translate_to || 'none';
+
+                // Show translation indicator if enabled
+                const translationIndicator = (translateTo !== 'none') ? ` → ${translateTo.toUpperCase()}` : '';
+                const decoderText = `${status.toUpperCase()} | ${language.toUpperCase()}${translationIndicator}`;
+
+                ctx.font = '10px Monospace';
+                const decoderTextMetrics = ctx.measureText(decoderText);
+                const decoderLabelWidth = decoderTextMetrics.width + 8;
+                const decoderLabelHeight = 16;
+
+                // Draw background
+                ctx.fillStyle = `${color}${opacity}`;
+                ctx.beginPath();
+                ctx.roundRect(centerX - decoderLabelWidth / 2, secondaryLabelTop, decoderLabelWidth, decoderLabelHeight, 2);
+                ctx.fill();
+
+                // Draw text
+                ctx.fillStyle = '#ffffff';
+                ctx.textAlign = 'center';
+                ctx.fillText(decoderText, centerX, secondaryLabelTop + 12);
+            } else {
+                // Standard decoder label (status/progress/mode)
+                const parts = [];
+                if (decoderType) parts.push(decoderType.toUpperCase());
+
+                if (shouldShowDecoderStatus(decoderType) && decoderInfo.status) {
+                    parts.push(decoderInfo.status);
+                }
+                // Mode can be in top-level (legacy) or info field (standardized)
+                const mode = decoderInfo.info?.mode || decoderInfo.mode;
+                if (shouldShowDecoderMode(decoderType) && mode) {
+                    parts.push(mode);
+                }
+                if (shouldShowDecoderProgress(decoderType) &&
+                    decoderInfo.progress !== null &&
+                    decoderInfo.progress !== undefined) {
+                    parts.push(`${Math.round(decoderInfo.progress)}%`);
+                }
+
+                const decoderText = parts.join(' | ');
+
+                if (decoderText) {
+                    ctx.font = '10px Monospace';
+                    const decoderTextMetrics = ctx.measureText(decoderText);
+                    const decoderLabelWidth = decoderTextMetrics.width + 8;
+                    const decoderLabelHeight = 16;
+
+                    // Draw background with same color scheme as primary label
+                    ctx.fillStyle = `${color}${opacity}`;
+                    ctx.beginPath();
+                    ctx.roundRect(centerX - decoderLabelWidth / 2, secondaryLabelTop, decoderLabelWidth, decoderLabelHeight, 2);
+                    ctx.fill();
+
+                    // Draw text
+                    ctx.fillStyle = '#ffffff';
+                    ctx.textAlign = 'center';
+                    ctx.fillText(decoderText, centerX, secondaryLabelTop + 12);
                 }
             }
         }

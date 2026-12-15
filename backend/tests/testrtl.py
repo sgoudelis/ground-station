@@ -9,6 +9,24 @@ from workers import rtlsdrworker
 from workers.rtlsdrtcpclient import RtlSdrTcpClient
 
 
+def _replace_worker_pause(monkeypatch, on_pause):
+    """Call `on_pause` where the worker would pause.
+
+    `time.sleep` is the same function for every thread in the process. A thread that
+    another test left running keeps its real pause, so it is not taken for the worker.
+    """
+    worker_thread = threading.get_ident()
+    real_sleep = rtlsdrworker.time.sleep
+
+    def pause(seconds):
+        if threading.get_ident() == worker_thread:
+            on_pause()
+        else:
+            real_sleep(seconds)
+
+    monkeypatch.setattr(rtlsdrworker.time, "sleep", pause)
+
+
 @pytest.mark.parametrize("connection_type", ["usb", "tcp"])
 def test_worker_open_failure_keeps_native_error_and_device_context(monkeypatch, connection_type):
     if connection_type == "usb":
@@ -65,7 +83,7 @@ def test_worker_read_failure_keeps_usb_code_and_serial(monkeypatch):
 
     monkeypatch.setattr(rtlsdrworker, "UsbRtlSdr", lambda **_kwargs: FailingDevice())
     # The worker pauses after reporting a read failure; stop it there.
-    monkeypatch.setattr(rtlsdrworker.time, "sleep", lambda _seconds: stop_event.set())
+    _replace_worker_pause(monkeypatch, stop_event.set)
     config_queue = queue.Queue()
     config_queue.put(
         {
@@ -404,10 +422,13 @@ def test_usb_reader_reports_a_stream_that_ended_on_its_own():
         reader.read(100, timeout=0.05)
 
 
-def _run_usb_worker(monkeypatch, device, chunks_wanted, events, on_chunk=None, config_queue=None):
+def _run_usb_worker(
+    monkeypatch, device, chunks_wanted, events, on_chunk=None, config_queue=None, demod_queue=None
+):
     """Run the worker on a fake USB device until it has published the wanted chunks.
 
-    `on_chunk(count)` is called after each published chunk.
+    `on_chunk(count)` is called after each published chunk. `demod_queue` receives the
+    demodulator chunks.
     """
     stop_event = threading.Event()
 
@@ -420,7 +441,7 @@ def _run_usb_worker(monkeypatch, device, chunks_wanted, events, on_chunk=None, c
                 stop_event.set()
 
     monkeypatch.setattr(rtlsdrworker, "UsbRtlSdr", lambda **_kwargs: device)
-    monkeypatch.setattr(rtlsdrworker.time, "sleep", lambda _seconds: events.append("sleep"))
+    _replace_worker_pause(monkeypatch, lambda: events.append("sleep"))
     if config_queue is None:
         config_queue = queue.Queue()
     # 30 kS/s gives chunks of 2048 samples.
@@ -437,7 +458,7 @@ def _run_usb_worker(monkeypatch, device, chunks_wanted, events, on_chunk=None, c
     data_queue: queue.Queue = queue.Queue()
     iq_queue = StoppingQueue()
 
-    rtlsdrworker.rtlsdr_worker_process(config_queue, data_queue, stop_event, iq_queue)
+    rtlsdrworker.rtlsdr_worker_process(config_queue, data_queue, stop_event, iq_queue, demod_queue)
 
     return list(iq_queue.queue), list(data_queue.queue)
 
@@ -453,6 +474,24 @@ def test_worker_publishes_usb_samples_without_gaps(monkeypatch):
     assert [chunk["stream_start_sample"] for chunk in chunks] == [0, 2048, 4096]
     published = np.concatenate([chunk["samples"] for chunk in chunks])
     assert np.array_equal(published, rtlsdrworker.bytes_to_iq(stream, len(stream)))
+    assert not [message for message in messages if message["type"] == "error"]
+
+
+def test_worker_gives_both_queues_the_same_chunk(monkeypatch):
+    stream = _counter_bytes(2 * 4096, start=7)
+    blocks = [stream[start : start + 4096] for start in range(0, len(stream), 4096)]
+    demod_queue = queue.Queue()
+
+    frames, messages = _run_usb_worker(
+        monkeypatch, FakeUsbDevice(blocks), 2, [], demod_queue=demod_queue
+    )
+    chunks = list(demod_queue.queue)
+
+    assert len(frames) == len(chunks) == 2
+    for frame, chunk, block in zip(frames, chunks, blocks):
+        assert frame["samples"] is chunk["samples"]
+        expected = rtlsdrworker.remove_dc_offset(rtlsdrworker.bytes_to_iq(block, len(block)))
+        assert np.array_equal(chunk["samples"], expected)
     assert not [message for message in messages if message["type"] == "error"]
 
 
@@ -575,6 +614,38 @@ def test_worker_stops_the_usb_stream_before_the_shutdown_pause(monkeypatch):
     _run_usb_worker(monkeypatch, device, 1, events)
 
     assert events == ["cancel", "sleep", "close"]
+
+
+def test_a_pause_in_another_thread_is_not_taken_for_the_workers(monkeypatch):
+    events: list = []
+    device = FakeUsbDevice([_counter_bytes(4096)], events)
+    done = threading.Event()
+    paused = threading.Event()
+    waits: list = []
+
+    def bystander():
+        # Stands for a thread that another test left running.
+        while not done.is_set():
+            started = rtlsdrworker.time.monotonic()
+            rtlsdrworker.time.sleep(0.02)
+            waits.append(rtlsdrworker.time.monotonic() - started)
+            paused.set()
+
+    def wait_for_the_bystander(_count):
+        paused.clear()
+        assert paused.wait(5)
+
+    thread = threading.Thread(target=bystander, daemon=True)
+    thread.start()
+    try:
+        _run_usb_worker(monkeypatch, device, 1, events, on_chunk=wait_for_the_bystander)
+    finally:
+        done.set()
+        thread.join(5)
+
+    assert events == ["cancel", "sleep", "close"]
+    # The other thread kept its real pause.
+    assert min(waits) >= 0.01
 
 
 def test_worker_reads_rtl_tcp_without_the_usb_reader(monkeypatch):

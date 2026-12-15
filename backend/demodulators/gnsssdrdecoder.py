@@ -27,7 +27,7 @@ except Exception:  # pragma: no cover - optional runtime dependency
     zmq = None
 
 from demodulators.basedecoderprocess import BaseDecoderProcess
-from demodulators.decoderspec import DecoderCapabilities
+from demodulators.decoderspec import DecoderCapabilities, Parameter
 from demodulators.dsp import Decimator
 from demodulators.gnssmonitorudp import GnssUdpMonitorReceiver
 from telemetry.parser import TelemetryParser
@@ -1580,6 +1580,17 @@ class GNSSSdrDecoder(BaseDecoderProcess):
 
 
 # What the decoder registry needs to know about this decoder.
+PARAMETERS = (
+    Parameter("sample_rate", int, above=0, maximum=1_000_000_000_000, setting="gnss_sample_rate"),
+    Parameter("total_channels", int, minimum=1, maximum=128, setting="gnss_total_channels"),
+    Parameter("output_rate_ms", int, minimum=1, maximum=60000, setting="gnss_output_rate_ms"),
+    Parameter("doppler_max", int, minimum=1, maximum=100000, setting="gnss_doppler_max"),
+    *(
+        Parameter(f"enable_{system}", bool, setting=f"gnss_enable_{system}")
+        for system in ("gps", "galileo", "glonass", "beidou", "qzss")
+    ),
+)
+
 DECODER = DecoderCapabilities(
     name="gnss",
     decoder_class=GNSSSdrDecoder,
@@ -1599,5 +1610,6 @@ DECODER = DecoderCapabilities(
         "gnss_enable_beidou",
         "gnss_enable_qzss",
     ],
+    parameters=PARAMETERS,
     description="GNSS-SDR based multi-constellation L1 decoder",
 )

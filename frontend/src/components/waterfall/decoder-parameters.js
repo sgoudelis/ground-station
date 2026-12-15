@@ -340,71 +340,6 @@ export const getBpskParameters = (t = englishFallback) => ({
 });
 
 /**
- * Geoscan/Alferov images use FSK plus a Geoscan packet layer.
- * Keep every receiver choice explicit; future satellite profiles may populate
- * these fields as UI presets but must not change the decoder implementation.
- */
-export const getGeoscanImageParameters = (t = englishFallback) => ({
-    geoscanimage_baudrate: {
-        label: t('decoder_parameters.baud_rate', { defaultValue: 'Baud Rate' }),
-        description: t('decoder_parameters.fsk_symbol_rate', { defaultValue: 'FSK symbol rate' }),
-        type: 'select',
-        default: 9600,
-        options: [
-            { value: 4800, label: '4800 baud' },
-            { value: 9600, label: '9600 baud' },
-            { value: 19200, label: '19200 baud' }
-        ]
-    },
-    geoscanimage_deviation: {
-        label: t('decoder_parameters.frequency_deviation', { defaultValue: 'Frequency Deviation' }),
-        description: t('decoder_parameters.fsk_deviation_in_hz', { defaultValue: 'FSK deviation in Hz' }),
-        type: 'select',
-        default: 5000,
-        options: [
-            { value: 2400, label: '2.4 kHz' },
-            { value: 4800, label: '4.8 kHz' },
-            { value: 5000, label: '5 kHz' },
-            { value: 7500, label: '7.5 kHz' },
-            { value: 10000, label: '10 kHz' }
-        ]
-    },
-    geoscanimage_frame_size: {
-        label: t('decoder_parameters.geoscan_frame_size_2', { defaultValue: 'Geoscan Frame Size' }),
-        description: t('decoder_parameters.on_air_frame_length_including_the_cc11xx_crc', { defaultValue: 'On-air frame length, including the CC11xx CRC' }),
-        type: 'select',
-        default: 74,
-        options: [
-            { value: 66, label: '66 bytes' },
-            { value: 74, label: '74 bytes (Alferov)' }
-        ]
-    },
-    geoscanimage_syncword_threshold: {
-        label: t('decoder_parameters.sync_word_errors', { defaultValue: 'Sync Word Errors' }),
-        description: t('decoder_parameters.maximum_bit_errors_accepted_in_the_32_bit_geosca', { defaultValue: 'Maximum bit errors accepted in the 32-bit Geoscan sync word' }),
-        type: 'select',
-        default: 4,
-        options: [
-            { value: 0, label: '0 (exact)' },
-            { value: 2, label: '2' },
-            { value: 4, label: '4 (default)' },
-            { value: 6, label: '6' }
-        ]
-    },
-    geoscanimage_satellite_id: {
-        label: t('decoder_parameters.satellite_id', { defaultValue: 'Satellite ID' }),
-        description: t('decoder_parameters.geoscan_satellite_byte_9_is_239_alferov', { defaultValue: 'Geoscan satellite byte; 9 is 239 Alferov' }),
-        type: 'select',
-        default: 9,
-        options: [
-            { value: 9, label: '9 (239 Alferov)' },
-            { value: 10, label: '10' },
-            { value: 12, label: '12' }
-        ]
-    }
-});
-
-/**
  * APRS Decoder Parameters
  * The decoder consumes raw IQ and performs NBFM and Bell 202 demodulation internally.
  */
@@ -589,13 +524,11 @@ export const getRadiosondeParameters = (t = englishFallback) => ({
 export const DECODER_SUPPORT = {
     adsb: true,
     sstv: true,
-    geoscanimage: true,
     fsk: true,
     gmsk: true,
     gfsk: true,
     bpsk: true,
     lora: true,
-    morse: false,
     afsk: false,
     aprs: true,
     gnss: true,
@@ -645,7 +578,6 @@ export const getDecoderParameterDefinitions = (t = englishFallback) => ({
     ...getGmskParameters(t),
     ...getGfskParameters(t),
     ...getBpskParameters(t),
-    ...getGeoscanImageParameters(t),
     ...getAprsParameters(t),
     ...getGnssParameters(t),
     ...getRadiosondeParameters(t),
@@ -674,7 +606,7 @@ const getCachedDecoderParameterDefinitions = (t) => {
 
 /**
  * Get parameter definitions for a specific decoder
- * @param {string} decoder - Decoder name (e.g., 'lora', 'fsk', 'gmsk', 'gfsk', 'bpsk', 'geoscanimage', 'sstv')
+ * @param {string} decoder - Decoder name (e.g., 'lora', 'fsk', 'gmsk', 'gfsk', 'bpsk', 'sstv')
  * @param {Function} [t] - Translator from useTranslation(); falls back to the English defaultValue
  * @returns {Object} Parameter definitions for this decoder
  */
@@ -779,18 +711,6 @@ export function mapParametersToBackend(decoder, parameters) {
             baudrate: parameters.bpsk_baudrate,
             framing: parameters.bpsk_framing,
             differential: parameters.bpsk_differential
-        };
-    }
-
-    if (decoder === 'geoscanimage') {
-        return {
-            baudrate: parameters.geoscanimage_baudrate,
-            deviation: parameters.geoscanimage_deviation,
-            framing_params: {
-                frame_size: parameters.geoscanimage_frame_size,
-                syncword_threshold: parameters.geoscanimage_syncword_threshold,
-                satellite_id: parameters.geoscanimage_satellite_id
-            }
         };
     }
 

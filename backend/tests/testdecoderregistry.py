@@ -64,16 +64,6 @@ EXPECTED = {
         ["baudrate", "af_carrier", "deviation", "framing"],
     ),
     "sstv": ("SSTVDecoder", True, None, None, 12500, True, ["sstv_mode"]),
-    "geoscanimage": (
-        "GeoscanImageDecoder",
-        True,
-        None,
-        None,
-        20000,
-        False,
-        ["baudrate", "deviation", "framing_params"],
-    ),
-    "morse": ("MorseDecoder", False, "ssb", "cw", 2500, False, []),
     "fsk": (
         "FSKDecoder",
         True,
@@ -141,6 +131,14 @@ def _module_or_skip(name):
 
 def test_every_decoder_has_a_module():
     assert sorted(DECODER_MODULES) == sorted(EXPECTED)
+
+
+def test_the_geoscan_image_decoder_is_gone():
+    assert "geoscanimage" not in DECODER_MODULES
+    assert not decoder_registry.exists("geoscanimage")
+    assert decoder_registry.get_unavailable_reason("geoscanimage") is None
+    with pytest.raises(ModuleNotFoundError):
+        importlib.import_module("demodulators.geoscanimage")
 
 
 @pytest.mark.parametrize("name", sorted(EXPECTED))

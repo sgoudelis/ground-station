@@ -93,7 +93,7 @@ from scipy import signal  # noqa: E402
 from constants import FramingType  # noqa: E402
 from demodulators.basedecoderprocess import BaseDecoderProcess  # noqa: E402
 from demodulators.bpskdemodulator import create_bpsk_demodulator  # noqa: E402
-from demodulators.decoderspec import DecoderCapabilities  # noqa: E402
+from demodulators.decoderspec import DecoderCapabilities, Parameter  # noqa: E402
 from demodulators.deframerfactory import create_bpsk_deframer  # noqa: E402
 from demodulators.dsp import Decimator, Mixer  # noqa: E402
 from telemetry.parser import TelemetryParser  # noqa: E402
@@ -103,6 +103,19 @@ logger = logging.getLogger("bpskdecoder")
 # Global configuration parameters for batch processing
 BATCH_INTERVAL_SECONDS = 5.0  # Batch processing interval
 BATCH_OVERLAP_SECONDS = 0.5  # Overlap between batches (tail retention)
+
+# The FLL bandwidth was tuned at 9600 baud.
+FLL_BANDWIDTH_HZ = 200
+FLL_TUNED_BAUDRATE = 9600
+
+
+def fll_bandwidth(baudrate):
+    """Return the FLL bandwidth in Hz for a baud rate.
+
+    Below the rate it was tuned at, 200 Hz is too wide for the signal and the receiver
+    decodes nothing. There it keeps the same fraction of the baud rate.
+    """
+    return min(FLL_BANDWIDTH_HZ, FLL_BANDWIDTH_HZ * baudrate / FLL_TUNED_BAUDRATE)
 
 
 class DecoderStatus(Enum):
@@ -345,7 +358,7 @@ class BPSKFlowgraph(gr.top_block):
             # 200/80 Hz settings provided best results in testing
             options = argparse.Namespace(
                 rrc_alpha=0.35,
-                fll_bw=200,  # Balanced FLL bandwidth for low SNR (best tested setting)
+                fll_bw=fll_bandwidth(self.baudrate),  # 200 Hz at 9600 baud and above
                 clk_bw=0.08,  # Moderate bandwidth for symbol rate tracking
                 clk_limit=0.005,  # Moderate timing deviation tolerance
                 costas_bw=80,  # Balanced Costas bandwidth for low SNR (best tested setting)
@@ -672,7 +685,7 @@ class BPSKDecoder(BaseDecoderProcess):
     def _get_demodulator_params_metadata(self):
         """Return BPSK demodulator parameters"""
         return {
-            "fll_bandwidth_hz": 200,
+            "fll_bandwidth_hz": fll_bandwidth(self.baudrate),
             "costas_bandwidth_hz": 80,
             "rrc_alpha": 0.35,
             "clock_recovery_bandwidth": 0.08,
@@ -1159,6 +1172,12 @@ class BPSKDecoder(BaseDecoderProcess):
 
 
 # What the decoder registry needs to know about this decoder.
+PARAMETERS = (
+    Parameter("baudrate", int, above=0, maximum=10_000_000),
+    Parameter("framing", str, options=("ax25", "usp", "geoscan", "doka", "ax100_asm", "ax100_rs")),
+    Parameter("differential", bool),
+)
+
 DECODER = DecoderCapabilities(
     name="bpsk",
     decoder_class=BPSKDecoder,
@@ -1168,5 +1187,6 @@ DECODER = DecoderCapabilities(
     default_bandwidth=20000,  # 20 kHz typical
     supports_transmitter_config=True,
     restart_on_params=["baudrate", "differential", "framing", "framing_params"],
+    parameters=PARAMETERS,
     description="Binary Phase Shift Keying decoder",
 )

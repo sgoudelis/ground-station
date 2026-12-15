@@ -893,7 +893,7 @@ class ProcessLifecycleManager:
                 "clients": {client_id},
                 "demodulators": {},  # Will store demodulator threads per session
                 "recorders": {},  # Will store recorder threads per session (separate from demodulators)
-                "decoders": {},  # Will store decoder threads per session (SSTV, AFSK, Morse, etc.)
+                "decoders": {},  # Will store decoder threads per session (SSTV, AFSK, etc.)
                 "fft_stats": {},  # Latest stats from FFT processor
                 "fft_target_rate": fft_target_rate,
                 "device": sdr_device,  # Store device info for runtime snapshots
@@ -1502,7 +1502,6 @@ class ProcessLifecycleManager:
 
                         # Process data based on type
                         data_type = data.get(DictKeys.TYPE)
-                        client_id = data.get(DictKeys.CLIENT_ID)
 
                         if data_type == QueueMessageTypes.FFT_DATA:
                             # Send FFT data to all clients connected to this SDR
@@ -1672,11 +1671,12 @@ class ProcessLifecycleManager:
                             # Process has terminated
                             self.logger.info(f"SDR process for device {sdr_id} has terminated")
 
-                            # Notify all clients
-                            for client_id in process_info["clients"]:
-                                await self.sio.emit(
-                                    SocketEvents.SDR_STATUS, {"streaming": False}, room=sdr_id
-                                )
+                            # One emit to the room reaches every client. The start path can
+                            # remove its client while the emit is sending, so this must not
+                            # iterate the client set.
+                            await self.sio.emit(
+                                SocketEvents.SDR_STATUS, {"streaming": False}, room=sdr_id
+                            )
 
                             # Don't delete process info here - let the finally block handle cleanup
                             # This ensures stop_sdr_process() can still kill the process if needed
@@ -1743,7 +1743,7 @@ class ProcessLifecycleManager:
                             "decoder-output",
                             "decoder-stats",
                         ]:
-                            # Decoder messages (SSTV, AFSK, Morse, GMSK, etc.)
+                            # Decoder messages (SSTV, AFSK, GMSK, etc.)
                             session_id = data.get("session_id")
                             if session_id:
                                 # Store performance stats for PerformanceMonitor (decoder-stats only)

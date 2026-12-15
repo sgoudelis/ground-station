@@ -110,7 +110,7 @@ const getEdgeColor = (dataType, queueUtilization = 0, isAnimated = true) => {
     const baseColors = {
         'iq': '#2196f3',        // Blue for IQ samples
         'audio': '#4caf50',     // Green for audio
-        'decoded': '#ff9800',   // Orange for decoded data (morse, SSTV)
+        'decoded': '#ff9800',   // Orange for decoded data (SSTV)
         'fft': '#9c27b0',       // Purple for FFT/waterfall
         'implicit': '#666',     // Gray for implicit connections
     };
@@ -681,7 +681,7 @@ export const createFlowFromMetrics = (metrics) => {
                                 });
                             }
                         } else if (decoderConnection.source_type === 'audio_broadcaster') {
-                            // Audio-based decoder (SSTV, Morse) - connect from audio broadcaster
+                            // Audio-based decoder - connect from audio broadcaster
                             const audioBroadcasterKey = decoderConnection.source_id
                                 ? `${sdrId}-audio-broadcaster-${decoderConnection.source_id}`
                                 : null;

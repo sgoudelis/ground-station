@@ -95,8 +95,8 @@ describe('continuous observation configuration', () => {
         state.waterfall.selectedOffsetMode = 'none';
         expect(() => createContinuousObservationFromSession(state, 'Stereo')).toThrow('sdr.continuous_observation_mode_unsupported');
         state.vfo.vfoMarkers[1].mode = 'FM';
-        state.vfo.vfoMarkers[1].decoder = 'morse';
-        expect(() => createContinuousObservationFromSession(state, 'Morse')).toThrow('sdr.continuous_observation_mode_unsupported');
+        state.vfo.vfoMarkers[1].decoder = 'unknown';
+        expect(() => createContinuousObservationFromSession(state, 'Unknown')).toThrow('sdr.continuous_observation_mode_unsupported');
     });
 
     it('defaults to automatic receiver centering from VFOs', () => {
@@ -262,5 +262,11 @@ describe('continuous decoders', () => {
         const vfo = createContinuousVfo(137100000);
         expect(CONTINUOUS_DECODERS.map(([value]) => value)).not.toContain('apt');
         expect(setContinuousDecoder(vfo, 'apt').bandwidth).toBe(vfo.bandwidth);
+    });
+
+    it('offers no Geoscan image decoder, which is gone', () => {
+        const vfo = createContinuousVfo(436200000);
+        expect(CONTINUOUS_DECODERS.map(([value]) => value)).not.toContain('geoscanimage');
+        expect(setContinuousDecoder(vfo, 'geoscanimage').bandwidth).toBe(vfo.bandwidth);
     });
 });

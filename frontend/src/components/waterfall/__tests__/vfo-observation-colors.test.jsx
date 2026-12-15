@@ -80,6 +80,8 @@ it.each(['none', 'lora'])('hides an old radiosonde label when the observation VF
     act(() => vi.runOnlyPendingTimers());
 
     expect(canvasDrawingUtils.drawVFOLabel.mock.lastCall[7]).toBeNull();
+    // The streaming flag follows the decoder.
+    expect(canvasDrawingUtils.drawVFOLabel.mock.lastCall[8]).toBe(false);
 });
 
 it.each([{ bw: 250000 }, { bandwidth_khz: 250 }])('draws the joined LoRa marker using reported bandwidth %j', (info) => {

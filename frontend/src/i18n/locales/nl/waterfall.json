@@ -191,8 +191,6 @@
     "decoders_modes": {
       "none": "Geen",
       "sstv": "SSTV",
-      "geoscanimage": "Geoscan afbeelding",
-      "morse": "Morse",
       "lora": "LoRa",
       "aprs": "APRS",
       "gmsk": "GMSK",
@@ -429,8 +427,6 @@
     "lower_sideband_single_sideband": "Ondenzijband (SSB)",
     "continuous_wave_morse_single_sideband": "Telegrafie (CW) — zijband",
     "slow_scan_television_decoder": "Slow-scan-televisiedecoder",
-    "geoscan_alferov_packetised_jpeg_image_decoder_fs": "Geoscan/Alferov JPEG-packetdecoder (FSK)",
-    "morse_code_cw_decoder": "Morsecodedecoder (CW)",
     "lora_decoder_processes_raw_iq_no_demodulator": "LoRa-decoder (verwerkt ruwe IQ, geen demodulator)",
     "adsb": "Vliegtuigdecoder 1090 MHz (readsb)",
     "radiosonde": "Automatische radiosonde-decoder voor RS41, DFM en M10/M20",

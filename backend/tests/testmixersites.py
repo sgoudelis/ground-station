@@ -88,14 +88,7 @@ def bpsk():
     return lambda samples, offset: decoder._frequency_translate(samples, offset, RATE)
 
 
-def geoscan():
-    decoder = _process_decoder("demodulators.geoscanimage", "GeoscanImageDecoder", "geoscanimage")
-    decoder.sdr_sample_rate = RATE
-    decoder.decimation = 1  # Look at the shift alone.
-    return decoder._translate_and_decimate
-
-
-SITES = [fm, am, ssb, fm_stereo, sstv, aprs, fsk, bpsk, geoscan]
+SITES = [fm, am, ssb, fm_stereo, sstv, aprs, fsk, bpsk]
 
 
 @pytest.mark.parametrize("site", SITES, ids=lambda site: site.__name__)
@@ -154,14 +147,6 @@ def test_fm_restarts_its_oscillator_when_the_filters_are_rebuilt():
 
     step = -2 * np.pi * 25_000 / RATE
     assert demodulator.mixer.phase == pytest.approx((step * count) % (2 * np.pi), abs=1e-6)
-
-
-def test_geoscan_passes_samples_through_at_the_centre_before_the_rate_is_known():
-    decoder = _process_decoder("demodulators.geoscanimage", "GeoscanImageDecoder", "geoscanimage")
-    decoder.decimation = 1
-    samples = np.full(100, 0.5 + 0.5j, dtype=np.complex64)
-
-    np.testing.assert_array_equal(decoder._translate_and_decimate(samples, 0.0), samples)
 
 
 def test_adsb_channel_moves_its_offset_to_the_centre():
