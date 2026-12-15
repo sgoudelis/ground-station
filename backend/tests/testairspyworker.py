@@ -140,8 +140,13 @@ class ChunkSink:
         self.on_chunk(len(self.chunks))
 
 
-def _run_worker(monkeypatch, hf, updates=None, dropped=None, chunks=4, burst=1, setup=None):
-    """Run a worker until `chunks` are out; `updates` maps a chunk count to a settings update."""
+def _run_worker(
+    monkeypatch, hf, updates=None, dropped=None, chunks=4, burst=1, setup=None, fft_sink=None
+):
+    """Run a worker until `chunks` are out; `updates` maps a chunk count to a settings update.
+
+    `fft_sink` receives the waterfall chunks.
+    """
     module = airspyhfworker if hf else airspyworker
     device = FakeDevice(hf, dropped or {})
     device.burst = burst
@@ -175,7 +180,7 @@ def _run_worker(monkeypatch, hf, updates=None, dropped=None, chunks=4, burst=1, 
     messages = queue.Queue()
     worker = module.airspyhf_worker_process if hf else module.airspy_worker_process
 
-    worker(configs, messages, stop_event, None, sink)
+    worker(configs, messages, stop_event, fft_sink, sink)
 
     assert device.closed
     return sink.chunks, list(messages.queue), device
@@ -314,6 +319,19 @@ def test_every_chunk_starts_at_its_position_in_the_stream(monkeypatch, hf, dropp
 
     _assert_chunks_follow_the_stream(chunks)
     assert sum(chunk["dropped_samples"] for chunk in chunks) > 0
+
+
+@pytest.mark.parametrize("hf", [False, True], ids=["airspy", "airspyhf"])
+def test_both_queues_get_the_same_chunk(monkeypatch, hf):
+    # Sample values are their position. Keep them readable through the Airspy DC removal.
+    monkeypatch.setattr(airspyworker, "_remove_dc_offset", lambda samples: samples.copy())
+    frames = ChunkSink(lambda _count: None)
+
+    chunks, _messages, _device = _run_worker(monkeypatch, hf, fft_sink=frames)
+
+    assert len(frames.chunks) == len(chunks) == 4
+    assert all(frame["samples"] is chunk["samples"] for frame, chunk in zip(frames.chunks, chunks))
+    _assert_chunks_follow_the_stream(chunks)
 
 
 @pytest.mark.parametrize("hf", [False, True], ids=["airspy", "airspyhf"])

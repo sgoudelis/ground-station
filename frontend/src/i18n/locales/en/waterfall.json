@@ -210,7 +210,6 @@
     "decoders_modes": {
       "none": "None",
       "sstv": "SSTV",
-      "geoscanimage": "Geoscan Image",
       "lora": "LoRa",
       "aprs": "APRS",
       "gmsk": "GMSK",
@@ -479,7 +478,6 @@
     "continuous_wave_morse_single_sideband": "Continuous Wave (Morse) - Single Sideband",
     "no_decoder": "No decoder",
     "slow_scan_television_decoder": "Slow Scan Television decoder",
-    "geoscan_alferov_packetised_jpeg_image_decoder_fs": "Geoscan/Alferov packetised JPEG image decoder (FSK)",
     "lora_decoder_processes_raw_iq_no_demodulator": "LoRa decoder (processes raw IQ, no demodulator)",
     "adsb": "1090 MHz aircraft decoder (readsb)",
     "radiosonde": "Automatic RS41, DFM and M10/M20 radiosonde decoder",

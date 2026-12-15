@@ -76,9 +76,6 @@
       "satellite_changed": "Αλλαξε ο δορυφόρος στόχος",
       "satellite_info": "{{name}} (NORAD {{noradId}})"
     },
-    "decoder": {
-      "output_received": "Ελήφθη έξοδος αποκωδικοποιητή"
-    },
     "sdr": {
       "configure_failed": "Αποτυχία ρύθμισης SDR: {{error}}"
     },
@@ -347,7 +344,6 @@
       "baud_value": "Ρυθμός baud: {{value}}",
       "baudrate_value": "Ρυθμός baud: {{value}}",
       "drift_hz_value": "Απόκλιση: {{value}} Hz",
-      "decoder_type_geoscanimage": "Εικόνα Geoscan",
       "observation_hardware_behavior": "Το OBS αποσυνδέει τον επιλεγμένο περιστροφέα, όποιον σταθμό στο τρέχον στόχο του και τον επιλεγμένο σταθμό πριν ανοίξει έναν προσωρινό στόχο. Στο τέλος κλείνει αυτόν τον στόχο και αφήει το υλικό αποσυνδεδεμένο.",
       "observation_rig": "Σταθμός παρατήρησης",
       "observation_rig_transmitter": "Ο σταθμός παρακολουθεί τον πομπό",
@@ -1179,14 +1175,6 @@
     "ccsds_reed_solomon_frames_e_g_chomptt": "Πλαίσια Reed-Solomon CCSDS (π.χ. Chomptt)",
     "differential_mode_dbpsk": "Διαφορική λειτουργία (DBPSK)",
     "enable_for_non_coherent_differential_bpsk_decodi": "Ενεργοποίησε το για μη συνεκτική διαφορική BPSK αποκωδικοποίηση",
-    "fsk_symbol_rate": "Ρυθμός συμβόλων FSK",
-    "fsk_deviation_in_hz": "Απόκλιση FSK σε Hz",
-    "geoscan_frame_size_2": "Μέγεθος πλαισίου Geoscan",
-    "on_air_frame_length_including_the_cc11xx_crc": "Μήκος πλαισίου σε μετάδοση, συμπεριλαμβανομένου του CC11xx CRC",
-    "sync_word_errors": "Σφάλματα λέξης συγχρονισμού",
-    "maximum_bit_errors_accepted_in_the_32_bit_geosca": "Μέγιστα αποδεκτά σφάλματα bit στην 32-bit λέξη συγχρονισμού Geoscan",
-    "satellite_id": "Αναγνωριστικό δορυφόρου",
-    "geoscan_satellite_byte_9_is_239_alferov": "Byte δορυφόρου Geoscan· το 9 είναι το 239 Alferov",
     "some_satellites": "Ορισμένοι δορυφόροι",
     "bell_202_aprs_vhf_packet_radio": "Bell 202 (APRS, packet radio VHF)",
     "some_satellite_aprs_variants": "Ορισμένες παραλλαγές δορυφορικού APRS",

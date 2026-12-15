@@ -83,9 +83,6 @@
     "file_browser": {
       "error": "Errore del browser file"
     },
-    "decoder": {
-      "output_received": "Output del decodificatore ricevuto"
-    },
     "sdr": {
       "configure_failed": "Configurazione dell'SDR non riuscita: {{error}}"
     },
@@ -944,7 +941,6 @@
       "decoder_type_bpsk": "BPSK",
       "decoder_type_aprs": "APRS",
       "decoder_type_sstv": "SSTV",
-      "decoder_type_geoscanimage": "Immagine Geoscan",
       "decoder_parameters_label": "Parametri del decodificatore",
       "demodulator_label": "Demodulatore",
       "demodulator_fm": "FM (Modulazione di frequenza)",
@@ -1250,14 +1246,6 @@
     "ccsds_reed_solomon_frames_e_g_chomptt": "Telai CCSDS Reed-Solomon (ad es. Chomptt)",
     "differential_mode_dbpsk": "Modalità differenziale (DBPSK)",
     "enable_for_non_coherent_differential_bpsk_decodi": "Abilita per la decodifica BPSK differenziale non coerente",
-    "fsk_symbol_rate": "Velocità di simbolo FSK",
-    "fsk_deviation_in_hz": "Deviazione FSK in Hz",
-    "geoscan_frame_size_2": "Dimensione del telaio Geoscan",
-    "on_air_frame_length_including_the_cc11xx_crc": "Lunghezza del telaio in aria, CRC CC11xx compreso",
-    "sync_word_errors": "Errori della parola di sincronizzazione",
-    "maximum_bit_errors_accepted_in_the_32_bit_geosca": "Numero massimo di errori di bit accettati nella parola di sincronizzazione Geoscan a 32 bit",
-    "satellite_id": "ID del satellite",
-    "geoscan_satellite_byte_9_is_239_alferov": "Byte del satellite Geoscan; 9 è 239 Alferov",
     "some_satellites": "Alcuni satelliti",
     "bell_202_aprs_vhf_packet_radio": "Bell 202 (APRS, packet radio VHF)",
     "some_satellite_aprs_variants": "Alcune varianti APRS satellitari",
