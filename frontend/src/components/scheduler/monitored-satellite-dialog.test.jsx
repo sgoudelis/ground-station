@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import '../../i18n/config.js';
 import schedulerReducer from './scheduler-slice.jsx';
 import MonitoredSatelliteDialog from './monitored-satellite-dialog.jsx';
+import { getDecoderDefaultParameters } from '../waterfall/decoder-parameters.js';
 
 const socket = vi.hoisted(() => ({ emit: vi.fn() }));
 vi.mock('../common/socket.jsx', () => ({ useSocket: () => ({ socket }) }));
@@ -106,6 +107,31 @@ describe('monitored satellite dialog', () => {
         await waitFor(() => expect(save).toBeEnabled());
         fireEvent.click(save);
         expect(requests[0].data.sessions[0].tasks[0].config.parameters.lora_preamble_len).toBe(17);
+    });
+
+    it('shows no settings for a task saved with the removed Geoscan image decoder and can change it', async () => {
+        const selectedSatellite = structuredClone(satellite);
+        selectedSatellite.sessions[0].tasks = [{
+            id: 'geoscan-task', type: 'decoder',
+            config: {
+                decoder_type: 'geoscanimage', transmitter_id: '', bandwidth: 20000,
+                parameters: { geoscanimage_baudrate: 9600, geoscanimage_syncword_threshold: 4 },
+            },
+        }];
+        renderDialog(true, selectedSatellite);
+        fireEvent.click(await screen.findByRole('button', { name: /GEOSCANIMAGE/ }));
+
+        await screen.findByText('Decoder Type', { selector: 'label' });
+        expect(screen.queryByText('Sync Word Errors')).not.toBeInTheDocument();
+        selectOption('Decoder Type', 'FSK');
+        const save = screen.getByRole('button', { name: 'Save and Generate' });
+        await waitFor(() => expect(save).toBeEnabled());
+        fireEvent.click(save);
+
+        const { config } = requests.find((request) => request.data?.sessions).data.sessions[0].tasks[0];
+        expect(config.decoder_type).toBe('fsk');
+        expect(config.bandwidth).toBeUndefined();
+        expect(config.parameters).toEqual(getDecoderDefaultParameters('fsk'));
     });
 
     // This full-form creation and retry flow needs extra time with coverage on CI runners.

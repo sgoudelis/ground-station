@@ -176,21 +176,6 @@ export const DECODERS = {
         bandwidthLabel: (bw) => `±${(bw / 2000).toFixed(1)}kHz`,
         lockedBandwidth: false, // allows demodulator's lock setting to apply
     },
-    geoscanimage: {
-        internalName: 'geoscanimage',
-        displayName: 'Geoscan Image',
-        get description() { return t('vfo_config.geoscan_alferov_packetised_jpeg_image_decoder_fs', { defaultValue: 'Geoscan/Alferov packetised JPEG image decoder (FSK)' }); },
-        hasStatusDisplay: true,
-        hasProgressDisplay: false,
-        hasModeDisplay: true,
-        defaultBandwidth: 20000,
-        bandwidthType: 'double-sided',
-        showBothEdges: true,
-        allowLeftEdgeDrag: true,
-        allowRightEdgeDrag: true,
-        bandwidthLabel: (bw) => `±${(bw / 2000).toFixed(1)}kHz`,
-        lockedBandwidth: false,
-    },
     lora: {
         internalName: 'lora',
         displayName: 'LoRa',
