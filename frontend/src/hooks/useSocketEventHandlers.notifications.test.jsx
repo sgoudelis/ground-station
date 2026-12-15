@@ -300,11 +300,11 @@ describe('decoder-data', () => {
     });
 
     test.each([
-        ['GeoScan image', 'geoscanimage', { image_data: 'QUJD', format: 'image/jpeg', filename: 'geo.jpg' }, 1],
-        ['GeoScan output without an image', 'geoscanimage', { filename: 'geo.jpg' }, 0],
-        ['SSTV image', 'sstv', { image_data: 'QUJD', format: 'image/png', filename: 'sstv.png' }, 0],
-    ])('%s output is stored and shows %i toast(s)', (_label, decoderType, output, expectedToasts) => {
-        const { send, toasts, toastCount, actionTypes, unmount } = mountHandlers();
+        ['SSTV', 'sstv', { image_data: 'QUJD', format: 'image/png', filename: 'sstv.png' }],
+        // The Geoscan image decoder is gone, and so is the toast it had.
+        ['Geoscan', 'geoscanimage', { image_data: 'QUJD', format: 'image/jpeg', filename: 'geo.jpg' }],
+    ])('%s image output is stored without a toast', (_label, decoderType, output) => {
+        const { send, toastCount, actionTypes, unmount } = mountHandlers();
 
         send('decoder-data', {
             type: 'decoder-output', session_id: 'notif-img', vfo: 1, decoder_type: decoderType,
@@ -312,15 +312,7 @@ describe('decoder-data', () => {
         });
 
         expect(actionTypes()).toEqual([decoderOutputReceived.type]);
-        expect(toastCount()).toBe(expectedToasts);
-        if (expectedToasts) {
-            const [message, options] = toasts.success.mock.calls[0];
-            const [text, image] = message.props.children;
-            expect(text.props.body).toBe('GEOSCANIMAGE: geo.jpg');
-            expect(image.props.src).toBe('data:image/jpeg;base64,QUJD');
-            expect(image.props.alt).toBe('geo.jpg');
-            expect(options.autoClose).toBe(10000);
-        }
+        expect(toastCount()).toBe(0);
         unmount();
     });
 });
