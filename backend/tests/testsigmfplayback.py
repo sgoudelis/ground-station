@@ -31,10 +31,11 @@ class FakeClock:
         self.now += seconds
 
 
-def _play(monkeypatch, tmp_path, blocks, processing_seconds):
+def _play(monkeypatch, tmp_path, blocks, processing_seconds, fft_queue=None):
     """Play a recording of whole blocks; `processing_seconds(block)` is the work each one costs.
 
-    Returns the published chunks, the clock and the time at which playback started.
+    `fft_queue` receives the waterfall chunks. Returns the published chunks, the clock and
+    the time at which playback started.
     """
     samples = np.arange(blocks * BLOCK, dtype=np.float32).astype(np.complex64)
     samples.tofile(tmp_path / "pass.sigmf-data")
@@ -78,7 +79,9 @@ def _play(monkeypatch, tmp_path, blocks, processing_seconds):
     )
     started = clock.now
 
-    worker.sigmf_playback_worker_process(configs, messages, threading.Event(), None, demod_queue)
+    worker.sigmf_playback_worker_process(
+        configs, messages, threading.Event(), fft_queue, demod_queue
+    )
 
     assert not [item for item in messages.queue if item["type"] == "error"]
     return list(demod_queue.queue), clock, started
@@ -93,6 +96,21 @@ def test_playback_publishes_the_recording_in_order(monkeypatch, tmp_path):
     )
     assert {chunk["center_freq"] for chunk in chunks} == {437.5e6}
     assert {chunk["sample_rate"] for chunk in chunks} == {SAMPLE_RATE}
+
+
+def test_playback_gives_both_queues_the_same_chunk(monkeypatch, tmp_path):
+    fft_queue = queue.Queue()
+
+    chunks, _clock, _started = _play(
+        monkeypatch, tmp_path, 3, lambda _block: 0.0, fft_queue=fft_queue
+    )
+    frames = list(fft_queue.queue)
+
+    assert len(frames) == len(chunks) == 3
+    assert all(frame["samples"] is chunk["samples"] for frame, chunk in zip(frames, chunks))
+    assert np.array_equal(
+        np.concatenate([chunk["samples"] for chunk in chunks]).real, np.arange(3 * BLOCK)
+    )
 
 
 def test_playback_keeps_real_time_when_blocks_take_time_to_process(monkeypatch, tmp_path):

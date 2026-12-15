@@ -4,6 +4,7 @@ import threading
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+import numpy as np
 import pytest
 
 
@@ -147,14 +148,16 @@ def _run_local_worker(
     on_activate=None,
     configure_receiver=None,
     tuning_range=(0.0, 6e9),
+    fft_queue=None,
 ):
     """Run the local worker against a fake device that delivers full chunks.
 
     `on_read(count, configs, stopped)` is called before each read. `set_frequency(value)`
     may raise to refuse a tune or return False to ignore it silently. `on_setup(count)` may
     raise to refuse the count-th stream setup, and `on_activate(count)` may raise or
-    return an error code for the count-th activation. Returns the fake device, the
-    demodulator chunks, the worker's messages and the ordered event log.
+    return an error code for the count-th activation. `fft_queue` receives the waterfall
+    chunks. Returns the fake device, the demodulator chunks, the worker's messages and
+    the ordered event log.
     """
     worker = importlib.import_module("workers.soapysdrlocalworker")
     stopped = threading.Event()
@@ -241,9 +244,83 @@ def _run_local_worker(
         }
     )
 
-    worker.soapysdr_local_worker_process(configs, messages, stopped, None, demod_queue)
+    worker.soapysdr_local_worker_process(configs, messages, stopped, fft_queue, demod_queue)
 
     return receiver, list(demod_queue.queue), list(messages.queue), events
+
+
+def _record_reads(buffers_read, fill=None):
+    """Return a `configure_receiver` that notes the buffer each read goes into.
+
+    `fill(read_count, count)` gives the samples the read delivers.
+    """
+
+    def configure_receiver(receiver):
+        read = receiver.readStream
+
+        def recorded(stream, buffers, count, **kwargs):
+            buffers_read.append(buffers[0].base)
+            result = read(stream, buffers, count, **kwargs)
+            if fill is not None:
+                buffers[0][:count] = fill(len(buffers_read), count)
+            return result
+
+        receiver.readStream = recorded
+
+    return configure_receiver
+
+
+def test_local_worker_reads_into_one_buffer_and_both_queues_share_each_chunk(monkeypatch):
+    pytest.importorskip("SoapySDR")
+    worker = importlib.import_module("workers.soapysdrlocalworker")
+    buffers_read, delivered = [], []
+
+    def fill(read_count, count):
+        # A different signal on every read, so a chunk a later read changed would show.
+        delivered.append((np.arange(count) * read_count).astype(np.complex64))
+        return delivered[-1]
+
+    def stop_after_three(count, _configs, stopped):
+        if count == 3:
+            stopped.set()
+
+    fft_queue = queue.Queue()
+    _receiver, chunks, messages, _events = _run_local_worker(
+        monkeypatch,
+        stop_after_three,
+        configure_receiver=_record_reads(buffers_read, fill),
+        fft_queue=fft_queue,
+    )
+    frames = list(fft_queue.queue)
+
+    assert len(chunks) == len(frames) == len(buffers_read) == 3
+    assert all(buffer is buffers_read[0] for buffer in buffers_read)
+    for chunk, frame, samples in zip(chunks, frames, delivered):
+        # One array serves both queues, and the reads after it left it as it was published.
+        assert chunk["samples"] is frame["samples"]
+        assert np.array_equal(chunk["samples"], worker.remove_dc_offset(samples))
+    assert not [item for item in messages if item["type"] == "error"]
+
+
+def test_local_worker_reads_into_a_new_buffer_when_the_chunk_size_changes(monkeypatch):
+    pytest.importorskip("SoapySDR")
+    buffers_read = []
+
+    def larger_fft_after_two(count, configs, stopped):
+        if count == 2:
+            configs.put({"fft_size": 2048})
+        if count == 4:
+            stopped.set()
+
+    _receiver, chunks, messages, _events = _run_local_worker(
+        monkeypatch, larger_fft_after_two, configure_receiver=_record_reads(buffers_read)
+    )
+
+    assert [len(chunk["samples"]) for chunk in chunks] == [1024, 1024, 2048, 2048]
+    assert [len(buffer) for buffer in buffers_read] == [1024, 1024, 2048, 2048]
+    assert buffers_read[0] is buffers_read[1]
+    assert buffers_read[2] is buffers_read[3]
+    assert not [item for item in messages if item["type"] == "error"]
 
 
 @pytest.mark.parametrize(

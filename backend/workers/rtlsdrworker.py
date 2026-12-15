@@ -564,7 +564,8 @@ def rtlsdr_worker_process(
                 # Enforce pipeline contract: workers publish complex64 IQ samples.
                 samples = require_complex64(samples, source="rtlsdr-worker")
 
-                # Remove DC offset
+                # Remove DC offset. This returns a new array, which both queues
+                # share: each copies it as it sends it and nothing changes it later.
                 samples = remove_dc_offset(samples)
                 chunk_sample_count = len(samples)
                 if reader is not None:
@@ -586,7 +587,7 @@ def rtlsdr_worker_process(
                         try:
                             if not iq_queue_fft.full():
                                 iq_message = {
-                                    "samples": samples.copy(),
+                                    "samples": samples,
                                     # `center_freq` is intentionally logical (not hardware RF).
                                     # Downstream DSP computes translation against this field.
                                     "center_freq": logical_center_freq,
@@ -619,7 +620,7 @@ def rtlsdr_worker_process(
                         try:
                             if not iq_queue_demod.full():
                                 demod_message = {
-                                    "samples": samples.copy(),
+                                    "samples": samples,
                                     "center_freq": logical_center_freq,
                                     "logical_center_freq_hz": logical_center_freq,
                                     "rf_center_freq_hz": sdr.center_freq,
