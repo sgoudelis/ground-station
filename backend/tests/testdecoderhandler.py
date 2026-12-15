@@ -106,13 +106,13 @@ async def test_scheduled_aprs_parameters_reach_process_manager(monkeypatch):
             captured_kwargs.update(kwargs)
             return True
 
-    monkeypatch.setattr(
-        decoder_registry,
-        "get_capabilities",
-        lambda _decoder: SimpleNamespace(
-            decoder_class=object, bandwidth_rule=None, default_bandwidth=12500
-        ),
+    capabilities = SimpleNamespace(
+        decoder_class=object,
+        bandwidth_rule=None,
+        default_bandwidth=12500,
+        parameters=decoder_registry.get_parameters("aprs"),
     )
+    monkeypatch.setattr(decoder_registry, "get_capabilities", lambda _decoder: capabilities)
     monkeypatch.setattr(decoder_registry, "supports_transmitter_config", lambda _decoder: False)
     monkeypatch.setattr(VFOManager, "configure_internal_vfo", lambda _manager, **_kwargs: None)
 
