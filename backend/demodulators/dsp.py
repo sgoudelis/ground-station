@@ -205,9 +205,16 @@ class IIRDecimator:
 
     The filter's recursion has to run on every input sample, kept or not. A
     :class:`Decimator` computes only the kept samples, and gives the same output when its
-    taps are the filter's impulse response. That response is cut where its slowest part has
-    decayed to ``TOLERANCE``, so the output differs from the recursion's by a few parts in
-    a million.
+    taps are the filter's impulse response. That response is cut where the absolute sum of
+    the part left out is at most ``TOLERANCE`` of the absolute sum of the whole. The output
+    then differs from the recursion's by at most that fraction of the largest output the
+    input could give.
+
+    The response is computed over twice the longest length that may be used. The part after
+    that is bounded with the filter's poles, weighted to fit the second half of the computed
+    response. Repeated poles are found only approximately, which makes their weights and
+    the bound large. Such a filter keeps the recursion unless its response dies out well
+    within the computed part.
 
     The response is used when it is short enough to be the faster of the two. It may be
     ``ROWS_PER_FACTOR * factor`` times the factor long, because at a small factor few
@@ -226,17 +233,35 @@ class IIRDecimator:
         self._b = np.asarray(b, dtype=np.float64)
         self._a = np.asarray(a, dtype=np.float64)
         self.factor = int(factor)
-        # The response decays like the largest pole radius to the power of the sample
-        # number. A pole on or outside the unit circle never decays.
-        radius = np.abs(np.roots(self._a)).max()
-        length = 1 + np.log(self.TOLERANCE) / np.log(radius) if radius < 1 else np.inf
-        self._response = None
         rows = min(self.ROWS_PER_FACTOR * self.factor, self.MOST_ROWS)
-        if length <= min(rows * self.factor, Decimator.PRODUCT_TERMS // 8):
-            impulse = np.zeros(int(length))
-            impulse[0] = 1.0
-            self._response = Decimator(signal.lfilter(self._b, self._a, impulse), self.factor)
+        taps = self._cut_response(min(rows * self.factor, Decimator.PRODUCT_TERMS // 8))
+        self._response = None if taps is None else Decimator(taps, self.factor)
         self.reset()
+
+    def _cut_response(self, longest):
+        """Return the impulse response cut to within ``TOLERANCE``.
+
+        Return None when that takes more than ``longest`` taps, or when a pole is on or
+        outside the unit circle, since the response then never dies out.
+        """
+        poles = np.roots(self._a)
+        radius = np.abs(poles)
+        if np.any(radius >= 1):
+            return None
+        impulse = np.zeros(2 * max(longest, len(self._b)))
+        impulse[0] = 1.0
+        response = signal.lfilter(self._b, self._a, impulse)
+        # Past the numerator, the response is a weighted sum of powers of the poles. Fit the
+        # weights to the second half, and bound what comes after the computed part with them.
+        half = len(response) // 2
+        powers = poles ** np.arange(len(response) - half)[:, None]
+        weights = np.linalg.lstsq(powers, response[half:].astype(complex), rcond=None)[0]
+        rest = np.sum(np.abs(weights) * radius ** len(powers) / (1 - radius))
+        size = np.abs(response)
+        # left_out[n] is the absolute sum of what a cut to n taps leaves out.
+        left_out = np.cumsum(size[::-1])[::-1] + rest
+        within = np.flatnonzero(left_out[1 : longest + 1] <= self.TOLERANCE * size.sum())
+        return response[: within[0] + 1] if len(within) else None
 
     def reset(self):
         """Forget the filter state, for a new stream."""
