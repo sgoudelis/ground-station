@@ -12,7 +12,7 @@ export const CONTINUOUS_MODULATIONS = ['none', 'fm', 'am', 'usb', 'lsb', 'cw'];
 export const CONTINUOUS_DECODERS = [
     ['none', 'None'], ['fsk', 'FSK'], ['gmsk', 'GMSK'], ['gfsk', 'GFSK'],
     ['bpsk', 'BPSK'], ['aprs', 'APRS'], ['sstv', 'SSTV'],
-    ['geoscanimage', 'Geoscan image'], ['radiosonde', 'Radiosonde'],
+    ['radiosonde', 'Radiosonde'],
     ['lora', 'LoRa'], ['adsb', 'ADS-B'], ['gnss', 'GNSS'],
 ].filter(([value]) => value === 'none' || DECODER_SUPPORT[value]);
 
@@ -107,7 +107,7 @@ export const setContinuousDecoder = (vfo, decoder) => ({
     ...vfo,
     decoder,
     modulation: decoder === 'none' ? vfo.modulation : 'none',
-    bandwidth: ({ sstv: 12500, geoscanimage: 20000, lora: 500000,
+    bandwidth: ({ sstv: 12500, lora: 500000,
         gnss: 2000000, aprs: 12500, radiosonde: 20000, adsb: 2000000 })[decoder] ?? vfo.bandwidth,
     decoder_parameters: getDecoderDefaultParameters(decoder),
 });
