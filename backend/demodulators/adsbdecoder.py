@@ -20,10 +20,9 @@ from common.adsb import aircraft_record
 from common.adsbstorage import AdsbStorage
 from common.aircraft import AircraftDatabase, aircraft_database
 from common.iqsamples import require_complex64
-from common.resampler import StreamResampler
 from demodulators.basedecoderprocess import BaseDecoderProcess
 from demodulators.decoderspec import DecoderCapabilities, Parameter
-from demodulators.dsp import Mixer
+from demodulators.dsp import Mixer, StreamResampler
 
 logger = logging.getLogger("adsbdecoder")
 SAMPLE_RATE = 2_400_000
