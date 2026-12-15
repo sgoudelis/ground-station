@@ -1502,7 +1502,6 @@ class ProcessLifecycleManager:
 
                         # Process data based on type
                         data_type = data.get(DictKeys.TYPE)
-                        client_id = data.get(DictKeys.CLIENT_ID)
 
                         if data_type == QueueMessageTypes.FFT_DATA:
                             # Send FFT data to all clients connected to this SDR
@@ -1672,11 +1671,12 @@ class ProcessLifecycleManager:
                             # Process has terminated
                             self.logger.info(f"SDR process for device {sdr_id} has terminated")
 
-                            # Notify all clients
-                            for client_id in process_info["clients"]:
-                                await self.sio.emit(
-                                    SocketEvents.SDR_STATUS, {"streaming": False}, room=sdr_id
-                                )
+                            # One emit to the room reaches every client. The start path can
+                            # remove its client while the emit is sending, so this must not
+                            # iterate the client set.
+                            await self.sio.emit(
+                                SocketEvents.SDR_STATUS, {"streaming": False}, room=sdr_id
+                            )
 
                             # Don't delete process info here - let the finally block handle cleanup
                             # This ensures stop_sdr_process() can still kill the process if needed
