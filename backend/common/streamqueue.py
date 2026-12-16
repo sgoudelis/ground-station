@@ -32,12 +32,14 @@ class StreamQueue(Queue):
     def discard(self) -> None:
         """Release this process's queue without waiting for buffered delivery."""
         self.cancel_join_thread()
-        self.close()
         # Queue.close() only appends a sentinel behind pending data. A feeder
         # already blocked in write() cannot reach it while our own read end is
         # open. Release that end so it gets EPIPE once child readers exit.
         # Python 3.12's Queue._terminate_broken() uses the same endpoint cleanup.
+        # Do it before close(): at the sentinel the feeder closes the read end too,
+        # and two threads closing one descriptor at the same time is an error.
         self._reader.close()
+        self.close()
         if self._thread is None or sys.platform == "win32":
             # Without a feeder there is no thread to close the writer. Windows
             # also needs the writer closed to interrupt a pending pipe write.

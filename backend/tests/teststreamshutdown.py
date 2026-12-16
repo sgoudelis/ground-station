@@ -6,6 +6,7 @@ import queue
 import signal
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -126,6 +127,28 @@ def test_unused_stream_queue_releases_both_endpoints():
     messages = StreamQueue(maxsize=1)
     messages.discard()
     messages.discard()
+    assert messages._reader.closed
+    assert messages._writer.closed
+
+
+def test_discard_and_the_feeder_do_not_close_the_read_end_together(monkeypatch):
+    crashes = []
+    monkeypatch.setattr(threading, "excepthook", lambda crash: crashes.append(crash.exc_value))
+    messages = StreamQueue(maxsize=1)
+    messages.put("sent")  # The first message starts the feeder thread.
+    assert messages.get(timeout=5) == "sent"
+    reader = messages._reader
+
+    def close_slowly():
+        time.sleep(0.1)
+        os.close(reader._handle)
+
+    reader._close = close_slowly
+    messages.discard()
+    messages._thread.join(timeout=5)
+
+    assert not messages._thread.is_alive()
+    assert crashes == []
     assert messages._reader.closed
     assert messages._writer.closed
 
