@@ -5,6 +5,7 @@ import threading
 import numpy as np
 import pytest
 
+from tests.testrtltcp import FakeServerSocket
 from workers import rtlsdrworker
 from workers.rtlsdrtcpclient import RtlSdrTcpClient
 
@@ -75,6 +76,15 @@ def test_worker_read_failure_keeps_usb_code_and_serial(monkeypatch):
     stop_event = threading.Event()
 
     class FailingDevice:
+        def set_manual_gain_enabled(self, _enabled):
+            pass
+
+        def set_agc_mode(self, _enabled):
+            pass
+
+        def set_bias_tee(self, _enabled):
+            pass
+
         def read_bytes_async(self, _callback, _num_bytes):
             raise LibUSBError(-4, "Could not read samples")
 
@@ -178,6 +188,15 @@ class FakeUsbDevice:
         self.events.append("cancel")
         self.cancelled.set()
         return 0
+
+    def set_manual_gain_enabled(self, _enabled):
+        pass
+
+    def set_agc_mode(self, _enabled):
+        pass
+
+    def set_bias_tee(self, _enabled):
+        pass
 
     def close(self):
         self.events.append("close")
@@ -423,12 +442,19 @@ def test_usb_reader_reports_a_stream_that_ended_on_its_own():
 
 
 def _run_usb_worker(
-    monkeypatch, device, chunks_wanted, events, on_chunk=None, config_queue=None, demod_queue=None
+    monkeypatch,
+    device,
+    chunks_wanted,
+    events,
+    on_chunk=None,
+    config_queue=None,
+    demod_queue=None,
+    start_config=None,
 ):
     """Run the worker on a fake USB device until it has published the wanted chunks.
 
     `on_chunk(count)` is called after each published chunk. `demod_queue` receives the
-    demodulator chunks.
+    demodulator chunks. `start_config` is added to the configuration the worker starts with.
     """
     stop_event = threading.Event()
 
@@ -453,6 +479,7 @@ def _run_usb_worker(
             "serial_number": "00000001",
             "sample_rate": 30000,
             "fft_size": 1024,
+            **(start_config or {}),
         }
     )
     data_queue: queue.Queue = queue.Queue()
@@ -537,6 +564,8 @@ def test_rejected_usb_setting_keeps_the_reader_and_last_accepted_configuration(
     monkeypatch.setattr(native, "rtlsdr_set_tuner_gain_mode", lambda _device, _mode: 0)
     monkeypatch.setattr(native, "rtlsdr_set_tuner_gain", accept_only(254))
     monkeypatch.setattr(native, "rtlsdr_get_tuner_gain", lambda _device: 254)
+    monkeypatch.setattr(native, "rtlsdr_set_agc_mode", lambda _device, _enabled: 0)
+    monkeypatch.setattr(native, "rtlsdr_set_bias_tee", lambda _device, _enabled: 0)
     monkeypatch.setattr(native, "rtlsdr_close", lambda _device: events.append("close"))
 
     def update_after_first_chunk(count):
@@ -663,6 +692,15 @@ def test_worker_reads_rtl_tcp_without_the_usb_reader(monkeypatch):
         def connect(self):
             return True
 
+        def set_manual_gain_enabled(self, _enabled):
+            pass
+
+        def set_agc_mode(self, _enabled):
+            pass
+
+        def set_bias_tee(self, _enabled):
+            pass
+
         def read_samples(self, count):
             reads.append(count)
             stop_event.set()
@@ -683,6 +721,95 @@ def test_worker_reads_rtl_tcp_without_the_usb_reader(monkeypatch):
 
     assert reads == [2048]
     assert iq_queue.qsize() == 1
+
+
+@pytest.mark.parametrize(
+    "switches, expected",
+    [
+        # pyrtlsdr turns the tuner AGC off before it sets a gain.
+        ({}, [("gain mode", 1), ("gain", 254), ("gain mode", 1), ("rtl agc", 0), ("bias tee", 0)]),
+        ({"tuner_agc": True}, [("gain mode", 0), ("rtl agc", 0), ("bias tee", 0)]),
+        (
+            {"rtl_agc": True, "bias_t": True},
+            [("gain mode", 1), ("gain", 254), ("gain mode", 1), ("rtl agc", 1), ("bias tee", 1)],
+        ),
+    ],
+)
+def test_usb_worker_starts_with_the_chosen_switches(monkeypatch, switches, expected):
+    events = []
+    calls = []
+    block = _counter_bytes(4096)
+    native = rtlsdrworker.rtlsdr.librtlsdr
+
+    class DeviceWithNativeSettings(rtlsdrworker.UsbRtlSdr):
+        def __init__(self):
+            self.dev_p = FakeUsbDevice([block], events)
+            self.device_opened = True
+            self.gain_values = [254, 300]
+
+        def read_bytes_async(self, callback, size):
+            self.dev_p.read_bytes_async(callback, size)
+
+    def record(name):
+        def set_value(_device, value):
+            calls.append((name, value))
+            return 0
+
+        return set_value
+
+    # Exercise pyrtlsdr's real setting methods down to the native calls.
+    monkeypatch.setattr(native, "rtlsdr_set_sample_rate", lambda _device, _rate: 0)
+    monkeypatch.setattr(native, "rtlsdr_get_sample_rate", lambda _device: 30000)
+    monkeypatch.setattr(native, "rtlsdr_set_center_freq", lambda _device, _freq: 0)
+    monkeypatch.setattr(native, "rtlsdr_get_center_freq", lambda _device: 100000000)
+    monkeypatch.setattr(native, "rtlsdr_get_tuner_gain", lambda _device: 254)
+    monkeypatch.setattr(native, "rtlsdr_set_tuner_gain_mode", record("gain mode"))
+    monkeypatch.setattr(native, "rtlsdr_set_tuner_gain", record("gain"))
+    monkeypatch.setattr(native, "rtlsdr_set_agc_mode", record("rtl agc"))
+    monkeypatch.setattr(native, "rtlsdr_set_bias_tee", record("bias tee"))
+    monkeypatch.setattr(native, "rtlsdr_close", lambda _device: None)
+
+    _run_usb_worker(monkeypatch, DeviceWithNativeSettings(), 1, events, start_config=switches)
+
+    assert calls == expected
+
+
+@pytest.mark.parametrize(
+    "switches, expected",
+    [
+        # rtl_tcp keeps every switch from the previous connection, so all are sent.
+        ({}, [(0x04, 254), (0x03, 1), (0x08, 0), (0x0E, 0)]),
+        ({"tuner_agc": True, "rtl_agc": True, "bias_t": True}, [(0x03, 0), (0x08, 1), (0x0E, 1)]),
+    ],
+)
+def test_rtl_tcp_worker_starts_with_the_chosen_switches(monkeypatch, switches, expected):
+    server = FakeServerSocket()
+    monkeypatch.setattr("workers.rtlsdrtcpclient.socket.socket", lambda *_args: server)
+    monkeypatch.setattr(rtlsdrworker.time, "sleep", lambda _seconds: None)
+    stop_event = threading.Event()
+
+    class StoppingQueue(queue.Queue):
+        def put_nowait(self, item):
+            super().put_nowait(item)
+            stop_event.set()
+
+    config_queue = queue.Queue()
+    config_queue.put(
+        {
+            "sdr_id": "rtl",
+            "connection_type": "tcp",
+            "host": "radio.local",
+            "port": 1234,
+            "center_freq": 100e6,
+            "sample_rate": 30000,
+            "fft_size": 1024,
+            **switches,
+        }
+    )
+
+    rtlsdrworker.rtlsdr_worker_process(config_queue, queue.Queue(), stop_event, StoppingQueue())
+
+    assert server.sent == [(0x01, 100000000), (0x02, 30000), *expected]
 
 
 @pytest.mark.parametrize(
