@@ -47,6 +47,19 @@ it('keeps an existing fractional stage gain visible when it falls between the ad
     expect(changed).toHaveBeenCalledWith('LNA', 26);
 });
 
+it('offers only the values a stage lists and keeps a saved value between them', () => {
+    const changed = vi.fn();
+    const values = Object.freeze([0, 9, 12]);
+    renderGains({TIA: {min: 0, max: 12, step: null, values}}, changed, {gains: {TIA: 3}});
+    const tia = screen.getByRole('combobox', {name: 'Gain TIA'});
+    expect(tia).toHaveTextContent('3 dB');
+    fireEvent.mouseDown(tia);
+    const offered = screen.getAllByRole('option').map((option) => option.textContent);
+    expect(offered.filter((label) => label.endsWith(' dB'))).toEqual(['0 dB', '9 dB', '12 dB', '3 dB']);
+    fireEvent.click(screen.getByRole('option', {name: '9 dB'}));
+    expect(changed).toHaveBeenCalledWith('TIA', 9);
+});
+
 it('names the overall SDRplay value a reduction and disables it once every stage is chosen', () => {
     const ranges = {IFGR: {min: 20, max: 59, step: 0}, RFGR: {min: 0, max: 9, step: 0}};
     const overall = () => screen.getByRole('combobox', {name: 'Overall gain reduction (dB)'});

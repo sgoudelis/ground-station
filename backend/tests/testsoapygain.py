@@ -10,7 +10,13 @@ from unittest.mock import Mock
 import pytest
 
 from hardware.receiver import read_soapy_receiver
-from hardware.soapygain import activate_with_gain, apply_gain, read_gain_settings
+from hardware.soapygain import (
+    activate_with_gain,
+    add_stage_values,
+    apply_gain,
+    overall_gain_values,
+    read_gain_settings,
+)
 
 RX = 0
 CHOSEN = {"gains": {"IFGR": 40, "RFGR": 5}}
@@ -61,16 +67,49 @@ class FakeRsp:
         return float(sum(value - self.RANGES[key][0] for key, value in self.values.items()))
 
 
+class FakeHackRf:
+    """Gain handling of SoapyHackRF: an overall gain above 51 dB switches the RF amp on."""
+
+    def __init__(self):
+        self.values = {"LNA": 16, "AMP": 0, "VGA": 16}
+        self.frequency = 0.0
+        self.history = []
+
+    def listGains(self, _direction, _channel):
+        return list(self.values)
+
+    def setGainMode(self, _direction, _channel, _enabled):
+        pass
+
+    def setGain(self, _direction, _channel, *args):
+        if len(args) == 2:
+            name, value = args
+            self.values[name] = (14 if value > 0 else 0) if name == "AMP" else int(value)
+        else:
+            # The driver's split up to 65 dB.
+            gain = int(args[0])
+            amp = 14 if gain > 51 else 0
+            vga = ((gain - amp) // 3) & ~1
+            self.values = {"LNA": gain - amp - vga, "AMP": amp, "VGA": vga}
+        self.history.append(dict(self.values))
+
+    def activateStream(self, _stream):
+        return 0
+
+    def getGain(self, _direction, _channel, name=None):
+        return self.values[name] if name is not None else float(sum(self.values.values()))
+
+
 def _settings(agc, gain, sdr_settings):
     return read_gain_settings({"soapy_agc": agc, "gain": gain, "sdr_settings": sdr_settings}, 0)
 
 
-def _run(monkeypatch, module_name, function_name, initial, *updates):
+def _run(monkeypatch, module_name, function_name, initial, *updates, device=None):
     """Run a worker, apply the updates one after the other and return the device and messages."""
     pytest.importorskip("SoapySDR")
     worker = importlib.import_module(module_name)
     configs, messages, stopped = queue.Queue(), queue.Queue(), threading.Event()
-    rsp, pending, reads = FakeRsp(), list(updates), []
+    rsp, pending, reads = device or FakeRsp(), list(updates), []
     receiver = Mock()
     for name in ("listGains", "setGainMode", "setGain", "getGain", "activateStream"):
         setattr(receiver, name, getattr(rsp, name))
@@ -342,3 +381,91 @@ def test_a_non_finite_element_readback_is_reported_as_unknown():
 
     assert status["gains"] is None
     assert "non-finite" in status["errors"]["gains"]
+
+
+@both_workers
+@pytest.mark.parametrize(
+    "gain, updates, expected",
+    [
+        # The driver would switch the amp on above 51.
+        (60, [], {"LNA": 35, "AMP": 0, "VGA": 16}),
+        (52, [], {"LNA": 35, "AMP": 0, "VGA": 16}),
+        (51, [], {"LNA": 35, "AMP": 0, "VGA": 16}),
+        (40, [{"gain": 60}], {"LNA": 35, "AMP": 0, "VGA": 16}),
+        (40, [], {"LNA": 28, "AMP": 0, "VGA": 12}),
+    ],
+)
+def test_the_hackrf_overall_gain_never_switches_the_amp_on(
+    monkeypatch, module_name, function_name, gain, updates, expected
+):
+    initial = {"driver": "hackrf", "gain": gain}
+
+    hackrf, _ = _run(
+        monkeypatch, module_name, function_name, initial, *updates, device=FakeHackRf()
+    )
+
+    assert hackrf.values == expected
+    assert [state["AMP"] for state in hackrf.history] == [0] * len(hackrf.history)
+
+
+@both_workers
+def test_the_hackrf_amp_follows_its_own_stage(monkeypatch, module_name, function_name):
+    initial = {"driver": "hackrf", "gain": 60, "sdr_settings": {"gains": {"AMP": 14}}}
+
+    hackrf, _ = _run(monkeypatch, module_name, function_name, initial, device=FakeHackRf())
+
+    assert hackrf.values == {"LNA": 35, "AMP": 14, "VGA": 16}
+
+
+@pytest.mark.parametrize("driver, expected", [("hackrf", 51), ("HackRF", 51), ("lime", 60)])
+def test_only_the_hackrf_overall_gain_is_limited(driver, expected):
+    sdr = Mock()
+    sdr.listGains.return_value = ["LNA", "VGA"]
+
+    apply_gain(sdr, RX, 0, driver, _settings(False, 60, {}), logger)
+
+    sdr.setGain.assert_called_once_with(RX, 0, expected)
+
+
+def test_the_hackrf_overall_gain_list_stops_below_the_amp():
+    values = [float(value) for value in range(100)]
+
+    assert overall_gain_values("hackrf", values) == values[:52]
+    assert overall_gain_values("HackRF", values) == values[:52]
+    assert overall_gain_values("lime", values) == values
+
+
+def test_limesdr_stages_list_the_values_the_chip_takes():
+    ranges = {
+        "TIA": {"min": 0, "max": 12, "step": None},
+        "PGA": {"min": -12, "max": 19, "step": None},
+    }
+
+    capabilities = add_stage_values("LIME", {"gain_ranges": {"rx": ranges}})
+
+    listed = capabilities["gain_ranges"]["rx"]
+    assert listed["TIA"] == {"min": 0, "max": 12, "step": None, "values": [0.0, 9.0, 12.0]}
+    assert "values" not in listed["PGA"]
+    # A stage the receiver did not report is not added.
+    assert "LNA" not in listed
+
+
+@pytest.mark.parametrize(
+    "capabilities",
+    [
+        {},
+        {"gain_ranges": None},
+        {"gain_ranges": {"rx": None}},
+        {"gain_ranges": {"rx": {"TIA": None}}},
+    ],
+)
+def test_stage_values_need_a_reported_range(capabilities):
+    assert add_stage_values("lime", capabilities) == capabilities
+
+
+def test_other_drivers_get_no_stage_values():
+    ranges = {"TIA": {"min": 0, "max": 12, "step": None}}
+
+    capabilities = add_stage_values("hackrf", {"gain_ranges": {"rx": ranges}})
+
+    assert capabilities == {"gain_ranges": {"rx": {"TIA": {"min": 0, "max": 12, "step": None}}}}

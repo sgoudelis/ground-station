@@ -3,11 +3,18 @@
 """Apply a Soapy receiver's gain the same way at start and on every later change."""
 
 import logging
-from typing import Any, Dict, NamedTuple
+from typing import Any, Dict, List, NamedTuple
 
 LNA_STATE = "RFGR"
 # SDRplay's AGC drives only the IF stage. The LNA state stays the user's choice.
 ELEMENTS_BESIDE_AGC = {"sdrplay": (LNA_STATE,)}
+# SoapyHackRF switches the RF amp on when the overall gain is above 51 dB. The amp
+# follows only its own AMP stage, so the overall gain stops there.
+OVERALL_GAIN_LIMITS = {"hackrf": 51.0}
+# The values these stages really take. LimeSuite rounds any other value down.
+STAGE_VALUES = {
+    "lime": {"TIA": (0, 9, 12), "LNA": tuple(range(0, 24, 3)) + tuple(range(24, 31))},
+}
 
 
 class GainSettings(NamedTuple):
@@ -30,6 +37,21 @@ def read_gain_settings(config: Dict[str, Any], default_gain: float) -> GainSetti
     )
 
 
+def overall_gain_values(driver: str, values: List[float]) -> List[float]:
+    """The overall gain values to offer for this driver."""
+    limit = OVERALL_GAIN_LIMITS.get(driver.lower())
+    return [value for value in values if limit is None or value <= limit]
+
+
+def add_stage_values(driver: str, capabilities: Dict[str, Any]) -> Dict[str, Any]:
+    """List the values of the stages that take only a few, next to their range."""
+    ranges = (capabilities.get("gain_ranges") or {}).get("rx") or {}
+    for name, values in STAGE_VALUES.get(driver.lower(), {}).items():
+        if isinstance(ranges.get(name), dict):
+            ranges[name] = {**ranges[name], "values": list(values)}
+    return capabilities
+
+
 def apply_gain(
     sdr: Any,
     direction: int,
@@ -48,7 +70,14 @@ def apply_gain(
         elements = set(sdr.listGains(direction, channel))
         # The overall gain is spread over all elements and would replace the chosen ones.
         if not elements or not elements <= chosen.keys():
-            sdr.setGain(direction, channel, settings.overall)
+            overall = settings.overall
+            limit = OVERALL_GAIN_LIMITS.get(driver.lower())
+            if limit is not None and overall > limit:
+                logger.info(
+                    f"Overall gain {overall} lowered to {limit}, above it the amp would switch on"
+                )
+                overall = limit
+            sdr.setGain(direction, channel, overall)
     for name, value in chosen.items():
         try:
             sdr.setGain(direction, channel, name, value)

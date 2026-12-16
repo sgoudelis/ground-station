@@ -93,7 +93,9 @@ export const isSdrBandwidthSupported = (device, capabilities, sampleRate, width)
     return getSdrBandwidthOptions(device, capabilities, sampleRate).includes(width);
 };
 
-export const getSdrGainOptions = ({ min, max, step }) => {
+export const getSdrGainOptions = ({ min, max, step, values }) => {
+    // Some stages take only a few values, and the backend lists them.
+    if (Array.isArray(values)) return [...values];
     if (!Number.isFinite(min) || !Number.isFinite(max) || max < min) return [];
     // Soapy drivers can omit the increment, including SDRplay's RFGR/IFGR.
     const increment = Number.isFinite(step) && step > 0 ? step : 1;
