@@ -502,6 +502,16 @@ async def delete_monitored_satellites(
         logger.error("Invalid ids - list of IDs required")
         return {"success": False, "error": "List of IDs required"}
 
+    if delete_observations:
+        async with AsyncSessionLocal() as dbsession:
+            observation_ids = await crud_satellites.fetch_monitored_observation_ids(dbsession, ids)
+        if observation_ids:
+            # This cancels the running ones and removes their scheduled jobs, which
+            # deleting the rows alone would leave behind.
+            deleted = await delete_scheduled_observations(sio, observation_ids, logger, sid)
+            if not deleted["success"]:
+                return deleted
+
     async with AsyncSessionLocal() as dbsession:
         result = await crud_satellites.delete_monitored_satellites(
             dbsession, ids, delete_observations=delete_observations

@@ -68,6 +68,10 @@ SHUTDOWN_INTERRUPTION_REASON = "Backend shutdown interrupted observation"
 INTERRUPTION_CLEANUP_TIMEOUT_SECONDS = 90
 
 
+class _StopRequested(Exception):
+    """A stop or a cancel arrived while the observation was still starting."""
+
+
 class ObservationExecutor:
     """
     Executes scheduled observations by orchestrating SDR, VFO, decoder, and tracker components.
@@ -103,6 +107,10 @@ class ObservationExecutor:
         self._starting_observations: set[str] = set()
         self._failing_observations: set[str] = set()
         self._pending_sdr_failures: Dict[str, str] = {}
+        # Starts that have not finished, and the status a stop or cancel asked for while
+        # one was running. The start stops what it has started when it sees the request.
+        self._starts_in_progress: set[str] = set()
+        self._stop_requests: Dict[str, str] = {}
 
         failure_handler_setter = getattr(process_manager, "set_sdr_failure_handler", None)
         if callable(failure_handler_setter):
@@ -348,6 +356,7 @@ class ObservationExecutor:
         """
         started_sessions: list[tuple[str, Dict[str, Any]]] = []
         tracker_context: Optional[Dict[str, Any]] = None
+        registered = False
         try:
             logger.info(f"Starting observation: {observation_id}")
             await log_execution_event(observation_id, "Start requested", "info")
@@ -363,6 +372,8 @@ class ObservationExecutor:
 
                 # Mark as running immediately to prevent race condition
                 self._running_observations.add(observation_id)
+                self._starts_in_progress.add(observation_id)
+                registered = True
                 logger.debug(f"Marked observation {observation_id} as executing")
 
             # 1. Load observation from database
@@ -488,6 +499,7 @@ class ObservationExecutor:
             )
             if running_persisted is False:
                 raise RuntimeError("Failed to persist running observation status")
+            self._raise_if_stop_requested(observation_id)
 
             # 5. Start tracker before any session tasks so doppler-dependent flows are ready
             combined_tasks: list[Dict[str, Any]] = []
@@ -532,7 +544,9 @@ class ObservationExecutor:
                 self._starting_observations.discard(observation_id)
                 self._tracker_context_by_observation.pop(observation_id, None)
 
-                status = STATUS_CANCELLED if tracker_error == "rotator_in_use" else STATUS_FAILED
+                status = self._stop_requests.get(observation_id) or (
+                    STATUS_CANCELLED if tracker_error == "rotator_in_use" else STATUS_FAILED
+                )
                 await update_observation_status(
                     self.sio,
                     observation_id,
@@ -553,6 +567,7 @@ class ObservationExecutor:
                 "ephemeral": bool(tracker_start_result.get("ephemeral", False)),
             }
             self._tracker_context_by_observation[observation_id] = tracker_context
+            self._raise_if_stop_requested(observation_id)
 
             # Derived SatDump products belong to the same bundle as live artifacts,
             # including passes whose IQ input is removed after decoding.
@@ -587,6 +602,7 @@ class ObservationExecutor:
                 pending_failure = self._pending_sdr_failures.pop(observation_id, None)
                 if pending_failure:
                     raise RuntimeError(pending_failure)
+                self._raise_if_stop_requested(observation_id)
                 session_key = self._get_session_key(session, session_index)
                 await self._execute_observation_session(
                     observation_id, session_key, observation, session
@@ -598,6 +614,10 @@ class ObservationExecutor:
                 if session_index < len(sessions):
                     await asyncio.sleep(0.5)
 
+            # No await between the last check and leaving the set: a stop from here on
+            # finds a running observation and stops it itself.
+            self._raise_if_stop_requested(observation_id)
+            self._starts_in_progress.discard(observation_id)
             self._starting_observations.discard(observation_id)
             pending_failure = self._pending_sdr_failures.pop(observation_id, None)
             if pending_failure:
@@ -611,10 +631,17 @@ class ObservationExecutor:
         except Exception as e:
             self._starting_observations.discard(observation_id)
             self._pending_sdr_failures.pop(observation_id, None)
+            # A stop or cancel asked for while starting is the outcome, even if the
+            # start failed for another reason first.
+            requested_status = self._stop_requests.get(observation_id)
             error_msg = f"Error starting observation {observation_id}: {e}"
-            logger.error(error_msg)
-            logger.error(traceback.format_exc())
-            await log_execution_event(observation_id, error_msg, "error")
+            if isinstance(e, _StopRequested):
+                logger.info("%s, stopping what it started", e)
+                await log_execution_event(observation_id, f"{e}, stopping what it started", "info")
+            else:
+                logger.error(error_msg)
+                logger.error(traceback.format_exc())
+                await log_execution_event(observation_id, error_msg, "error")
 
             if started_sessions:
                 satellite = observation.get("satellite", {}) if "observation" in locals() else {}
@@ -653,12 +680,36 @@ class ObservationExecutor:
             self._running_observations.discard(observation_id)
             failed_bundle_dir = self._bundle_dirs.pop(observation_id, None)
             if failed_bundle_dir:
-                await self._finalize_bundle(observation_id, failed_bundle_dir, "failed")
+                await self._finalize_bundle(
+                    observation_id, failed_bundle_dir, requested_status or "failed"
+                )
+
+            if requested_status:
+                # The stop or cancel recorded its outcome already. It is written again
+                # in case this start persisted RUNNING after it.
+                await update_observation_status(self.sio, observation_id, requested_status)
+                return {"success": False, "error": error_msg, "code": requested_status}
 
             await update_observation_status(self.sio, observation_id, STATUS_FAILED, str(e))
             # Remove scheduled stop job on error
             await remove_scheduled_stop_job(observation_id)
             return {"success": False, "error": error_msg}
+        finally:
+            if registered:
+                self._starts_in_progress.discard(observation_id)
+                self._stop_requests.pop(observation_id, None)
+
+    def _raise_if_stop_requested(self, observation_id: str) -> None:
+        requested_status = self._stop_requests.get(observation_id)
+        if requested_status:
+            raise _StopRequested(f"Observation {requested_status} while starting")
+
+    async def _stop_while_starting(self, observation_id: str, status: str) -> Dict[str, Any]:
+        # The start stops what it has started, closes the bundle and writes this
+        # status again when it sees the request.
+        self._stop_requests[observation_id] = status
+        await update_observation_status(self.sio, observation_id, status)
+        return {"success": True, "errors": []}
 
     async def stop_observation(self, observation_id: str) -> Dict[str, Any]:
         """
@@ -707,6 +758,9 @@ class ObservationExecutor:
                     "skipped": True,
                     "status": current_status,
                 }
+
+            if observation_id in self._starts_in_progress:
+                return await self._stop_while_starting(observation_id, STATUS_COMPLETED)
 
             # 2. Stop observation task - collect errors but continue
             try:
@@ -807,6 +861,9 @@ class ObservationExecutor:
             if observation_events.observation_sync:
                 await observation_events.observation_sync.remove_observation(observation_id)
                 logger.info(f"Removed scheduled jobs for observation {observation_id}")
+
+            if observation_id in self._starts_in_progress:
+                return await self._stop_while_starting(observation_id, STATUS_CANCELLED)
 
             # 3. If running, stop it
             if status == STATUS_RUNNING:

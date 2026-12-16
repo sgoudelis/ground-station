@@ -1,5 +1,6 @@
 # Copyright (c) 2026 Efstratios Goudelis
 
+import asyncio
 import importlib
 import json
 import sys
@@ -851,3 +852,232 @@ async def test_interrupt_running_observations_fails_before_runtime_cleanup(monke
         ("cleanup",),
     ]
     assert "obs-1" not in executor._running_observations
+
+
+class _StartBench:
+    """A start whose tracker, session and status writes can be held at one point."""
+
+    def __init__(self, monkeypatch, tmp_path, hold):
+        self.module = _load_executor_module(monkeypatch)
+        self.observation = _build_observation()
+        _patch_common_start_dependencies(monkeypatch, self.module, self.observation, tmp_path)
+        self.executor = _new_executor(self.module)
+        self.hold, self.tracker_result = hold, {"success": True, "tracker_id": "target-1"}
+        self.reached, self.release = asyncio.Event(), asyncio.Event()
+        self.statuses, self.started, self.stopped, self.trackers_stopped = [], [], [], []
+        self.stop_task_calls, self.stop_task_error, self.session_error = [], None, None
+        self.bundles, self.running_after_request, self.error_events = [], None, []
+        executor = self.executor
+        make_bundle = self.module.create_observation_bundle
+        finalize_bundle = executor._finalize_bundle
+
+        def create_bundle(*args):
+            self.bundles.append("created")
+            return make_bundle(*args)
+
+        async def finalize(observation_id, bundle_dir, status):
+            self.bundles.append(status)
+            return await finalize_bundle(observation_id, bundle_dir, status)
+
+        async def log_event(_observation_id, message, level="info", *_args):
+            if level == "error":
+                self.error_events.append(message)
+            # Points in the start between the tracker and the sessions, and after them.
+            for point, prefix in (("tasks", "Starting tasks"), ("started", "All tasks started")):
+                if message.startswith(prefix):
+                    await self._wait(point)
+
+        monkeypatch.setattr(self.module, "create_observation_bundle", create_bundle)
+        monkeypatch.setattr(executor, "_finalize_bundle", finalize)
+        monkeypatch.setattr(self.module, "log_execution_event", log_event)
+        monkeypatch.setattr(executor.tracker_handler, "start_tracker_task", self._start_tracker)
+        monkeypatch.setattr(executor.tracker_handler, "stop_tracker_task", self._stop_tracker)
+        monkeypatch.setattr(executor, "_execute_observation_session", self._execute_session)
+        monkeypatch.setattr(executor, "_stop_observation_session", self._stop_session)
+        monkeypatch.setattr(executor, "_stop_observation_task", self._stop_task)
+        monkeypatch.setattr(self.module, "update_observation_status", self._update_status)
+
+    async def _wait(self, point):
+        if self.hold == point:
+            self.reached.set()
+            await self.release.wait()
+
+    async def _start_tracker(self, *_args, **_kwargs):
+        await self._wait("tracker")
+        return self.tracker_result
+
+    async def _stop_tracker(self, *_args, **_kwargs):
+        self.trackers_stopped.append(1)
+        return True
+
+    async def _execute_session(self, _observation_id, session_key, *_args):
+        await self._wait("session")
+        if self.session_error:
+            raise self.session_error
+        self.started.append(session_key)
+
+    async def _stop_session(self, _observation_id, session_key, *_args):
+        self.stopped.append(session_key)
+
+    async def _stop_task(self, *_args):
+        self.stop_task_calls.append(1)
+        if self.stop_task_error:
+            raise self.stop_task_error
+
+    async def _update_status(self, _sio, _observation_id, status, *_args, **_kwargs):
+        if status == "running":
+            await self._wait("running")
+        # What the stop and cancel read back from the database.
+        self.observation["status"] = status
+        self.statuses.append(status)
+        return True
+
+    async def start_and_interrupt(self, request):
+        start = asyncio.create_task(self.executor.start_observation("obs-1"))
+        await self.reached.wait()
+        stop = (
+            self.executor.cancel_observation
+            if request == "cancel"
+            else self.executor.stop_observation
+        )
+        assert (await stop("obs-1"))["success"] is True
+        # Until the start has rolled back, nothing else may start the observation.
+        self.running_after_request = "obs-1" in self.executor._running_observations
+        self.release.set()
+        return await start
+
+    def assert_nothing_left(self):
+        for name in (
+            "_starts_in_progress",
+            "_stop_requests",
+            "_running_observations",
+            "_starting_observations",
+        ):
+            assert "obs-1" not in getattr(self.executor, name, ())
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("request_, status", [("cancel", "cancelled"), ("stop", "completed")])
+@pytest.mark.parametrize(
+    "hold, started, bundle",
+    [
+        # The rotator hand-off can take minutes, before any session has started.
+        ("tracker", [], False),
+        # Between the tracker and the first session.
+        ("tasks", [], True),
+        # A session that is starting when the stop arrives is stopped once it has started.
+        ("session", ["sdr-1"], True),
+        # The stop arrives while RUNNING is being written, so it is written after it.
+        ("running", [], False),
+    ],
+)
+async def test_a_stop_while_starting_leaves_nothing_running(
+    monkeypatch, tmp_path, request_, status, hold, started, bundle
+):
+    bench = _StartBench(monkeypatch, tmp_path, hold)
+
+    result = await bench.start_and_interrupt(request_)
+
+    assert (result["success"], result["code"]) == (False, status)
+    assert bench.running_after_request is True
+    assert bench.started == started
+    # The bundle is closed once, by the start, after its sessions have stopped.
+    assert bench.bundles == (["created", status] if bundle else [])
+    assert bench.error_events == []
+    assert bench.stopped == started
+    # The start stops its tracker. Nothing else stops parts it is still starting.
+    assert bench.trackers_stopped == ([] if hold == "running" else [1])
+    assert bench.stop_task_calls == []
+    assert bench.statuses[-1] == status
+    bench.assert_nothing_left()
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_a_cancel_after_the_start_stops_the_running_observation(monkeypatch, tmp_path):
+    bench = _StartBench(monkeypatch, tmp_path, hold=None)
+
+    assert (await bench.executor.start_observation("obs-1"))["success"] is True
+    await bench.executor.cancel_observation("obs-1")
+
+    assert bench.stop_task_calls == [1]
+    assert bench.statuses == ["running", "cancelled"]
+    bench.assert_nothing_left()
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_a_cancel_once_every_task_has_started_stops_the_observation(monkeypatch, tmp_path):
+    bench = _StartBench(monkeypatch, tmp_path, hold="started")
+
+    result = await bench.start_and_interrupt("cancel")
+
+    assert result["success"] is True
+    assert bench.stop_task_calls == [1]
+    assert bench.statuses == ["running", "cancelled"]
+    bench.assert_nothing_left()
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("task_error", [None, RuntimeError("device gone")], ids=["clean", "error"])
+async def test_a_stop_after_the_start_stops_the_running_observation(
+    monkeypatch, tmp_path, task_error
+):
+    bench = _StartBench(monkeypatch, tmp_path, hold=None)
+    bench.stop_task_error = task_error
+
+    assert (await bench.executor.start_observation("obs-1"))["success"] is True
+    result = await bench.executor.stop_observation("obs-1")
+
+    assert result["success"] is (task_error is None)
+    assert bench.stop_task_calls == [1]
+    assert bench.statuses == ["running", "completed"]
+    bench.assert_nothing_left()
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_a_cancel_before_the_start_has_nothing_to_stop(monkeypatch, tmp_path):
+    bench = _StartBench(monkeypatch, tmp_path, hold=None)
+
+    await bench.executor.cancel_observation("obs-1")
+
+    assert bench.stop_task_calls == []
+    assert bench.statuses == ["cancelled"]
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("hold", ["tracker", "session"])
+async def test_a_start_failure_after_a_cancel_keeps_the_cancel(monkeypatch, tmp_path, hold):
+    bench = _StartBench(monkeypatch, tmp_path, hold=hold)
+    bench.tracker_result = {"success": hold != "tracker", "error": "handoff_timeout"}
+    bench.session_error = RuntimeError("device gone") if hold == "session" else None
+
+    result = await bench.start_and_interrupt("cancel")
+
+    assert result["success"] is False
+    assert bench.statuses == ["running", "cancelled", "cancelled"]
+    if hold == "session":
+        assert bench.error_events == [result["error"]]
+    bench.assert_nothing_left()
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_a_second_start_does_not_end_the_first(monkeypatch, tmp_path):
+    bench = _StartBench(monkeypatch, tmp_path, hold="tracker")
+    start = asyncio.create_task(bench.executor.start_observation("obs-1"))
+    await bench.reached.wait()
+
+    duplicate = await bench.executor.start_observation("obs-1")
+    await bench.executor.cancel_observation("obs-1")
+    bench.release.set()
+    result = await start
+
+    assert "already executing" in duplicate["error"]
+    assert result["code"] == "cancelled"
+    assert bench.stop_task_calls == []
+    bench.assert_nothing_left()
