@@ -445,6 +445,7 @@
     "clock_source": "Sorgente di clock",
     "time_source": "Sorgente di tempo",
     "bit_packing": "Bit packing",
+    "overall_gain_reduction": "Riduzione totale del guadagno (dB)",
     "lna_attenuation_state": "Stato di attenuazione LNA (RFGR)",
     "if_gain_reduction": "Riduzione del guadagno IF (IFGR)",
     "soapysdr_local": "SoapySDR (locale)",

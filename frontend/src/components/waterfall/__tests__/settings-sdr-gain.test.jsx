@@ -1,6 +1,6 @@
 import React from 'react';
 import {ThemeProvider} from '@mui/material/styles';
-import {fireEvent, render, screen} from '@testing-library/react';
+import {cleanup, fireEvent, render, screen} from '@testing-library/react';
 import {expect, it, vi} from 'vitest';
 import {setupTheme} from '../../../theme.js';
 import '../../../i18n/config.js';
@@ -8,11 +8,11 @@ import SdrAccordion from '../settings-sdr.jsx';
 
 vi.mock('../background-stream-control.jsx', () => ({ default: () => null }));
 
-function renderGains(gainRanges, onGainElementChange = vi.fn(), settings = {gains: {}}) {
+function renderGains(gainRanges, onGainElementChange = vi.fn(), settings = {gains: {}}, gain = 30) {
     render(<ThemeProvider theme={setupTheme()}>
         <SdrAccordion expanded gettingSDRParameters={false} isStreaming={false}
             selectedSDRId="radio" sdrs={[{id: 'radio', name: 'RSPduo', type: 'soapysdrremote', driver: 'sdrplay'}]}
-            gainValues={[30]} localGain={30} sampleRateValues={[4000000]} localSampleRate={4000000}
+            gainValues={[30]} localGain={gain} sampleRateValues={[4000000]} localSampleRate={4000000}
             antennasList={{rx: ['Tuner 2 50 ohm']}} selectedAntenna="Tuner 2 50 ohm"
             sdrCapabilities={{radio: {gain_elements: {rx: Object.keys(gainRanges)}, gain_ranges: {rx: gainRanges}}}}
             sdrSettings={settings} onGainElementChange={onGainElementChange} />
@@ -45,4 +45,19 @@ it('keeps an existing fractional stage gain visible when it falls between the ad
     expect(screen.getByRole('option', {name: '25.4 dB'})).toHaveAttribute('aria-selected', 'true');
     fireEvent.click(screen.getByRole('option', {name: '26 dB'}));
     expect(changed).toHaveBeenCalledWith('LNA', 26);
+});
+
+it('names the overall SDRplay value a reduction and disables it once every stage is chosen', () => {
+    const ranges = {IFGR: {min: 20, max: 59, step: 0}, RFGR: {min: 0, max: 9, step: 0}};
+    const overall = () => screen.getByRole('combobox', {name: 'Overall gain reduction (dB)'});
+    renderGains(ranges, vi.fn(), {gains: {IFGR: 40, RFGR: 0}});
+    expect(overall()).toHaveAttribute('aria-disabled', 'true');
+    expect(screen.queryByRole('combobox', {name: 'Gain (dB)'})).not.toBeInTheDocument();
+    cleanup();
+    renderGains(ranges, vi.fn(), {gains: {IFGR: 40, RFGR: null}});
+    expect(overall()).not.toHaveAttribute('aria-disabled');
+    cleanup();
+    // A start without any overall gain is refused, so it has to stay selectable.
+    renderGains(ranges, vi.fn(), {gains: {IFGR: 40, RFGR: 0}}, 'none');
+    expect(overall()).not.toHaveAttribute('aria-disabled');
 });

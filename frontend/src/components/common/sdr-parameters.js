@@ -29,6 +29,12 @@ export const getSdrGainEntries = (capabilities) => {
         .filter(([name]) => !names?.length || names.includes(name));
 };
 
+// A chosen stage wins over the overall gain, which has nothing left to set once
+// every stage is chosen. A start without any overall gain is refused, so that
+// choice stays open.
+export const isSdrOverallGainUnused = (gain, entries, chosen) => Number.isFinite(gain)
+    && entries.length > 0 && entries.every(([name]) => chosen?.[name] != null);
+
 export const isUhdDevice = (device) => device?.type === 'uhd'
     || String(device?.driver).toLowerCase() === 'uhd';
 
@@ -47,6 +53,23 @@ export const getSdrSetting = (device, settings, name) => nativeSetting(device, n
 export const setSdrSetting = (device, settings, name, value) => nativeSetting(device, name)
     ? { ...settings, uhd: { ...settings?.uhd, [name]: value } }
     : { ...settings, [name]: value };
+
+export const isSdrplayDevice = (device) => String(device?.driver || '').toLowerCase() === 'sdrplay';
+
+// SDRplay's stages reduce the signal, and SoapySDR adds them up to its overall
+// gain. A higher overall value is therefore a weaker signal on these receivers.
+export const getSdrGainLabel = (t, device, label) => isSdrplayDevice(device)
+    ? t('settings_sdr.overall_gain_reduction') : label || t('sdr.gain_db');
+
+export const getSdrGainElementLabel = (t, device, name) => {
+    if (isSdrplayDevice(device) && name === 'RFGR') return t('settings_sdr.lna_attenuation_state');
+    if (isSdrplayDevice(device) && name === 'IFGR') return t('settings_sdr.if_gain_reduction');
+    return `Gain ${name}`;
+};
+
+// The LNA state is a step number. Its size in dB depends on the band.
+export const formatSdrGainElement = (device, name, value) =>
+    isSdrplayDevice(device) && name === 'RFGR' ? value : `${value} dB`;
 
 export const normalizeSdrGain = (device, capabilities, value, preserveLegacy = true) => {
     const settings = value.sdr_settings || {};

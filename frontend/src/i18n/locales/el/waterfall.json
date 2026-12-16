@@ -496,6 +496,7 @@
     "clock_source": "Πηγή ρολογιού",
     "time_source": "Πηγή χρόνου",
     "bit_packing": "Συμπύκνωση bits",
+    "overall_gain_reduction": "Συνολική μείωση κέρδους (dB)",
     "lna_attenuation_state": "Κατάσταση εξασθένισης LNA (RFGR)",
     "if_gain_reduction": "Μείωση κέρδους IF (IFGR)",
     "soapysdr_local": "SoapySDR (τοπικό)",

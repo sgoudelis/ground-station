@@ -496,6 +496,7 @@
     "clock_source": "Klokbron",
     "time_source": "Tijdbron",
     "bit_packing": "Bitverpakking",
+    "overall_gain_reduction": "Totale versterkingsreductie (dB)",
     "lna_attenuation_state": "LNA-dempingsstand (RFGR)",
     "if_gain_reduction": "IF-versterkingsreductie (IFGR)",
     "soapysdr_local": "SoapySDR (lokaal)",

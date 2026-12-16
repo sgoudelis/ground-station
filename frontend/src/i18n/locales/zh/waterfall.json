@@ -391,6 +391,7 @@
     "soapysdr_local": "SoapySDR（本地）",
     "soapysdr_remote": "SoapySDR（远程）",
     "sigmf_playback": "SigMF 回放",
+    "overall_gain_reduction": "总增益衰减（dB）",
     "lna_attenuation_state": "LNA 衰减状态（RFGR）",
     "if_gain_reduction": "中频增益衰减（IFGR）"
   },

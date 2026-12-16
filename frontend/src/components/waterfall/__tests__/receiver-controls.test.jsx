@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { describe, expect, it, vi } from 'vitest';
 import '../../../i18n/config.js';
 import SdrParameterFields from '../../common/sdr-parameter-fields.jsx';
 import SdrSessionFields from '../../scheduler/sdr-session-fields.jsx';
@@ -66,4 +66,42 @@ it('shows actual gain mismatches and unavailable AGC without replacing requested
     expect(measured.gain).toBe(15);
     expect(measured.sdrReceiverById.radio).toEqual(status);
     expect(reducer(measured, updateSDRConfig({ sdr_id: 'radio', receiver_status: null })).sdrReceiverById.radio).toBeNull();
+});
+
+describe('gain stages in the hardware readback', () => {
+    const rsp = { type: 'soapysdrlocal', driver: 'sdrplay' };
+    const measured = { gain_db: 25, gains: { IFGR: 40, RFGR: 5 }, agc: false };
+    const show = (status, device, gain, gains) => {
+        render(<ReceiverStatus status={{ ...measured, ...status }} device={device} gain={gain} settings={{ gains }} />);
+        const panel = screen.getByLabelText('Hardware readback');
+        return (label) => within(panel).queryByText(label)?.nextSibling?.textContent;
+    };
+
+    it('compares each chosen stage and not the sum of them', () => {
+        const row = show({}, rsp, 30, { IFGR: 40, RFGR: 4 });
+        expect(row('Overall gain reduction (dB)')).toBe('25 dB');
+        expect(row('IF gain reduction (IFGR)')).toBe('40 dB');
+        expect(row('LNA attenuation state (RFGR)')).toBe('5 (requested: 4)');
+    });
+
+    it('compares the overall gain while no stage is chosen', () => {
+        const row = show({}, rsp, 30, { IFGR: null, RFGR: null });
+        expect(row('Overall gain reduction (dB)')).toBe('25 dB (requested: 30)');
+        expect(row('IF gain reduction (IFGR)')).toBe('40 dB');
+    });
+
+    it('does not report the gain the AGC picked as a mismatch', () => {
+        expect(show({ agc: true }, rsp, 30, {})('Overall gain reduction (dB)')).toBe('25 dB');
+        cleanup();
+        const row = show({ agc: true }, rsp, 30, { IFGR: 20 });
+        expect(row('IF gain reduction (IFGR)')).toBe('40 dB');
+    });
+
+    it('shows a single stage once, and other receivers keep their own names', () => {
+        expect(show({ gains: { TUNER: 25 } }, { driver: 'rtlsdr' }, 25, {})('Gain TUNER')).toBeUndefined();
+        cleanup();
+        const row = show({ gains: { LNA: 10, VGA: 15 } }, { driver: 'hackrf' }, 25, {});
+        expect(row('Gain (dB)')).toBe('25 dB');
+        expect(row('Gain VGA')).toBe('15 dB');
+    });
 });

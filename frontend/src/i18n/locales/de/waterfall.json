@@ -496,6 +496,7 @@
     "clock_source": "Taktquelle",
     "time_source": "Zeitquelle",
     "bit_packing": "Bit-Packung",
+    "overall_gain_reduction": "Gesamte Verstärkungsreduktion (dB)",
     "lna_attenuation_state": "LNA-Dämpfungszustand (RFGR)",
     "if_gain_reduction": "ZF-Verstärkungsreduktion (IFGR)",
     "soapysdr_local": "SoapySDR (lokal)",

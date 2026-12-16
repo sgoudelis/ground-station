@@ -80,6 +80,7 @@
     "clock_source": "Clock Source",
     "time_source": "Time Source",
     "bit_packing": "Bit Packing",
+    "overall_gain_reduction": "Overall gain reduction (dB)",
     "lna_attenuation_state": "LNA attenuation state (RFGR)",
     "if_gain_reduction": "IF gain reduction (IFGR)",
     "soapysdr_local": "SoapySDR (Local)",

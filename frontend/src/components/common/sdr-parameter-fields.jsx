@@ -5,8 +5,9 @@ import {
 } from '@mui/material';
 import { useTranslation } from 'react-i18next';
 import {
-    formatSdrRate, getSdrBandwidthOptions, getSdrGainEntries, getSdrGainOptions, getSdrSampleRates,
-    getSdrBandwidthRanges, getSdrSetting, hasSingleUhdGain, isSdrBandwidthSupported,
+    formatSdrGainElement, formatSdrRate, getSdrBandwidthOptions, getSdrGainElementLabel, getSdrGainEntries,
+    getSdrGainLabel, getSdrGainOptions, getSdrSampleRates, getSdrBandwidthRanges, getSdrSetting,
+    hasSingleUhdGain, isSdrBandwidthSupported, isSdrOverallGainUnused,
 } from './sdr-parameters.js';
 
 function ParameterSelect({ id, label, value, options, disabled, error, required, onChange, help }) {
@@ -60,6 +61,7 @@ export default function SdrParameterFields({
     const currentBandwidthStatus = isStreaming && bandwidthStatus
         && bandwidthStatus.mode === bandwidth
         && bandwidthStatus.sample_rate === Number(value.sample_rate);
+    const gainUnused = isSdrOverallGainUnused(value.gain, gainEntries, settings.gains);
     const bitpack = capabilities.settings?.find((setting) =>
         String(setting?.key || '').toLowerCase() === 'bitpack'
         || String(setting?.name || '').toLowerCase().includes('bit pack'));
@@ -67,7 +69,6 @@ export default function SdrParameterFields({
     const selectProps = { disabled, required };
     const changed = (name) => (nextValue) => onChange?.(name, nextValue);
     const settingChanged = (name) => (nextValue) => onSettingChange?.(name, nextValue === 'none' ? null : nextValue);
-    const isSdrplay = String(device?.driver || '').toLowerCase() === 'sdrplay';
     const antennaLabel = (port) => {
         const label = String(device?.antenna_labels?.rx?.[port] || '').trim();
         return label && label !== port ? `${label} (${port})` : port;
@@ -78,8 +79,8 @@ export default function SdrParameterFields({
             gridTemplateColumns: { xs: 'minmax(0, 1fr)', sm: `repeat(${columns}, minmax(0, 1fr))` },
         }}>
             <ParameterSelect {...selectProps}
-                id={`${id}-gain`} label={labels.gain || t('sdr.gain_db')}
-                disabled={disabled || gainDisabled} error={validationErrors.gain}
+                id={`${id}-gain`} label={getSdrGainLabel(t, device, labels.gain)}
+                disabled={disabled || gainDisabled || gainUnused} error={validationErrors.gain}
                 value={gains.includes(value.gain) ? value.gain : 'none'}
                 options={[
                     { ...notConfigured, label: t('sdr.no_gain_selected') },
@@ -93,17 +94,11 @@ export default function SdrParameterFields({
                 if (!options.length) return null;
                 const selectedGain = settings.gains?.[name];
                 if (Number.isFinite(selectedGain) && !options.includes(selectedGain)) options.push(selectedGain);
-                const lnaState = isSdrplay && name === 'RFGR';
-                const label = lnaState
-                    ? t('settings_sdr.lna_attenuation_state', { defaultValue: 'LNA attenuation state (RFGR)' })
-                    : isSdrplay && name === 'IFGR'
-                        ? t('settings_sdr.if_gain_reduction', { defaultValue: 'IF gain reduction (IFGR)' })
-                        : `Gain ${name}`;
                 return <ParameterSelect key={name}
-                    id={`${id}-gain-${name}`} label={label} disabled={disabled}
+                    id={`${id}-gain-${name}`} label={getSdrGainElementLabel(t, device, name)} disabled={disabled}
                     value={selectedGain ?? 'none'}
                     options={[notConfigured, ...options.map((gain) => ({
-                        value: gain, label: lnaState ? gain : `${gain} dB`,
+                        value: gain, label: formatSdrGainElement(device, name, gain),
                     }))]}
                     onChange={(gain) => onSettingChange?.('gains', {
                         ...settings.gains, [name]: gain === 'none' ? null : gain,
