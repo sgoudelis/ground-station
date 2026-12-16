@@ -24,9 +24,10 @@ from pathlib import Path
 from typing import Any, Dict
 
 import numpy as np
-from scipy.signal import resample_poly
+from scipy.signal import firwin
 
 from common.iqsamples import require_complex64
+from demodulators.dsp import Decimator
 
 logger = logging.getLogger("iq-recorder")
 
@@ -75,6 +76,16 @@ class IQRecorder(threading.Thread):
         if self.decimation_factor < 1:
             logger.warning(f"Invalid decimation factor {decimation_factor}, falling back to 1")
             self.decimation_factor = 1
+        # The filter scipy's resample_poly designs for this factor. The decimator keeps
+        # its state from one chunk to the next, so chunk boundaries leave no trace.
+        self.decimator = None
+        if self.decimation_factor > 1:
+            taps = firwin(
+                20 * self.decimation_factor + 1,
+                1.0 / self.decimation_factor,
+                window=("kaiser", 5.0),
+            )
+            self.decimator = Decimator(taps, self.decimation_factor)
         self.storage_format = str(storage_format or "cf32_le").lower()
         if self.storage_format not in SUPPORTED_STORAGE_FORMATS:
             logger.warning(
@@ -310,17 +321,8 @@ class IQRecorder(threading.Thread):
                         self.phase + 2 * np.pi * self.shift_hz * len(samples) / sample_rate
                     ) % (2 * np.pi)
 
-                # Apply decimation if requested
-                if self.decimation_factor > 1:
-                    try:
-                        samples = resample_poly(samples, up=1, down=self.decimation_factor).astype(
-                            np.complex64
-                        )
-                    except Exception as e:
-                        logger.error(f"Failed to decimate IQ samples: {e}")
-                        with self.stats_lock:
-                            self.stats["errors"] += 1
-                        continue
+                if self.decimator is not None:
+                    samples = self.decimator.process(samples)
 
                 # Keep DSP in float precision and quantize only at the disk boundary.
                 # This makes ci16_le a storage choice, not a lower-precision DSP path.

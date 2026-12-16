@@ -148,3 +148,56 @@ def test_gap_annotations_are_capped(tmp_path, monkeypatch, unknown_size):
     assert metadata["global"]["gs:recorder_stats"]["missing_samples"] == (
         0 if unknown_size else 400
     )
+
+
+def _stream(count, seed=1):
+    """Complex noise standing in for a received band."""
+    rng = np.random.default_rng(seed)
+    return (rng.standard_normal(count) + 1j * rng.standard_normal(count)).astype(np.complex64)
+
+
+def _record_in_chunks(tmp_path, name, stream, sizes, factor):
+    chunks, start = [], 0
+    for index, size in enumerate(sizes):
+        chunk = _chunk(index, start, size)
+        chunk["samples"] = stream[start : start + size]
+        chunks.append(chunk)
+        start += size
+    folder = tmp_path / name
+    folder.mkdir()
+    return _record(folder, chunks, decimation_factor=factor)
+
+
+@pytest.mark.parametrize("factor", [4, 10])
+def test_a_decimated_recording_does_not_depend_on_how_the_stream_was_chunked(tmp_path, factor):
+    # Chunk sizes that the factor does not divide, as at 2.4 MS/s with a factor of 10.
+    sizes = [1001, 777, 1500, 2048]
+    stream = _stream(sum(sizes))
+
+    _metadata, chunked = _record_in_chunks(tmp_path, "chunked", stream, sizes, factor)
+    _metadata, whole = _record_in_chunks(tmp_path, "whole", stream, [sum(sizes)], factor)
+
+    # One output sample for every factor input samples, from the first one on.
+    assert len(chunked) == len(whole) == -(-sum(sizes) // factor)
+    np.testing.assert_allclose(chunked, whole, rtol=0, atol=1e-5)
+
+
+@pytest.mark.parametrize(
+    "offset, level",
+    [
+        # Well inside the recorded band: kept at its level, also across chunk boundaries.
+        (RATE / 40, (0.99, 1.01)),
+        # Just outside it: filtered out, not folded into the band at -0.03 * RATE.
+        (RATE * 0.07, (0.0, 0.01)),
+    ],
+    ids=["in band", "out of band"],
+)
+def test_decimation_keeps_the_band_and_removes_what_would_fold_into_it(tmp_path, offset, level):
+    factor, count = 10, 4096 * 6
+    tone = np.exp(2j * np.pi * offset / RATE * np.arange(count)).astype(np.complex64)
+
+    _metadata, samples = _record_in_chunks(tmp_path, "tone", tone, [4096] * 6, factor)
+
+    # The first samples are the filter filling up.
+    magnitude = np.abs(samples[30:])
+    assert level[0] <= magnitude.min() and magnitude.max() <= level[1]
