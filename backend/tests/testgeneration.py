@@ -327,3 +327,32 @@ async def test_regeneration_preserves_the_running_stop_job(generation, monkeypat
     finally:
         scheduler.shutdown(wait=False)
         await asyncio.sleep(0)
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+async def test_regeneration_keeps_a_pass_switched_off_by_the_user(generation, enabled):
+    generation.session.add(
+        ScheduledObservations(
+            id="own-pass",
+            name="LUCA pass",
+            enabled=enabled,
+            status="scheduled",
+            norad_id=67287,
+            monitored_satellite_id=generation.monitored["id"],
+            event_start=generation.clock.now + timedelta(minutes=2),
+            event_end=generation.clock.now + timedelta(minutes=12),
+            satellite_config={"name": "LUCA"},
+            pass_config={"peak_altitude": 50},
+            hardware_config={},
+            sessions=[{"sdr": {"id": SDR_ID}, "tasks": []}],
+        )
+    )
+    await generation.session.commit()
+
+    result = await _generate(generation)
+
+    assert result["updated"] == 1
+    observations = await _observations(generation)
+    assert [(observation.id, observation.enabled) for observation in observations] == [
+        ("own-pass", enabled)
+    ]
