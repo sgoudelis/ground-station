@@ -6,10 +6,14 @@ from crud.satellites import add_satellite
 from crud.transmitters import add_transmitter, edit_transmitter, fetch_transmitter
 from db.models import Transmitters
 from pipeline.config.decoderconfigservice import DecoderConfigService
+from pipeline.config.packetconfig import satellite_configs
 
 
 @pytest.mark.asyncio
-async def test_transmitter_settings_override_satellite_defaults(db_session, monkeypatch):
+async def test_transmitter_settings_override_satellite_defaults(
+    db_session, monkeypatch, needs_decoder
+):
+    needs_decoder("fsk")
     satellite = await add_satellite(
         db_session,
         {
@@ -45,7 +49,7 @@ async def test_transmitter_settings_override_satellite_defaults(db_session, monk
 
     service = DecoderConfigService()
     monkeypatch.setattr(
-        service.satconfig_service,
+        satellite_configs(),
         "get_decoder_parameters",
         lambda **_: {"source": "satellite_config", "deviation": 100, "framing": "ax25"},
     )
