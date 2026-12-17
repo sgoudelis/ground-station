@@ -24,6 +24,46 @@ import numpy as np
 TWO_PI = 2.0 * np.pi
 
 
+class OverlapPacketFilter:
+    """Forward each decoded packet once when consecutive batches share samples.
+
+    A decoder that starts each batch with the end of the previous one decodes a frame
+    in that overlap more than once. Call ``start_batch`` before each batch and ``accept``
+    for each packet it decodes. ``accept`` returns False for a packet that one of the
+    earlier batches overlapping this one forwarded. A dropped packet is not remembered,
+    so a transmitter that repeats the same packet still comes through every few
+    batches. Repeats inside one batch are kept.
+    """
+
+    def __init__(self, overlap, step):
+        """Remember the batches whose samples can reach into the next batch.
+
+        Args:
+            overlap: Samples each batch shares with the batch before it.
+            step: Samples between the starts of two consecutive batches.
+        """
+        if overlap < 0 or step <= 0:
+            raise ValueError("overlap must be >= 0 and step > 0")
+        # How many earlier batches reach into the current one: overlap / step, rounded up.
+        self._depth = int(-(-overlap // step))
+        self._earlier: list[set[bytes]] = []
+        self._current: set[bytes] = set()
+
+    def start_batch(self):
+        """Begin a new batch."""
+        earlier = self._earlier + [self._current]
+        self._earlier = earlier[max(0, len(earlier) - self._depth) :]
+        self._current = set()
+
+    def accept(self, packet):
+        """Return True if ``packet`` is new, False if an overlapping batch forwarded it."""
+        packet = bytes(packet)
+        if any(packet in batch for batch in self._earlier):
+            return False
+        self._current.add(packet)
+        return True
+
+
 class Mixer:
     """Shift complex samples in frequency, continuing the oscillator from one chunk to the next.
 

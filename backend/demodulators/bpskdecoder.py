@@ -31,7 +31,8 @@
 #    - Allows decoding off-center signals in recordings and multiple simultaneous signals
 #
 # 2. BATCHED PROCESSING WITH FRESH FLOWGRAPHS:
-#    - Processes samples in configurable batches (default 10 seconds via batch_interval parameter)
+#    - Processes samples in batches of 5 s of new samples by default (batch_interval parameter)
+#    - Each batch starts with the end of the previous one, and packets decoded in both are sent once
 #    - Creates a NEW gr.top_block for each batch to avoid GNU Radio 3.10 reconnection issues
 #    - Hierarchical blocks (bpsk_demodulator, ax25_deframer) cannot be reconnected
 #    - Aggressive cleanup in finally block prevents shared memory exhaustion
@@ -48,8 +49,8 @@
 #    - Binary slicer, NRZI decode, G3RUH descrambler, HDLC deframing
 #
 # 4. KEY PARAMETERS:
-#    - Batch interval: 10 seconds default (configurable, balance between latency and signal lock time)
-#    - Batch overlap: 5 seconds (50% overlap to capture signals at batch boundaries)
+#    - Batch interval: 5 seconds of new samples default (configurable, latency against lock time)
+#    - Batch overlap: 4800 symbols kept from the previous batch (0.5 s at 9600 baud, 4 s at 1200)
 #    - FLL bandwidth: 75 Hz (handles residual offset after doppler compensation)
 #    - Costas bandwidth: 35 Hz (carrier phase tracking)
 #    - Sample rate: Automatically calculated based on baudrate (10x oversampling)
@@ -95,14 +96,17 @@ from demodulators.basedecoderprocess import BaseDecoderProcess  # noqa: E402
 from demodulators.bpskdemodulator import create_bpsk_demodulator  # noqa: E402
 from demodulators.decoderspec import DecoderCapabilities, Parameter  # noqa: E402
 from demodulators.deframerfactory import create_bpsk_deframer  # noqa: E402
-from demodulators.dsp import Decimator, Mixer  # noqa: E402
+from demodulators.dsp import Decimator, Mixer, OverlapPacketFilter  # noqa: E402
 from telemetry.parser import TelemetryParser  # noqa: E402
 
 logger = logging.getLogger("bpskdecoder")
 
 # Global configuration parameters for batch processing
 BATCH_INTERVAL_SECONDS = 5.0  # Batch processing interval
-BATCH_OVERLAP_SECONDS = 0.5  # Overlap between batches (tail retention)
+# Each batch starts with the last symbols of the previous one, so a frame cut by the end of a
+# batch is decoded whole in the next. That needs the longest AX.25 frame (about 3200 bits) plus
+# the about 480 symbols the receiver takes to settle at the start of a batch.
+BATCH_OVERLAP_SYMBOLS = 4800
 
 # The FLL bandwidth was tuned at 9600 baud.
 FLL_BANDWIDTH_HZ = 200
@@ -262,6 +266,12 @@ class BPSKFlowgraph(gr.top_block):
 
         # Accumulate samples in a buffer
         self.sample_buffer = np.array([], dtype=np.complex64)
+        # Samples at the start of the buffer that the previous batch processed already
+        self.kept_samples = 0
+        self.overlap_samples = int(sample_rate * BATCH_OVERLAP_SYMBOLS / baudrate)
+        self.packet_filter = OverlapPacketFilter(
+            overlap=self.overlap_samples, step=int(sample_rate * batch_interval)
+        )
         self.sample_lock = multiprocessing.Lock()
         self.current_mode = "decoding"  # Track current mode
 
@@ -295,11 +305,11 @@ class BPSKFlowgraph(gr.top_block):
             self.batch_vfo_center = vfo_center
             self.batch_vfo_bandwidth = vfo_bandwidth
 
-            # Process when we have enough samples (batch_interval seconds worth)
+            # Process when batch_interval seconds of new samples follow the kept tail.
             # Balance between decode latency and signal lock time
             min_process_samples = int(self.sample_rate * self.batch_interval)
 
-            if buffer_size >= min_process_samples:
+            if buffer_size - self.kept_samples >= min_process_samples:
                 should_process = True
             elif self.current_mode != "decoding":
                 # Transition back to decoding mode (accumulating samples)
@@ -317,20 +327,19 @@ class BPSKFlowgraph(gr.top_block):
 
             self._process_buffer()
 
-    def _process_buffer(self):
+    def _process_buffer(self, keep_tail=True):
         """Process accumulated samples through the flowgraph"""
         # Copy buffer outside the lock to allow incoming samples to continue
         with self.sample_lock:
             if len(self.sample_buffer) == 0:
                 return
             samples_to_process = self.sample_buffer.copy()
-            # Keep a tail for continuity while processing.
-            # Increase overlap to reduce chances of dropping frames that straddle batches.
-            tail_samples = int(self.sample_rate * BATCH_OVERLAP_SECONDS)
-            if len(self.sample_buffer) > tail_samples:
-                self.sample_buffer = self.sample_buffer[-tail_samples:]
-            else:
-                self.sample_buffer = np.array([], dtype=np.complex64)
+            # Keep the overlap for the next batch, or the whole batch while it is shorter.
+            tail_samples = self.overlap_samples if keep_tail else 0
+            first_kept = max(0, len(self.sample_buffer) - tail_samples)
+            self.sample_buffer = self.sample_buffer[first_kept:]
+            self.kept_samples = len(self.sample_buffer)
+        self.packet_filter.start_batch()
 
         # Calculate flow rate (samples per second)
         current_time = time.time()
@@ -388,7 +397,7 @@ class BPSKFlowgraph(gr.top_block):
 
             # Create message handler for this batch (pass framing and logger)
             msg_handler = BPSKMessageHandler(
-                self.callback,
+                self._on_packet_decoded,
                 logger=logging.getLogger("bpskdecoder"),
                 framing=self.framing,
             )
@@ -413,6 +422,7 @@ class BPSKFlowgraph(gr.top_block):
             # Clear buffer on error to avoid repeated failures
             with self.sample_lock:
                 self.sample_buffer = np.array([], dtype=np.complex64)
+                self.kept_samples = 0
         finally:
             # Explicit cleanup to prevent shared memory leaks
             if "tb" in locals() and tb is not None:
@@ -454,7 +464,8 @@ class BPSKFlowgraph(gr.top_block):
         should_process = False
         buffer_size = 0
         with self.sample_lock:
-            if len(self.sample_buffer) > 0:
+            # The kept tail alone was processed already.
+            if len(self.sample_buffer) > self.kept_samples:
                 buffer_size = len(self.sample_buffer)
                 should_process = True
         # CRITICAL: Call _process_buffer() OUTSIDE the lock to avoid blocking the entire app.
@@ -462,7 +473,7 @@ class BPSKFlowgraph(gr.top_block):
         # which would freeze all threads trying to acquire sample_lock if called inside the lock.
         if should_process:
             logger.info(f"Flushing {buffer_size} remaining samples from BPSK flowgraph")
-            self._process_buffer()
+            self._process_buffer(keep_tail=False)
 
     def _is_doka_signal(self):
         """
@@ -474,8 +485,8 @@ class BPSKFlowgraph(gr.top_block):
         return hasattr(self, "framing") and self.framing == FramingType.DOKA
 
     def _on_packet_decoded(self, payload, callsigns=None):
-        """Called when a BPSK packet is successfully decoded"""
-        if self.callback:
+        """Called when a BPSK packet is decoded, forwards it unless an earlier batch had it"""
+        if self.packet_filter.accept(payload) and self.callback:
             self.callback(payload, callsigns)
 
 

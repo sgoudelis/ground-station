@@ -34,7 +34,7 @@ from satellites.components.demodulators.afsk_demodulator import afsk_demodulator
 from constants import FramingType  # noqa: E402
 from demodulators.basedecoderprocess import BaseDecoderProcess  # noqa: E402
 from demodulators.decoderspec import DecoderCapabilities, Parameter  # noqa: E402
-from demodulators.dsp import Decimator, Mixer  # noqa: E402
+from demodulators.dsp import Decimator, Mixer, OverlapPacketFilter  # noqa: E402
 from telemetry.parser import TelemetryParser  # noqa: E402
 
 logger = logging.getLogger("aprsdecoder")
@@ -139,8 +139,11 @@ class APRSFlowgraph(gr.top_block):
 
         self.sample_buffer = np.array([], dtype=np.complex64)
         self.sample_lock = multiprocessing.Lock()
-        self._previous_batch_packets: set[bytes] = set()
-        self._current_batch_packets: set[bytes] = set()
+        # Each batch starts with the last OVERLAP_SECONDS of the one before, so a frame
+        # can be decoded in several batches in a row.
+        overlap_samples = int(self.sample_rate * self.OVERLAP_SECONDS)
+        batch_samples = int(self.sample_rate * self.batch_interval)
+        self._packet_filter = OverlapPacketFilter(overlap_samples, batch_samples - overlap_samples)
 
     def process_samples(self, samples, vfo_center=0, vfo_bandwidth=0):
         """Accumulate complex IQ and process a batch once the interval is full."""
@@ -171,7 +174,7 @@ class APRSFlowgraph(gr.top_block):
                 self.sample_buffer = np.array([], dtype=np.complex64)
 
         top_block = None
-        self._current_batch_packets = set()
+        self._packet_filter.start_batch()
         try:
             top_block = gr.top_block("APRS Batch Processor")
             source = blocks.vector_source_c(samples_to_process.tolist(), repeat=False)
@@ -217,9 +220,6 @@ class APRSFlowgraph(gr.top_block):
             logger.error("Error processing APRS IQ batch: %s", error)
             traceback.print_exc()
         finally:
-            # Only packets actually forwarded become overlap candidates. A packet
-            # suppressed in this batch is therefore allowed again in the next one.
-            self._previous_batch_packets = self._current_batch_packets
             if top_block is not None:
                 try:
                     top_block.stop()
@@ -233,11 +233,10 @@ class APRSFlowgraph(gr.top_block):
             time.sleep(0.1)
 
     def _on_packet(self, packet: bytes, callsigns: Optional[Dict[str, str]]) -> None:
-        """Suppress only the adjacent-batch duplicate introduced by overlap."""
-        if packet in self._previous_batch_packets:
+        """Forward a packet unless an earlier batch sharing these samples forwarded it."""
+        if not self._packet_filter.accept(packet):
             logger.debug("Suppressed duplicate APRS packet from batch overlap")
             return
-        self._current_batch_packets.add(packet)
         self.callback(packet, callsigns)
 
     def flush_buffer(self, vfo_center=0, vfo_bandwidth=0):
