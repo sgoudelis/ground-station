@@ -24,6 +24,40 @@ class Parameter:
     aliases: Tuple[str, ...] = ()  # older configuration keys that are still accepted
 
 
+def default_fsk_deviation(baudrate: int) -> int:
+    """Return the automatic deviation shared by FSK, GFSK and GMSK receivers."""
+    if baudrate <= 1200:
+        return 600
+    if baudrate <= 2400:
+        return 1200
+    if baudrate <= 4800:
+        return 2400
+    if baudrate <= 9600:
+        return 5000
+    return int(baudrate * 0.5)
+
+
+def packet_bandwidth(config: Any, *, default_deviation: float = 0) -> int:
+    """Return the channel width in Hz of a packet signal, from its decoder's configuration.
+
+    Three times the baud rate, or the deviation on both sides plus the baud rate when that
+    is wider. The continuous-observation preset in the scheduler uses the same rule.
+    A decoder can supply its effective Auto deviation without changing the saved config.
+    """
+    baudrate = config.baudrate or 0
+    deviation = config.deviation if config.deviation is not None else default_deviation
+    return int(max(3 * baudrate, 2 * abs(deviation) + baudrate))
+
+
+def fsk_bandwidth(config: Any) -> int:
+    """Include the receiver's effective deviation while preserving the saved Auto choice."""
+    baudrate = config.baudrate or 0
+    # BPSK uses packet_bandwidth directly: it has no automatic FSK deviation.
+    return packet_bandwidth(
+        config, default_deviation=default_fsk_deviation(baudrate) if baudrate > 0 else 0
+    )
+
+
 @dataclass
 class DecoderCapabilities:
     """Capabilities and requirements for a decoder"""
@@ -46,6 +80,8 @@ class DecoderCapabilities:
     # Refuse overrides that do not fit the declared parameters before configuring.
     check_overrides: bool = field(default=False, kw_only=True)
     parameters: Tuple[Parameter, ...] = ()
+    # The bandwidth in Hz for a resolved configuration, when it depends on one.
+    bandwidth_rule: Optional[Callable[[Any], int]] = None
 
     @property
     def settings(self) -> Set[str]:

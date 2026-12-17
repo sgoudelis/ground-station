@@ -89,7 +89,12 @@ from scipy import signal  # noqa: E402
 
 from constants import AX25_FRAMINGS, FramingType  # noqa: E402
 from demodulators.basedecoderprocess import BaseDecoderProcess  # noqa: E402
-from demodulators.decoderspec import DecoderCapabilities, Parameter  # noqa: E402
+from demodulators.decoderspec import (  # noqa: E402
+    DecoderCapabilities,
+    Parameter,
+    default_fsk_deviation,
+    fsk_bandwidth,
+)
 from demodulators.deframerfactory import create_fsk_deframer  # noqa: E402
 from demodulators.dsp import Decimator, Mixer  # noqa: E402
 from pipeline.config.packetconfig import PacketConfig  # noqa: E402
@@ -508,17 +513,8 @@ class FSKDecoder(BaseDecoderProcess):
         if config.deviation is not None:
             self.deviation = config.deviation
         else:
-            # Smart defaults based on baudrate (common FSK/GMSK practices)
-            if self.baudrate <= 1200:
-                self.deviation = 600  # Low baudrate: narrow deviation
-            elif self.baudrate <= 2400:
-                self.deviation = 1200  # 2400 baud
-            elif self.baudrate <= 4800:
-                self.deviation = 2400  # 4800 baud
-            elif self.baudrate <= 9600:
-                self.deviation = 5000  # 9600 baud (most common)
-            else:
-                self.deviation = int(self.baudrate * 0.5)  # High baudrate: ~50% of baudrate
+            # Share the Auto value with the bandwidth rule so the channel includes the tones.
+            self.deviation = default_fsk_deviation(self.baudrate)
             self.logger.warning(
                 f"Deviation not specified in config, using smart default: {self.deviation} Hz "
                 f"(baudrate={self.baudrate})"
@@ -1226,6 +1222,7 @@ DECODER = DecoderCapabilities(
     required_demodulator=None,  # No demodulator needed
     demodulator_mode=None,
     default_bandwidth=20000,  # 20 kHz typical
+    bandwidth_rule=fsk_bandwidth,
     supports_transmitter_config=True,
     restart_on_params=["baudrate", "deviation", "framing", "framing_params"],
     parameters=PARAMETERS,

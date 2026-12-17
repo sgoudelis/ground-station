@@ -49,6 +49,9 @@ describe('RecordingDialog', () => {
         }} />);
 
         expect(screen.getByTestId('waterfall-viewer')).toBeInTheDocument();
+        expect(screen.getByTestId('waterfall-viewer').querySelector('img')).toHaveAttribute(
+            'src', recording.snapshot.url
+        );
         expect(screen.getByText('Waterfall only')).toBeInTheDocument();
         expect(screen.getByRole('alert')).toHaveTextContent('IQ samples were deleted');
         expect(screen.queryByText('IQ Data')).not.toBeInTheDocument();
