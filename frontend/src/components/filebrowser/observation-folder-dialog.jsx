@@ -376,7 +376,7 @@ export default function ObservationFolderDialog({
                                 const previewUrl = recording.snapshot?.thumbnail_url || recording.snapshot?.url;
                                 const isGeneratingWaterfall = isWaterfallRunningForItem(recording, runningWaterfallPaths);
                                 return (
-                                    <Grid item xs={12} sm={6} md={4} key={recording.name}>
+                                    <Grid size={12} key={recording.name}>
                                         <Paper
                                             elevation={0}
                                             onClick={() => openArtifact(recording)}

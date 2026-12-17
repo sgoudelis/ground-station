@@ -18,8 +18,8 @@ from pydantic import (
     model_validator,
 )
 
-from demodulators.decoderspec import Parameter
 from demodulators.loraconfig import normalize_lora
+from pipeline.config.parameterrules import parameter_rule
 from pipeline.registries.decoderregistry import decoder_registry
 
 PositiveInt = Annotated[int, Field(gt=0, le=1_000_000_000_000)]
@@ -84,36 +84,14 @@ class Receiver(Identity):
     sdr_settings: ReceiverSettings = Field(default_factory=ReceiverSettings)
 
 
-def _rule(parameter: Parameter) -> Any:
-    """The type that checks a value given for a decoder's parameter."""
-    limits: dict[str, Any] = {
-        name: value
-        for name, value in (
-            ("gt", parameter.above),
-            ("ge", parameter.minimum),
-            ("le", parameter.maximum),
-        )
-        if value is not None
-    }
-    if parameter.kind is float:
-        limits["allow_inf_nan"] = False
-    rule: Any = parameter.kind
-    if parameter.options:
-        rule = Literal[parameter.options]
-    elif parameter.kind is list:
-        rule = Annotated[list[Annotated[int, Field(**limits)]], Field(max_length=parameter.longest)]
-    elif limits:
-        rule = Annotated[parameter.kind, Field(**limits)]
-    return rule | None if parameter.optional else rule
-
-
 # Flat, prefixed keys are the existing editor format. Reject unsupported fields
 # instead of accepting arbitrary worker overrides in a persisted definition.
 # A VFO runs no decoder, or one of the registered decoders that read IQ.
 PARAMETERS: dict[str, dict[str, Any]] = {"none": {}}
 for _decoder in sorted(decoder_registry.get_raw_iq_decoder_names()):
     PARAMETERS[_decoder] = {
-        parameter.key: _rule(parameter) for parameter in decoder_registry.get_parameters(_decoder)
+        parameter.key: parameter_rule(parameter)
+        for parameter in decoder_registry.get_parameters(_decoder)
     }
 PARAMETER_ADAPTERS = {
     decoder: {f"{decoder}_{key}": TypeAdapter(value) for key, value in rules.items()}

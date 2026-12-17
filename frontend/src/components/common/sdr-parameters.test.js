@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-    getSdrBandwidthOptions, getSdrCaptureBandwidth, getSdrSetting,
+    formatSdrGain, getSdrBandwidthOptions, getSdrCaptureBandwidth, getSdrSetting,
     isSdrBandwidthUnavailable, normalizeSdrGain, setSdrSetting,
 } from './sdr-parameters.js';
 
@@ -48,5 +48,20 @@ describe('UHD receiver configuration', () => {
         const saved = { gain: 15, sdr_settings: { gains: { PGA: 0 } } };
         expect(normalizeSdrGain(soapy, capabilities, saved).gain).toBe(0);
         expect(normalizeSdrGain({ type: 'soapysdrlocal', driver: 'sdrplay' }, capabilities, saved)).toBe(saved);
+    });
+});
+
+describe('formatSdrGain', () => {
+    const hf = { type: 'airspyhf' };
+
+    it.each([
+        [hf, 0, ' ', '0 dB att.'],
+        [hf, 8, ' ', '48 dB att.'],
+        [hf, 8, '', '48dB att.'],
+        [hf, '?', '', '?dB'],
+        [{ type: 'rtlsdrusbv3' }, 8, ' ', '8 dB'],
+        [undefined, 8, '', '8dB'],
+    ])('formats %j gain %j', (device, gain, space, text) => {
+        expect(formatSdrGain(device, gain, space)).toBe(text);
     });
 });

@@ -14,8 +14,34 @@
 # along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Dict, Optional
+
+# Overrides that replace their field as they are given.
+PLAIN_OVERRIDES = (
+    "baudrate",
+    "framing",
+    "deviation",
+    "af_carrier",
+    "differential",
+    # LoRa
+    "sf",
+    "bw",
+    "cr",
+    "sync_word",
+    "preamble_len",
+    "fldro",
+    # GNSS
+    "gnss_sample_rate",
+    "gnss_total_channels",
+    "gnss_output_rate_ms",
+    "gnss_doppler_max",
+    "gnss_enable_gps",
+    "gnss_enable_galileo",
+    "gnss_enable_glonass",
+    "gnss_enable_beidou",
+    "gnss_enable_qzss",
+)
 
 
 @dataclass
@@ -97,6 +123,9 @@ class DecoderConfig:
     # Framing-specific parameters (protocol options passed to deframers)
     framing_params: Optional[Dict[str, Any]] = None
 
+    # The settings of a decoder that have no field of their own, by their key
+    settings: Dict[str, Any] = field(default_factory=dict)
+
     # Satellite metadata (for logging, file naming, telemetry parsing)
     satellite: Optional[Dict] = None
 
@@ -151,6 +180,7 @@ class DecoderConfig:
             and self.gnss_enable_beidou == other.gnss_enable_beidou
             and self.gnss_enable_qzss == other.gnss_enable_qzss
             and (self.framing_params or {}) == (other.framing_params or {})
+            and self.settings == other.settings
         )
 
     def __hash__(self):
@@ -240,6 +270,32 @@ class DecoderConfig:
             "gnss_enable_qzss": self.gnss_enable_qzss,
             "packet_size": self.packet_size,
             "framing_params": self.framing_params,
+            "settings": self.settings,
             "satellite": self.satellite,
             "transmitter": self.transmitter,
         }
+
+    def value(self, name: str) -> Any:
+        """Return a setting by its key, whether it has a field of its own or not."""
+        if name in self.__dataclass_fields__:
+            return getattr(self, name)
+        return self.settings.get(name)
+
+    def apply_overrides(self, overrides: Dict) -> "DecoderConfig":
+        """Apply manual overrides to configuration"""
+        for name in PLAIN_OVERRIDES:
+            if name in overrides:
+                setattr(self, name, overrides[name])
+
+        if "sstv_mode" in overrides:
+            self.sstv_mode = str(overrides["sstv_mode"] or "auto").strip().lower()
+
+        # Framing-specific overrides, merged with the existing ones
+        framing_params = overrides.get("framing_params")
+        if isinstance(framing_params, dict):
+            if not self.framing_params:
+                self.framing_params = {}
+            self.framing_params.update(framing_params)
+
+        self.config_source = "manual"
+        return self
