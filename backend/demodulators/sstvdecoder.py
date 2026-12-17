@@ -35,6 +35,7 @@ from demodulators.basedecoderprocess import BaseDecoderProcess
 from demodulators.decoderspec import DecoderCapabilities, Parameter
 from demodulators.dsp import IIRDecimator, Mixer
 from demodulators.sstvdsp import AudioResampler, ToneData
+from pipeline.config.decoderconfig import DecoderConfig
 
 logger = logging.getLogger("sstvdecoder")
 
@@ -1434,6 +1435,19 @@ PARAMETERS = (
     ),
 )
 
+
+def sstv_config(satellite: Dict, transmitter: Dict, overrides: Dict) -> DecoderConfig:
+    """SSTV reads its mode, and the satellite and transmitter for its output."""
+    return DecoderConfig(
+        baudrate=0,
+        framing="sstv",
+        config_source="manual" if overrides else "smart_default",
+        sstv_mode=str(overrides.get("sstv_mode") or "auto").strip().lower(),
+        satellite=satellite or None,
+        transmitter=transmitter or None,
+    )
+
+
 DECODER = DecoderCapabilities(
     name="sstv",
     decoder_class=SSTVDecoder,
@@ -1444,5 +1458,6 @@ DECODER = DecoderCapabilities(
     supports_transmitter_config=True,  # SSTV now accepts satellite/transmitter metadata
     restart_on_params=["sstv_mode"],
     parameters=PARAMETERS,
+    configure=sstv_config,
     description="Slow-scan television image decoder (process-based with integrated FM demod)",
 )

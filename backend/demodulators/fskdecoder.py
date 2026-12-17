@@ -97,6 +97,7 @@ from demodulators.decoderspec import (  # noqa: E402
 )
 from demodulators.deframerfactory import create_fsk_deframer  # noqa: E402
 from demodulators.dsp import Decimator, Mixer  # noqa: E402
+from pipeline.config.packetconfig import PacketConfig  # noqa: E402
 from telemetry.parser import TelemetryParser  # noqa: E402
 
 
@@ -1225,5 +1226,6 @@ DECODER = DecoderCapabilities(
     supports_transmitter_config=True,
     restart_on_params=["baudrate", "deviation", "framing", "framing_params"],
     parameters=PARAMETERS,
+    configure=PacketConfig("fsk"),
     description="Frequency Shift Keying decoder (FSK/GFSK/GMSK)",
 )

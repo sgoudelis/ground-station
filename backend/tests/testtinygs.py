@@ -141,7 +141,8 @@ def test_mismatched_tle_lines_fall_back_to_configuration_norad():
 
 
 @pytest.mark.asyncio
-async def test_kosar_profiles_reach_locked_vfo_decoder_suggestion():
+async def test_kosar_profiles_reach_locked_vfo_decoder_suggestion(needs_decoder):
+    needs_decoder("lora")
     profiles = [(8, 436_100_000), (10, 863_400_000), (11, 863_400_000)]
     tracker = SimpleNamespace(
         input_transmitters=[
@@ -203,8 +204,10 @@ def test_tinygs_fetch_sends_webapp_timestamp_header(monkeypatch):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("tinygs_fails", [False, True])
 async def test_orbital_sync_adds_tinygs_without_replacing_satnogs(
-    db_session, monkeypatch, tinygs_fails
+    db_session, monkeypatch, tinygs_fails, needs_decoder
 ):
+    if not tinygs_fails:
+        needs_decoder("lora")
     source = OrbitalSources(
         id=uuid.uuid4(),
         name="Test source",
