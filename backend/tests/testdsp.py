@@ -394,9 +394,13 @@ def test_an_iir_decimator_matches_filtering_the_whole_stream(order, cutoff, fact
     assert np.max(np.abs(decimated - expected)) < 1e-5 * np.max(np.abs(expected))
 
 
-def one_pole(length):
-    """A filter whose impulse response takes ``length`` samples to decay to the tolerance."""
-    radius = np.exp(np.log(IIRDecimator.TOLERANCE) / (length - 1))
+def one_pole(taps):
+    """A one-pole filter whose impulse response is cut to ``taps`` taps.
+
+    The response sums to one, and what a cut to ``n`` taps leaves out sums to the radius
+    to the power ``n``. It reaches the tolerance half a tap before ``taps``.
+    """
+    radius = IIRDecimator.TOLERANCE ** (1 / (taps - 0.5))
     return [1 - radius], [1, -radius]
 
 
@@ -404,10 +408,10 @@ def one_pole(length):
 # eighth of the decimator's product size.
 @pytest.mark.parametrize("factor, limit", [(5, 250), (50, 3750), (416, 8192)])
 def test_the_response_is_used_up_to_a_length_that_depends_on_the_factor(factor, limit):
-    short = IIRDecimator(*one_pole(limit - 0.5), factor)
-    long = IIRDecimator(*one_pole(limit + 0.5), factor)
+    short = IIRDecimator(*one_pole(limit), factor)
+    long = IIRDecimator(*one_pole(limit + 1), factor)
 
-    assert len(short._response.taps) == limit - 1
+    assert len(short._response.taps) == limit
     assert long._response is None
 
 
@@ -423,15 +427,127 @@ def test_a_filter_that_never_settles_runs_as_a_recursion(pole):
     np.testing.assert_allclose(decimated, signal.lfilter(b, a, samples)[::50], rtol=1e-5)
 
 
-def test_a_filter_with_more_zeros_than_poles_runs_as_a_recursion():
-    b, a = [0.2, 0.3, 0.1], [1.0, -0.9]
+def test_a_numerator_that_outlasts_the_poles_is_kept_whole():
+    # The pole's part of the response has died out long before the numerator's last term.
+    b = np.zeros(31)
+    b[0], b[30] = 1.0, 0.5
+    a = [1.0, -0.1]
     samples = noise(5_000)
 
-    decimator = IIRDecimator(b, a, 3)
+    decimator = IIRDecimator(b, a, 10)
+    decimated = decimate_in_chunks(decimator, samples)
+
+    assert len(decimator._response.taps) > len(b)
+    expected = signal.lfilter(b, a, samples)[::10]
+    assert np.max(np.abs(decimated - expected)) < 1e-5 * np.max(np.abs(expected))
+
+
+def test_a_numerator_longer_than_the_longest_response_runs_as_a_recursion():
+    # At factor 5 the response may be 250 taps long, and this numerator is 2000.
+    b = np.zeros(2000)
+    b[0], b[-1] = 1.0, 0.5
+    a = [1.0, -0.1]
+    samples = noise(10_000)
+
+    decimator = IIRDecimator(b, a, 5)
     decimated = decimate_in_chunks(decimator, samples)
 
     assert decimator._response is None
-    np.testing.assert_allclose(decimated, signal.lfilter(b, a, samples)[::3], atol=1e-5)
+    expected = signal.lfilter(b, a, samples)[::5]
+    assert np.max(np.abs(decimated - expected)) < 1e-5 * np.max(np.abs(expected))
+
+
+@pytest.mark.parametrize("delay, factor", [(21, 1), (82, 2)])
+def test_feedback_beyond_an_underdetermined_fit_window_is_not_discarded(delay, factor):
+    # The analysis window ends before the first echo. Fitting its all-zero second half
+    # cannot determine the pole weights, and must not turn this filter into one FIR tap.
+    b = [1.0]
+    a = np.zeros(delay + 1)
+    a[0], a[-1] = 1.0, -0.5
+    samples = np.zeros(1000, dtype=np.complex64)
+    samples[0] = 1.0
+
+    decimator = IIRDecimator(b, a, factor)
+    decimated = decimate_in_chunks(decimator, samples)
+
+    assert decimated[delay // factor] == pytest.approx(0.5)
+    assert decimator._response is None
+    expected = signal.lfilter(b, a, samples)[::factor]
+    np.testing.assert_allclose(decimated, expected, rtol=1e-6, atol=1e-7)
+
+
+# A pole repeated ``count`` times gives a response like n ** (count - 1) * pole ** n, which
+# takes longer to die out than the pole alone. Inexact or dependent pole fits can keep
+# the recursion even when the response would otherwise be short enough.
+@pytest.mark.parametrize(
+    "pole, count, uses_response", [(0.8, 6, True), (0.95, 10, False), (0.5, 2, False)]
+)
+def test_repeated_poles_are_cut_where_their_response_has_died_out(pole, count, uses_response):
+    b, a = [(1 - pole) ** count], np.poly([pole] * count)
+    samples = noise(20_000)
+
+    decimator = IIRDecimator(b, a, 10)
+    decimated = decimate_in_chunks(decimator, samples)
+
+    assert (decimator._response is not None) == uses_response
+    expected = signal.lfilter(b, a, samples)[::10]
+    assert np.max(np.abs(decimated - expected)) < 1e-5 * np.max(np.abs(expected))
+
+
+def test_a_filter_without_poles_uses_its_numerator_as_the_response():
+    b = [0.25, 0.5, 0.25]
+    samples = noise(1_000)
+
+    decimator = IIRDecimator(b, [1.0], 4)
+    decimated = decimate_in_chunks(decimator, samples)
+
+    np.testing.assert_array_equal(decimator._response.taps, np.float32(b))
+    np.testing.assert_allclose(decimated, signal.lfilter(b, [1.0], samples)[::4], atol=1e-6)
+
+
+def response_size(b, a):
+    """The absolute sum of the filter's impulse response, the most a cut could change."""
+    impulse = np.zeros(200_000)
+    impulse[0] = 1.0
+    return np.abs(signal.lfilter(b, a, impulse)).sum()
+
+
+# A fast pole, and a slow one with a tiny weight, 1 / (1 - 0.5 / z) + w / (1 - 0.9999 / z).
+SLOW_WEIGHT = 5e-10
+SLOW_POLES = np.poly([0.5, 0.9999])
+
+
+def test_a_slow_part_after_the_computed_response_is_counted():
+    # Over the computed response the slow part sums to less than the tolerance, but after
+    # it to more. Its weight is negative, so it has to count by its size.
+    b = [1 - SLOW_WEIGHT, -0.9999 + 0.5 * SLOW_WEIGHT]
+    samples = np.ones(60_000, dtype=np.complex64)
+
+    decimator = IIRDecimator(b, SLOW_POLES, 10)
+    decimated = decimate_in_chunks(decimator, samples)
+
+    assert decimator._response is None
+    expected = signal.lfilter(b, SLOW_POLES, samples)[::10]
+    tolerance = IIRDecimator.TOLERANCE * response_size(b, SLOW_POLES)
+    assert np.max(np.abs(decimated - expected)) < tolerance
+
+
+def test_the_numerators_part_of_the_response_is_left_out_of_the_fit():
+    # The same filter with a positive weight, minus half of itself 30 samples later. Only
+    # from sample 30 on is its response a sum of powers of the poles. Fitted from there,
+    # the slow part is small enough for the response to be used.
+    delay = np.zeros(31)
+    delay[0], delay[30] = 1.0, -0.5
+    b = np.convolve([1 + SLOW_WEIGHT, -0.9999 - 0.5 * SLOW_WEIGHT], delay)
+    samples = np.ones(60_000, dtype=np.complex64)
+
+    decimator = IIRDecimator(b, SLOW_POLES, 10)
+    decimated = decimate_in_chunks(decimator, samples)
+
+    assert decimator._response is not None
+    expected = signal.lfilter(b, SLOW_POLES, samples)[::10]
+    tolerance = IIRDecimator.TOLERANCE * response_size(b, SLOW_POLES)
+    assert np.max(np.abs(decimated - expected)) < tolerance
 
 
 @pytest.mark.parametrize("cutoff", [0.16, 0.01])
