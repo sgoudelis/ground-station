@@ -324,26 +324,62 @@ def test_decoded_folder_summary_includes_nested_meteor_size_and_image_count(inve
     assert detail["size"] == summary["size"]
 
 
-def test_observation_detail_uses_waterfall_previews_and_groups_recording_files(inventory):
+@pytest.mark.parametrize("iq_state", ["retained", "deleted", "marked_with_data"])
+async def test_observation_detail_uses_waterfall_previews_and_groups_recording_files(
+    inventory, monkeypatch, iq_state
+):
     folder = inventory.roots.observations / "NOAA.gsobs"
     recording_root = folder / "recordings"
-    _write(recording_root / "capture.sigmf-data", b"iq")
-    _write(recording_root / "capture.sigmf-meta", json.dumps({"global": {}}))
+    has_iq = iq_state != "deleted"
+    if has_iq:
+        _write(recording_root / "capture.sigmf-data", b"iq")
+    _write(
+        recording_root / "capture.sigmf-meta",
+        json.dumps(
+            {
+                "global": {
+                    "gs:iq_data_deleted": iq_state != "retained",
+                    "core:sample_rate": 500_000,
+                    "gs:start_time": "2026-12-17T07:38:01Z",
+                    "gs:finalized_time": "2026-12-17T07:45:56Z",
+                    "gs:target_satellite_norad_id": "57172",
+                },
+                "captures": [{"core:frequency": 437_750_000}],
+            }
+        ),
+    )
     _write(recording_root / "capture.png", b"full waterfall")
     _write(recording_root / "capture_waterfall_thumb.png", b"waterfall preview")
     _write(folder / "decoded" / "product.png", b"full image")
     _write(folder / "decoded" / "thumbnails" / "product.jpg", b"image preview")
     inventory.rebuild()
 
-    detail = inventory.detail("observation:NOAA.gsobs")
+    # Exercise the API used by the dialog, not the legacy bundle builder.
+    monkeypatch.setattr(library, "get_inventory", lambda: inventory)
+    response = await library.get_library_item(None, {"id": "observation:NOAA.gsobs"}, None, "sid")
+    assert response["success"] is True
+    detail = response["data"]
+    assert detail["recording_count"] == 1
     recording = detail["recordings"][0]
     artifacts = {artifact["path"]: artifact for artifact in detail["artifacts"]}
     product = next(image for image in detail["images"] if image["path"] == "decoded/product.png")
 
     assert recording["observation_bundle"] == "NOAA.gsobs"
-    assert recording["download_urls"]["data"] == (
-        "/observations/NOAA.gsobs/recordings/capture.sigmf-data"
-    )
+    assert recording["type"] == "recording"
+    assert recording["iq_data_deleted"] is not has_iq
+    assert recording["data_file"] == ("capture.sigmf-data" if has_iq else None)
+    assert recording["data_size"] == (2 if has_iq else 0)
+    assert ("data" in recording["download_urls"]) is has_iq
+    assert recording["download_urls"]["meta"].endswith("/recordings/capture.sigmf-meta")
+    if has_iq:
+        assert recording["download_urls"]["data"] == (
+            "/observations/NOAA.gsobs/recordings/capture.sigmf-data"
+        )
+    assert recording["metadata"]["sample_rate"] == 500_000
+    assert recording["metadata"]["center_frequency"] == 437_750_000
+    assert recording["metadata"]["target_satellite_norad_id"] == "57172"
+    assert recording["captured_at"] == "2026-12-17T07:38:01.000000+00:00"
+    assert recording["completed_at"] == "2026-12-17T07:45:56.000000+00:00"
     assert recording["snapshot"]["url"].startswith(
         "/observations/NOAA.gsobs/recordings/capture.png?v="
     )
@@ -352,10 +388,38 @@ def test_observation_detail_uses_waterfall_previews_and_groups_recording_files(i
     )
     assert artifacts["recordings/capture.png"]["recording_name"] == "capture"
     assert artifacts["recordings/capture_waterfall_thumb.png"]["recording_name"] == "capture"
-    assert artifacts["recordings/capture.sigmf-data"]["recording_name"] == "capture"
+    assert artifacts["recordings/capture.sigmf-meta"]["recording_name"] == "capture"
+    if has_iq:
+        assert artifacts["recordings/capture.sigmf-data"]["recording_name"] == "capture"
+    assert product["recording_name"] is None
     assert product["thumbnail_url"].startswith(
         "/observations/NOAA.gsobs/decoded/thumbnails/product.jpg?v="
     )
+
+
+@pytest.mark.parametrize(
+    "marker,waterfall",
+    [
+        (None, b"waterfall"),
+        (False, b"waterfall"),
+        ("true", b"waterfall"),
+        (1, b"waterfall"),
+        (True, None),
+        (True, b""),
+    ],
+)
+def test_observation_detail_does_not_group_incomplete_captures(inventory, marker, waterfall):
+    recording_root = inventory.roots.observations / "NOAA.gsobs" / "recordings"
+    global_meta = {} if marker is None else {"gs:iq_data_deleted": marker}
+    _write(recording_root / "capture.sigmf-meta", json.dumps({"global": global_meta}))
+    if waterfall is not None:
+        _write(recording_root / "capture.png", waterfall)
+    _write(recording_root / "capture_waterfall_thumb.png", b"preview")
+
+    detail = inventory.detail("observation:NOAA.gsobs")
+
+    assert detail["recordings"] == []
+    assert all(artifact["recording_name"] is None for artifact in detail["artifacts"])
 
 
 def test_regenerated_waterfall_changes_all_observation_image_urls(inventory):

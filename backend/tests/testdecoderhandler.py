@@ -1,5 +1,12 @@
+import queue
 from types import SimpleNamespace
 
+import pytest
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+from db.models import Base, Satellites, Transmitters
+from demodulators.decoderspec import fsk_bandwidth, packet_bandwidth
+from observations.tasks import decoderhandler
 from observations.tasks.decoderhandler import (
     DecoderHandler,
     VFOManager,
@@ -119,7 +126,13 @@ async def test_scheduled_aprs_parameters_reach_process_manager(monkeypatch, need
             captured_kwargs.update(kwargs)
             return True
 
-    monkeypatch.setattr(decoder_registry, "get_decoder_class", lambda _decoder: object)
+    capabilities = SimpleNamespace(
+        decoder_class=object,
+        bandwidth_rule=None,
+        default_bandwidth=12500,
+        parameters=decoder_registry.get_parameters("aprs"),
+    )
+    monkeypatch.setattr(decoder_registry, "get_capabilities", lambda _decoder: capabilities)
     monkeypatch.setattr(decoder_registry, "supports_transmitter_config", lambda _decoder: False)
     monkeypatch.setattr(VFOManager, "configure_internal_vfo", lambda _manager, **_kwargs: None)
 
@@ -141,6 +154,7 @@ async def test_scheduled_aprs_parameters_reach_process_manager(monkeypatch, need
     )
 
     assert success is True
+    assert captured_kwargs["decoder_class"] is object
     assert captured_kwargs["decoder_param_overrides"] == {
         "baudrate": 1240,
         "af_carrier": 1810,
@@ -209,3 +223,336 @@ def test_maps_complete_lora_scheduler_parameters(needs_decoder):
         == values
     )
     assert map_scheduler_decoder_parameters("lora", values) == values
+
+
+async def _start(monkeypatch, task_config):
+    """Start a scheduled decoder task and return what the VFO and the decoder were given."""
+    configured = {}
+    started = {}
+    manager = SimpleNamespace(
+        processes={"sdr-1": {"data_queue": object()}},
+        start_decoder=lambda **kwargs: started.update(kwargs) or True,
+    )
+    monkeypatch.setattr(
+        VFOManager,
+        "configure_internal_vfo",
+        lambda _manager, **kwargs: configured.update(kwargs),
+    )
+    success = await DecoderHandler(manager).start_decoder_task(
+        observation_id="observation-1",
+        session_id="session-1",
+        sdr_id="sdr-1",
+        sdr_config={"center_freq": 436_000_000},
+        task_config=task_config,
+        vfo_number=1,
+    )
+    return success, configured, started
+
+
+def _record_config_requests(monkeypatch):
+    """Record what the configuration service is asked, and still let it answer."""
+    requests = []
+    resolve = decoderhandler.decoder_config_service.get_config
+
+    def get_config(decoder_type, satellite, transmitter, overrides):
+        requests.append((decoder_type, satellite, transmitter, overrides))
+        return resolve(decoder_type, satellite, transmitter, overrides)
+
+    monkeypatch.setattr(decoderhandler.decoder_config_service, "get_config", get_config)
+    return requests
+
+
+@pytest.fixture
+async def transmitter_database(monkeypatch, tmp_path):
+    """A database file with one satellite and two transmitters.
+
+    The 2400 baud one has no saved framing or deviation. The 1200 baud one is saved with USP
+    framing and a deviation of -3 kHz, which inverts the sidebands.
+    """
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'scheduled.db'}")
+    async with engine.begin() as connection:
+        await connection.run_sync(Base.metadata.create_all)
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    async with sessions() as session:
+        session.add(Satellites(norad_id=99001, name="TESTSAT"))
+        session.add(
+            Transmitters(
+                id="transmitter-1",
+                description="Telemetry",
+                status="active",
+                mode="GMSK",
+                baud=2400,
+                downlink_low=436_500_000,
+                norad_cat_id=99001,
+            )
+        )
+        session.add(
+            Transmitters(
+                id="transmitter-saved",
+                description="Telemetry",
+                status="active",
+                mode="FSK",
+                baud=1200,
+                framing="usp",
+                deviation=-3000,
+                downlink_low=436_600_000,
+                norad_cat_id=99001,
+            )
+        )
+        await session.commit()
+    monkeypatch.setattr(decoderhandler, "AsyncSessionLocal", sessions)
+    yield
+    await engine.dispose()
+
+
+@pytest.mark.parametrize(
+    "baudrate, deviation, expected",
+    [
+        (1200, 600, 3600),
+        (9600, 5000, 28800),
+        (1200, 3000, 7200),
+        (1200, -3000, 7200),
+        (9600, None, 28800),
+        (1200, 1500.5, 4201),
+        (None, None, 0),
+    ],
+)
+def test_packet_bandwidth_is_three_times_the_baud_rate_or_the_deviation_width(
+    baudrate, deviation, expected
+):
+    width = packet_bandwidth(SimpleNamespace(baudrate=baudrate, deviation=deviation))
+
+    assert width == expected
+    assert type(width) is int
+
+
+@pytest.mark.parametrize(
+    "decoder, rule",
+    [
+        ("fsk", fsk_bandwidth),
+        ("gmsk", fsk_bandwidth),
+        ("gfsk", fsk_bandwidth),
+        ("bpsk", packet_bandwidth),
+    ],
+)
+def test_packet_decoders_declare_the_bandwidth_rule(needs_decoder, decoder, rule):
+    needs_decoder(decoder)
+
+    assert decoder_registry.get_capabilities(decoder).bandwidth_rule is rule
+
+
+def test_no_other_decoder_declares_a_bandwidth_rule():
+    with_rule = {
+        name
+        for name in decoder_registry.list_decoders()
+        if decoder_registry.get_capabilities(name).bandwidth_rule
+    }
+
+    assert with_rule <= {"fsk", "gmsk", "gfsk", "bpsk"}
+
+
+@pytest.mark.parametrize(
+    "decoder, parameters, expected",
+    [
+        ("fsk", {"fsk_baudrate": 1200}, 3600),
+        ("fsk", {"fsk_baudrate": 9600}, 28800),
+        ("gmsk", {"gmsk_baudrate": 4800}, 14400),
+        ("gfsk", {"gfsk_baudrate": 2400}, 7200),
+        ("bpsk", {"bpsk_baudrate": 1200}, 3600),
+        ("bpsk", {"bpsk_baudrate": 200}, 600),
+        ("bpsk", {"bpsk_baudrate": 300}, 900),
+        ("fsk", {"fsk_baudrate": 1200, "fsk_deviation": 3000}, 7200),
+        ("fsk", {"fsk_baudrate": 200, "fsk_deviation": -3000}, 6200),
+        ("fsk", {"fsk_baudrate": 200, "fsk_deviation": 0}, 600),
+        ("gfsk", {"gfsk_baudrate": 300, "gfsk_deviation": 150}, 900),
+        ("bpsk", {"bpsk_baudrate": 0}, 20000),
+        ("sstv", {}, 12500),
+    ],
+)
+async def test_task_with_a_transmitter_gets_the_bandwidth_its_decoder_declares(
+    monkeypatch, needs_decoder, transmitter_database, decoder, parameters, expected
+):
+    needs_decoder(decoder)
+
+    success, configured, started = await _start(
+        monkeypatch,
+        {"decoder_type": decoder, "transmitter_id": "transmitter-1", "parameters": parameters},
+    )
+
+    assert success is True
+    assert configured["bandwidth"] == expected
+    assert started["transmitter"]["bandwidth"] == expected
+    assert started["decoder_class"] is decoder_registry.get_decoder_class(decoder)
+
+
+@pytest.mark.parametrize(
+    "decoder, task, expected",
+    [
+        ("fsk", {"parameters": {"fsk_baudrate": 1200}}, 20000),
+        ("bpsk", {"parameters": {"bpsk_baudrate": 1200}}, 20000),
+        ("gmsk", {"transmitter_id": "none"}, 20000),
+        ("gmsk", {"transmitter_id": "transmitter-2"}, 20000),
+        ("sstv", {}, 12500),
+    ],
+)
+async def test_task_without_a_transmitter_gets_the_default_bandwidth_of_its_decoder(
+    monkeypatch, needs_decoder, transmitter_database, decoder, task, expected
+):
+    needs_decoder(decoder)
+    requests = _record_config_requests(monkeypatch)
+
+    success, configured, started = await _start(monkeypatch, {"decoder_type": decoder, **task})
+
+    assert success is True
+    assert configured["bandwidth"] == expected
+    assert started["transmitter"]["bandwidth"] == expected
+    assert "baud" not in started["transmitter"]
+    assert requests == []
+
+
+async def test_task_bandwidth_is_kept(monkeypatch, needs_decoder):
+    needs_decoder("fsk")
+
+    success, configured, started = await _start(
+        monkeypatch,
+        {"decoder_type": "fsk", "bandwidth": 25000, "parameters": {"fsk_baudrate": 1200}},
+    )
+
+    assert success is True
+    assert configured["bandwidth"] == 25000
+    assert started["transmitter"]["bandwidth"] == 25000
+
+
+async def test_bandwidth_follows_the_baud_rate_of_the_transmitter(
+    monkeypatch, needs_decoder, transmitter_database
+):
+    needs_decoder("gmsk")
+    requests = _record_config_requests(monkeypatch)
+
+    success, configured, started = await _start(
+        monkeypatch,
+        {
+            "decoder_type": "gmsk",
+            "transmitter_id": "transmitter-1",
+            "parameters": {"gmsk_framing": "ax25"},
+        },
+    )
+
+    assert success is True
+    assert started["transmitter"]["baud"] == 2400
+    assert configured["bandwidth"] == 7200
+    assert started["transmitter"]["bandwidth"] == 7200
+    assert requests == [("gmsk", started["satellite"], started["transmitter"], {"framing": "ax25"})]
+    assert started["satellite"]["norad_id"] == 99001
+
+
+async def test_bandwidth_ignores_a_transmitter_the_decoder_does_not_get(
+    monkeypatch, needs_decoder, transmitter_database
+):
+    needs_decoder("gmsk")
+    monkeypatch.setattr(decoder_registry, "supports_transmitter_config", lambda _decoder: False)
+    requests = _record_config_requests(monkeypatch)
+
+    success, configured, started = await _start(
+        monkeypatch, {"decoder_type": "gmsk", "transmitter_id": "transmitter-1"}
+    )
+
+    assert success is True
+    assert "transmitter" not in started
+    assert configured["bandwidth"] == 28800
+    assert requests == [("gmsk", None, None, {})]
+
+
+def _resolved_config(decoder, started):
+    """Resolve the settings the way the decoder manager does with what it was given."""
+    return decoderhandler.decoder_config_service.get_config(
+        decoder_type=decoder,
+        satellite=started["satellite"],
+        transmitter=started["transmitter"],
+        overrides=started["decoder_param_overrides"],
+    )
+
+
+@pytest.mark.parametrize("decoder", ["fsk", "gmsk", "gfsk"])
+@pytest.mark.parametrize("baudrate, expected_width", [(200, 1400), (300, 1500), (1200, 3600)])
+async def test_auto_bandwidth_includes_the_deviation_the_decoder_actually_uses(
+    monkeypatch, needs_decoder, transmitter_database, tmp_path, decoder, baudrate, expected_width
+):
+    needs_decoder(decoder)
+    success, configured, started = await _start(
+        monkeypatch,
+        {
+            "decoder_type": decoder,
+            "transmitter_id": "transmitter-1",
+            "parameters": {f"{decoder}_baudrate": baudrate, f"{decoder}_deviation": None},
+        },
+    )
+    config = _resolved_config(decoder, started)
+    # Construct the real worker without starting a process: Auto is resolved there today.
+    worker = started["decoder_class"](
+        queue.Queue(),
+        queue.Queue(),
+        "auto-bandwidth",
+        config,
+        output_dir=str(tmp_path / "decoded"),
+        vfo=1,
+    )
+    try:
+        assert success is True
+        assert config.deviation is None  # The saved Auto choice stays intact.
+        assert worker.deviation == 600
+        assert configured["bandwidth"] == expected_width
+        assert configured["bandwidth"] >= 2 * abs(worker.deviation) + worker.baudrate
+    finally:
+        worker.close()
+
+
+@pytest.mark.parametrize("decoder", ["fsk", "gmsk", "gfsk"])
+async def test_a_task_runs_with_the_framing_and_deviation_saved_on_its_transmitter(
+    monkeypatch, needs_decoder, transmitter_database, decoder
+):
+    needs_decoder(decoder)
+
+    success, configured, started = await _start(
+        monkeypatch, {"decoder_type": decoder, "transmitter_id": "transmitter-saved"}
+    )
+    config = _resolved_config(decoder, started)
+
+    assert success is True
+    assert config.framing == "usp"
+    assert config.deviation == -3000
+    # The saved deviation is wider than 3 x baud: 2 x 3000 + 1200.
+    assert configured["bandwidth"] == 7200
+
+
+@pytest.mark.parametrize("decoder", ["fsk", "gmsk", "gfsk"])
+async def test_a_transmitter_with_nothing_saved_keeps_the_detected_framing(
+    monkeypatch, needs_decoder, transmitter_database, decoder
+):
+    """With no saved deviation the decoder picks its own, as on a live VFO."""
+    needs_decoder(decoder)
+
+    success, configured, started = await _start(
+        monkeypatch, {"decoder_type": decoder, "transmitter_id": "transmitter-1"}
+    )
+    config = _resolved_config(decoder, started)
+
+    assert success is True
+    assert config.framing == "ax25"
+    assert config.deviation is None
+    assert configured["bandwidth"] == 7200
+
+
+async def test_unknown_decoder_fails_before_a_vfo_is_configured(monkeypatch):
+    warnings = []
+    errors = []
+    monkeypatch.setattr(decoderhandler.logger, "warning", warnings.append)
+    monkeypatch.setattr(decoderhandler.logger, "error", errors.append)
+
+    success, configured, started = await _start(monkeypatch, {"decoder_type": "nosuchdecoder"})
+
+    assert success is False
+    assert configured == {}
+    assert started == {}
+    assert warnings == ["Decoder class not found for type: nosuchdecoder"]
+    assert errors == []

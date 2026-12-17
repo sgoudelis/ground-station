@@ -24,6 +24,8 @@ from sqlalchemy import select
 from common.logger import logger
 from db import AsyncSessionLocal
 from db.models import Satellites, Transmitters
+from demodulators.decoderspec import DecoderCapabilities
+from pipeline.config.decoderconfigservice import decoder_config_service
 from pipeline.registries.decoderregistry import decoder_registry
 from vfos.state import VFOManager
 
@@ -71,6 +73,27 @@ def map_scheduler_decoder_parameters(decoder_type: str, parameters: Any) -> Dict
     return overrides
 
 
+def default_bandwidth(
+    decoder_type: str,
+    capabilities: DecoderCapabilities,
+    tracked: bool,
+    satellite: Any,
+    transmitter: Any,
+    overrides: Dict[str, Any],
+) -> int:
+    """Return the VFO bandwidth a decoder declares, for a task that gives none.
+
+    A decoder whose width depends on its settings declares a rule. The rule gets the
+    configuration the decoder will run with. It is the width of the signal, so it is used
+    only for a tracked VFO, one that follows the Doppler shift of its transmitter. Any other
+    VFO stays where it is while the signal drifts, and gets the decoder's default.
+    """
+    if capabilities.bandwidth_rule is None or not tracked:
+        return capabilities.default_bandwidth
+    config = decoder_config_service.get_config(decoder_type, satellite, transmitter, overrides)
+    return capabilities.bandwidth_rule(config) or capabilities.default_bandwidth
+
+
 class DecoderHandler:
     """Handles decoder task configuration and lifecycle for observations."""
 
@@ -113,15 +136,17 @@ class DecoderHandler:
             decoder_type = task_config.get("decoder_type", "none")
             if decoder_type == "adsb":
                 raise ValueError("ADS-B is available only through a manual VFO")
+            capabilities = decoder_registry.get_capabilities(decoder_type)
+            if capabilities is None:
+                logger.warning(f"Decoder class not found for type: {decoder_type}")
+                return False
             decoder_param_overrides = map_scheduler_decoder_parameters(
                 decoder_type, task_config.get("parameters")
             )
             center_freq = task_config.get("frequency", sdr_config["center_freq"])
             modulation = task_config.get("modulation", "none")
-            # The legacy 40-kHz fallback exceeds the radiosonde worker's 48-kS/s
-            # channel limit. API-created sonde tasks need its receiver default.
-            default_bandwidth = 20000 if decoder_type == "radiosonde" else 40000
-            bandwidth = task_config.get("bandwidth") or default_bandwidth
+            # 0 stands for no bandwidth until the decoder's own is known.
+            bandwidth = task_config.get("bandwidth") or 0
 
             # Fetch transmitter and satellite info from database
             transmitter_info = None
@@ -135,6 +160,9 @@ class DecoderHandler:
                     center_freq = transmitter_info["center_frequency"]
                     modulation = transmitter_info.get("mode", modulation)
 
+            # The VFO follows the Doppler shift of the task's transmitter, when it has one.
+            tracked = transmitter_info is not None
+
             # Fallback if no transmitter info available
             if not transmitter_info:
                 transmitter_info = {
@@ -146,6 +174,21 @@ class DecoderHandler:
                 logger.warning(
                     f"No transmitter info for observation {observation_id} - using defaults"
                 )
+
+            if not bandwidth:
+                # The decoder gets the satellite and transmitter only when it can use them.
+                satellite = transmitter = None
+                if decoder_registry.supports_transmitter_config(decoder_type):
+                    satellite, transmitter = satellite_info, transmitter_info
+                bandwidth = default_bandwidth(
+                    decoder_type,
+                    capabilities,
+                    tracked,
+                    satellite,
+                    transmitter,
+                    decoder_param_overrides,
+                )
+                transmitter_info["bandwidth"] = bandwidth
 
             # Configure VFO
             vfo_manager = VFOManager()
@@ -164,12 +207,6 @@ class DecoderHandler:
                 f"Configured VFO {vfo_number} for {decoder_type} decoder on {transmitter_id}"
             )
 
-            # Start decoder process
-            decoder_class = decoder_registry.get_decoder_class(decoder_type)
-            if not decoder_class:
-                logger.warning(f"Decoder class not found for type: {decoder_type}")
-                return False
-
             process_info = self.process_manager.processes.get(sdr_id)
             if not process_info:
                 logger.error(f"No SDR process found for {sdr_id}")
@@ -180,7 +217,7 @@ class DecoderHandler:
             decoder_kwargs = {
                 "sdr_id": sdr_id,
                 "session_id": session_id,
-                "decoder_class": decoder_class,
+                "decoder_class": capabilities.decoder_class,
                 "data_queue": data_queue,
                 "audio_out_queue": None,  # No audio streaming for observations
                 # Automated observations own their decoder artifacts; manual decoder output
@@ -265,6 +302,8 @@ class DecoderHandler:
                     "description": transmitter_record.description,
                     "mode": transmitter_record.mode,
                     "baud": transmitter_record.baud,
+                    "deviation": transmitter_record.deviation,
+                    "framing": transmitter_record.framing,
                     "downlink_low": transmitter_record.downlink_low,
                     "downlink_high": transmitter_record.downlink_high,
                     "center_frequency": center_freq,
