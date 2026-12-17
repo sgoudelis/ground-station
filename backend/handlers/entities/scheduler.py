@@ -228,36 +228,32 @@ async def delete_scheduled_observations(
         logger.error("Invalid data - list of IDs required")
         return {"success": False, "error": "List of IDs required"}
 
-    # First, check if any observations are running and cancel them
+    # Ask the executor about every selected row. Scheduled observations may be
+    # starting; even terminal rows can retain runtime resources after failed cleanup.
     if obs_events.observation_sync:
         async with AsyncSessionLocal() as dbsession:
             # Fetch observations to check their status
             fetch_result = await crud_observations.fetch_scheduled_observations(dbsession)
-            if fetch_result["success"]:
-                observations = fetch_result.get("data", [])
-                running_observations = [
-                    obs
-                    for obs in observations
-                    if obs["id"] in data and obs.get("status") == "running"
-                ]
+            if not fetch_result["success"]:
+                return {"success": False, "error": fetch_result.get("error")}
+        observations = fetch_result.get("data", [])
+        observations_to_cancel = [obs for obs in observations if obs["id"] in data]
 
-                # Cancel running observations first
-                if running_observations:
-                    logger.info(
-                        f"Cancelling {len(running_observations)} running observation(s) before deletion"
+        if observations_to_cancel:
+            logger.info(f"Cancelling {len(observations_to_cancel)} observation(s) before deletion")
+            for obs in observations_to_cancel:
+                obs_id = obs["id"]
+                if obs_events.observation_sync.executor:
+                    cancel_result = await obs_events.observation_sync.executor.cancel_observation(
+                        obs_id
                     )
-                    for obs in running_observations:
-                        obs_id = obs["id"]
-                        if obs_events.observation_sync.executor:
-                            cancel_result = (
-                                await obs_events.observation_sync.executor.cancel_observation(
-                                    obs_id
-                                )
-                            )
-                            if not cancel_result.get("success", False):
-                                logger.warning(
-                                    f"Failed to cancel observation {obs_id}: {cancel_result.get('error', 'Unknown error')}"
-                                )
+                    if not cancel_result.get("success", False):
+                        # Keep the durable row so cleanup can be retried.
+                        return {
+                            "success": False,
+                            "error": cancel_result.get("error")
+                            or f"Failed to cancel observation {obs_id}",
+                        }
 
     async with AsyncSessionLocal() as dbsession:
         result = await crud_observations.delete_scheduled_observations(dbsession, data)
@@ -497,6 +493,7 @@ async def delete_monitored_satellites(
 
     ids = data.get("ids", [])
     delete_observations = data.get("deleteObservations", False)
+    deleted_observations_count = 0
 
     if not ids or not isinstance(ids, list):
         logger.error("Invalid ids - list of IDs required")
@@ -511,11 +508,16 @@ async def delete_monitored_satellites(
             deleted = await delete_scheduled_observations(sio, observation_ids, logger, sid)
             if not deleted["success"]:
                 return deleted
+            deletion_data = deleted.get("data")
+            if isinstance(deletion_data, dict):
+                deleted_observations_count = deletion_data.get("deleted", 0)
 
     async with AsyncSessionLocal() as dbsession:
         result = await crud_satellites.delete_monitored_satellites(
             dbsession, ids, delete_observations=delete_observations
         )
+        if result["success"]:
+            result["data"]["deleted_observations"] += deleted_observations_count
 
         # If observations were deleted, emit event to refresh UI
         if result["success"] and delete_observations:

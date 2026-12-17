@@ -940,16 +940,19 @@ class _StartBench:
             if request == "cancel"
             else self.executor.stop_observation
         )
-        assert (await stop("obs-1"))["success"] is True
+        stopping = asyncio.create_task(stop("obs-1"))
+        # Stop now waits for startup's rollback; let it publish its request first.
+        await asyncio.sleep(0)
         # Until the start has rolled back, nothing else may start the observation.
         self.running_after_request = "obs-1" in self.executor._running_observations
         self.release.set()
-        return await start
+        result = await asyncio.wait_for(start, 2)
+        assert (await asyncio.wait_for(stopping, 2))["success"] is True
+        return result
 
     def assert_nothing_left(self):
         for name in (
             "_starts_in_progress",
-            "_stop_requests",
             "_running_observations",
             "_starting_observations",
         ):
@@ -1059,7 +1062,9 @@ async def test_a_start_failure_after_a_cancel_keeps_the_cancel(monkeypatch, tmp_
     result = await bench.start_and_interrupt("cancel")
 
     assert result["success"] is False
-    assert bench.statuses == ["running", "cancelled", "cancelled"]
+    assert bench.statuses == (
+        ["running", "cancelled", "cancelled"] if hold == "tracker" else ["running", "cancelled"]
+    )
     if hold == "session":
         assert bench.error_events == [result["error"]]
     bench.assert_nothing_left()
@@ -1073,11 +1078,161 @@ async def test_a_second_start_does_not_end_the_first(monkeypatch, tmp_path):
     await bench.reached.wait()
 
     duplicate = await bench.executor.start_observation("obs-1")
-    await bench.executor.cancel_observation("obs-1")
+    cancelling = asyncio.create_task(bench.executor.cancel_observation("obs-1"))
+    await asyncio.sleep(0)
     bench.release.set()
-    result = await start
+    result = await asyncio.wait_for(start, 2)
+    assert (await asyncio.wait_for(cancelling, 2))["success"] is True
 
     assert "already executing" in duplicate["error"]
     assert result["code"] == "cancelled"
     assert bench.stop_task_calls == []
+    bench.assert_nothing_left()
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_cancel_before_database_context_closes_fences_startup(monkeypatch, tmp_path):
+    bench = _StartBench(monkeypatch, tmp_path, hold="running")
+    closing, allow_close = asyncio.Event(), asyncio.Event()
+    cancelling = None
+
+    class SessionContext:
+        async def __aenter__(self):
+            return object()
+
+        async def __aexit__(self, *_args):
+            # A real SQLAlchemy session closes asynchronously after the fetched
+            # status has been copied. Startup can finish while that close waits.
+            if asyncio.current_task() is cancelling:
+                closing.set()
+                await allow_close.wait()
+
+    monkeypatch.setattr(bench.module, "AsyncSessionLocal", SessionContext)
+    start = asyncio.create_task(bench.executor.start_observation("obs-1"))
+    await asyncio.wait_for(bench.reached.wait(), 2)
+    cancelling = asyncio.create_task(bench.executor.cancel_observation("obs-1"))
+    await asyncio.wait_for(closing.wait(), 2)
+    bench.release.set()
+    await asyncio.wait_for(start, 2)
+    allow_close.set()
+    assert (await asyncio.wait_for(cancelling, 2))["success"] is True
+
+    assert bench.started == []
+    assert bench.statuses[-1] == "cancelled"
+    bench.assert_nothing_left()
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_cancel_stops_start_registered_during_cancellation_write(monkeypatch, tmp_path):
+    bench = _StartBench(monkeypatch, tmp_path, hold=None)
+    persisting, allow_persist = asyncio.Event(), asyncio.Event()
+    original_status = bench.module.update_observation_status
+
+    async def update_status(sio, observation_id, status, *args):
+        if status == "cancelled":
+            persisting.set()
+            await allow_persist.wait()
+        return await original_status(sio, observation_id, status, *args)
+
+    monkeypatch.setattr(bench.module, "update_observation_status", update_status)
+    cancelling = asyncio.create_task(bench.executor.cancel_observation("obs-1"))
+    await asyncio.wait_for(persisting.wait(), 2)
+    assert (await bench.executor.start_observation("obs-1"))["success"] is True
+    allow_persist.set()
+    assert (await asyncio.wait_for(cancelling, 2))["success"] is True
+
+    assert bench.stop_task_calls == [1]
+    assert bench.statuses[-1] == "cancelled"
+    bench.assert_nothing_left()
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("hold", ["error", "final_status", "bundle"])
+async def test_cancel_during_failure_finalization_wins(monkeypatch, tmp_path, hold):
+    bench = _StartBench(monkeypatch, tmp_path, hold="session")
+    bench.session_error = RuntimeError("device gone")
+    finalizing, allow_finalize = asyncio.Event(), asyncio.Event()
+    original_log = bench.module.log_execution_event
+    original_status = bench.module.update_observation_status
+    original_bundle = bench.executor._finalize_bundle
+
+    async def pause():
+        finalizing.set()
+        await allow_finalize.wait()
+
+    async def log_event(observation_id, message, level="info", *args):
+        if hold == "error" and message.startswith("Error starting observation"):
+            await pause()
+        return await original_log(observation_id, message, level, *args)
+
+    async def update_status(sio, observation_id, status, *args):
+        if hold == "final_status" and status == "failed":
+            await pause()
+        return await original_status(sio, observation_id, status, *args)
+
+    async def finalize_bundle(observation_id, bundle_dir, status):
+        if hold == "bundle" and status == "failed":
+            await pause()
+        # Retain this manifest so a changed outcome can be checked after publication.
+        (bundle_dir / "artifact").write_text("recorded data")
+        return await original_bundle(observation_id, bundle_dir, status)
+
+    monkeypatch.setattr(bench.module, "log_execution_event", log_event)
+    monkeypatch.setattr(bench.module, "update_observation_status", update_status)
+    monkeypatch.setattr(bench.executor, "_finalize_bundle", finalize_bundle)
+    start = asyncio.create_task(bench.executor.start_observation("obs-1"))
+    await asyncio.wait_for(bench.reached.wait(), 2)
+    bench.release.set()
+    await asyncio.wait_for(finalizing.wait(), 2)
+    cancelling = asyncio.create_task(bench.executor.cancel_observation("obs-1"))
+    await asyncio.sleep(0)
+    assert not cancelling.done()
+    allow_finalize.set()
+    await asyncio.wait_for(start, 2)
+    assert (await asyncio.wait_for(cancelling, 2))["success"] is True
+
+    assert bench.statuses[-1] == "cancelled"
+    assert bench.bundles[-1] == "cancelled"
+    bench.assert_nothing_left()
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_cancellation_takes_precedence_over_los_during_startup(monkeypatch, tmp_path):
+    bench = _StartBench(monkeypatch, tmp_path, hold="session")
+    start = asyncio.create_task(bench.executor.start_observation("obs-1"))
+    await asyncio.wait_for(bench.reached.wait(), 2)
+    stopping = asyncio.create_task(bench.executor.stop_observation("obs-1"))
+    await asyncio.sleep(0)
+    cancelling = asyncio.create_task(bench.executor.cancel_observation("obs-1"))
+    await asyncio.sleep(0)
+    bench.release.set()
+
+    assert (await asyncio.wait_for(start, 2))["code"] == "cancelled"
+    assert (await asyncio.wait_for(stopping, 2))["success"] is True
+    assert (await asyncio.wait_for(cancelling, 2))["success"] is True
+    assert bench.statuses[-1] == "cancelled"
+    assert bench.started == bench.stopped == ["sdr-1"]
+    bench.assert_nothing_left()
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_disconnecting_cancel_caller_does_not_cancel_startup_cleanup(monkeypatch, tmp_path):
+    bench = _StartBench(monkeypatch, tmp_path, hold="session")
+    start = asyncio.create_task(bench.executor.start_observation("obs-1"))
+    await asyncio.wait_for(bench.reached.wait(), 2)
+    cancelling = asyncio.create_task(bench.executor.cancel_observation("obs-1"))
+    await asyncio.sleep(0)
+    cancelling.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await cancelling
+    bench.release.set()
+    assert (await asyncio.wait_for(start, 2))["code"] == "cancelled"
+
+    assert bench.started == bench.stopped == ["sdr-1"]
+    assert bench.statuses[-1] == "cancelled"
     bench.assert_nothing_left()

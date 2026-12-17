@@ -18,6 +18,7 @@
 import asyncio
 import json
 import traceback
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, Optional, cast
@@ -72,6 +73,16 @@ class _StopRequested(Exception):
     """A stop or a cancel arrived while the observation was still starting."""
 
 
+@dataclass
+class _ObservationStart:
+    """Startup owns rollback until its completion event releases stop/delete callers."""
+
+    finished: asyncio.Event = field(default_factory=asyncio.Event)
+    requested_status: Optional[str] = None
+    final_status: Optional[str] = None
+    cleanup_errors: list[str] = field(default_factory=list)
+
+
 class ObservationExecutor:
     """
     Executes scheduled observations by orchestrating SDR, VFO, decoder, and tracker components.
@@ -109,8 +120,7 @@ class ObservationExecutor:
         self._pending_sdr_failures: Dict[str, str] = {}
         # Starts that have not finished, and the status a stop or cancel asked for while
         # one was running. The start stops what it has started when it sees the request.
-        self._starts_in_progress: set[str] = set()
-        self._stop_requests: Dict[str, str] = {}
+        self._starts_in_progress: Dict[str, _ObservationStart] = {}
 
         failure_handler_setter = getattr(process_manager, "set_sdr_failure_handler", None)
         if callable(failure_handler_setter):
@@ -356,7 +366,7 @@ class ObservationExecutor:
         """
         started_sessions: list[tuple[str, Dict[str, Any]]] = []
         tracker_context: Optional[Dict[str, Any]] = None
-        registered = False
+        startup: Optional[_ObservationStart] = None
         try:
             logger.info(f"Starting observation: {observation_id}")
             await log_execution_event(observation_id, "Start requested", "info")
@@ -364,7 +374,10 @@ class ObservationExecutor:
             # Check if this observation is already running (prevent duplicate execution)
             lock = self._get_observations_lock()
             async with lock:
-                if observation_id in self._running_observations:
+                if (
+                    observation_id in self._running_observations
+                    or observation_id in self._starts_in_progress
+                ):
                     error_msg = f"Observation {observation_id} is already executing"
                     logger.error(error_msg)
                     await log_execution_event(observation_id, error_msg, "error")
@@ -372,8 +385,8 @@ class ObservationExecutor:
 
                 # Mark as running immediately to prevent race condition
                 self._running_observations.add(observation_id)
-                self._starts_in_progress.add(observation_id)
-                registered = True
+                startup = _ObservationStart()
+                self._starts_in_progress[observation_id] = startup
                 logger.debug(f"Marked observation {observation_id} as executing")
 
             # 1. Load observation from database
@@ -544,7 +557,7 @@ class ObservationExecutor:
                 self._starting_observations.discard(observation_id)
                 self._tracker_context_by_observation.pop(observation_id, None)
 
-                status = self._stop_requests.get(observation_id) or (
+                status = startup.requested_status or (
                     STATUS_CANCELLED if tracker_error == "rotator_in_use" else STATUS_FAILED
                 )
                 await update_observation_status(
@@ -604,20 +617,23 @@ class ObservationExecutor:
                     raise RuntimeError(pending_failure)
                 self._raise_if_stop_requested(observation_id)
                 session_key = self._get_session_key(session, session_index)
+                # Registration can create runtime resources before session startup
+                # raises. Roll back the attempted session as well as earlier ones.
+                started_sessions.append((session_key, session))
                 await self._execute_observation_session(
                     observation_id, session_key, observation, session
                 )
-                started_sessions.append((session_key, session))
                 pending_failure = self._pending_sdr_failures.pop(observation_id, None)
                 if pending_failure:
                     raise RuntimeError(pending_failure)
                 if session_index < len(sessions):
                     await asyncio.sleep(0.5)
 
-            # No await between the last check and leaving the set: a stop from here on
+            # No await between the last check and handing off startup: a stop from here on
             # finds a running observation and stops it itself.
             self._raise_if_stop_requested(observation_id)
-            self._starts_in_progress.discard(observation_id)
+            self._starts_in_progress.pop(observation_id, None)
+            startup.finished.set()
             self._starting_observations.discard(observation_id)
             pending_failure = self._pending_sdr_failures.pop(observation_id, None)
             if pending_failure:
@@ -631,9 +647,6 @@ class ObservationExecutor:
         except Exception as e:
             self._starting_observations.discard(observation_id)
             self._pending_sdr_failures.pop(observation_id, None)
-            # A stop or cancel asked for while starting is the outcome, even if the
-            # start failed for another reason first.
-            requested_status = self._stop_requests.get(observation_id)
             error_msg = f"Error starting observation {observation_id}: {e}"
             if isinstance(e, _StopRequested):
                 logger.info("%s, stopping what it started", e)
@@ -651,6 +664,8 @@ class ObservationExecutor:
                             observation_id, session_key, session, satellite
                         )
                     except Exception as cleanup_error:
+                        if startup is not None:
+                            startup.cleanup_errors.append(str(cleanup_error))
                         logger.error(
                             f"Failed to clean up session {session_key} after start error: {cleanup_error}"
                         )
@@ -669,7 +684,11 @@ class ObservationExecutor:
                         )
                         if tracker_stopped:
                             self._tracker_context_by_observation.pop(observation_id, None)
+                        elif startup is not None:
+                            startup.cleanup_errors.append("Tracker cleanup did not complete")
                     except Exception as cleanup_error:
+                        if startup is not None:
+                            startup.cleanup_errors.append(str(cleanup_error))
                         logger.error(
                             "Failed to clean up tracker for observation %s after start error: %s",
                             observation_id,
@@ -677,39 +696,78 @@ class ObservationExecutor:
                         )
 
             # Clean up running observation tracking
-            self._running_observations.discard(observation_id)
             failed_bundle_dir = self._bundle_dirs.pop(observation_id, None)
-            if failed_bundle_dir:
-                await self._finalize_bundle(
-                    observation_id, failed_bundle_dir, requested_status or "failed"
-                )
-
-            if requested_status:
-                # The stop or cancel recorded its outcome already. It is written again
-                # in case this start persisted RUNNING after it.
-                await update_observation_status(self.sio, observation_id, requested_status)
-                return {"success": False, "error": error_msg, "code": requested_status}
-
-            await update_observation_status(self.sio, observation_id, STATUS_FAILED, str(e))
+            if startup is not None:
+                cleanup_failed = bool(startup.cleanup_errors)
+                await self._finish_start(observation_id, startup, failed_bundle_dir, str(e))
+                if not cleanup_failed:
+                    self._running_observations.discard(observation_id)
+                if startup.requested_status:
+                    return {
+                        "success": False,
+                        "error": error_msg,
+                        "code": startup.requested_status,
+                    }
+            else:
+                await update_observation_status(self.sio, observation_id, STATUS_FAILED, str(e))
             # Remove scheduled stop job on error
             await remove_scheduled_stop_job(observation_id)
             return {"success": False, "error": error_msg}
         finally:
-            if registered:
-                self._starts_in_progress.discard(observation_id)
-                self._stop_requests.pop(observation_id, None)
+            if startup is not None:
+                try:
+                    # Validation and tracker failures have early returns too. A
+                    # request received during their awaits still determines the outcome.
+                    if (
+                        startup.requested_status
+                        and startup.requested_status != startup.final_status
+                    ):
+                        await self._finish_start(observation_id, startup)
+                finally:
+                    if self._starts_in_progress.get(observation_id) is startup:
+                        self._starts_in_progress.pop(observation_id, None)
+                    startup.finished.set()
+
+    async def _finish_start(
+        self,
+        observation_id: str,
+        startup: _ObservationStart,
+        bundle_dir: Optional[Path] = None,
+        error: Optional[str] = None,
+    ) -> None:
+        # A request can arrive during cleanup, a status write, or bundle publication.
+        # Reconcile again if it changed while we awaited; cancellation wins over LOS.
+        while True:
+            status = startup.requested_status or STATUS_FAILED
+            if bundle_dir and bundle_dir.exists():
+                await self._finalize_bundle(observation_id, bundle_dir, status)
+            persisted = await update_observation_status(
+                self.sio, observation_id, status, error if status == STATUS_FAILED else None
+            )
+            startup.final_status = status
+            if persisted is False:
+                startup.cleanup_errors.append(f"Failed to persist observation status: {status}")
+            if status == (startup.requested_status or STATUS_FAILED):
+                break
+
+    def _request_stop(self, observation_id: str, status: str) -> Optional[_ObservationStart]:
+        # Publish intent synchronously, before any database or scheduler await.
+        startup = self._starts_in_progress.get(observation_id)
+        if startup is not None and startup.requested_status != STATUS_CANCELLED:
+            startup.requested_status = status
+        return startup
 
     def _raise_if_stop_requested(self, observation_id: str) -> None:
-        requested_status = self._stop_requests.get(observation_id)
-        if requested_status:
-            raise _StopRequested(f"Observation {requested_status} while starting")
+        startup = self._starts_in_progress.get(observation_id)
+        if startup is not None and startup.requested_status:
+            raise _StopRequested(f"Observation {startup.requested_status} while starting")
 
-    async def _stop_while_starting(self, observation_id: str, status: str) -> Dict[str, Any]:
-        # The start stops what it has started, closes the bundle and writes this
-        # status again when it sees the request.
-        self._stop_requests[observation_id] = status
-        await update_observation_status(self.sio, observation_id, status)
-        return {"success": True, "errors": []}
+    async def _stop_while_starting(self, startup: _ObservationStart) -> Dict[str, Any]:
+        # Keep the row and its runtime ownership until startup has stopped all
+        # partial resources. Cancelling this caller must not cancel that rollback.
+        await startup.finished.wait()
+        errors = list(startup.cleanup_errors)
+        return {"success": not errors, "errors": errors, "error": "; ".join(errors) or None}
 
     async def stop_observation(self, observation_id: str) -> Dict[str, Any]:
         """
@@ -730,6 +788,7 @@ class ObservationExecutor:
         stop_errors = []
 
         try:
+            startup = self._request_stop(observation_id, STATUS_COMPLETED)
             logger.info(f"Stopping observation: {observation_id}")
             await log_execution_event(observation_id, "Stop requested", "info")
 
@@ -743,6 +802,10 @@ class ObservationExecutor:
                     return {"success": False, "error": error_msg}
 
                 observation = result["data"]
+
+            startup = self._request_stop(observation_id, STATUS_COMPLETED) or startup
+            if startup is not None:
+                return await self._stop_while_starting(startup)
 
             current_status = str(observation.get("status") or "").lower()
             if current_status in {STATUS_CANCELLED, STATUS_COMPLETED, STATUS_FAILED}:
@@ -758,9 +821,6 @@ class ObservationExecutor:
                     "skipped": True,
                     "status": current_status,
                 }
-
-            if observation_id in self._starts_in_progress:
-                return await self._stop_while_starting(observation_id, STATUS_COMPLETED)
 
             # 2. Stop observation task - collect errors but continue
             try:
@@ -844,6 +904,7 @@ class ObservationExecutor:
             Dictionary with success status and error message if failed
         """
         try:
+            startup = self._request_stop(observation_id, STATUS_CANCELLED)
             logger.info(f"Cancelling observation: {observation_id}")
 
             # 1. Load observation from database
@@ -862,15 +923,34 @@ class ObservationExecutor:
                 await observation_events.observation_sync.remove_observation(observation_id)
                 logger.info(f"Removed scheduled jobs for observation {observation_id}")
 
-            if observation_id in self._starts_in_progress:
-                return await self._stop_while_starting(observation_id, STATUS_CANCELLED)
+            startup = self._request_stop(observation_id, STATUS_CANCELLED) or startup
+            if startup is not None:
+                return await self._stop_while_starting(startup)
+
+            has_runtime = (
+                observation_id in self._running_observations
+                or observation_id in self._tracker_context_by_observation
+            )
+            if status in {STATUS_CANCELLED, STATUS_COMPLETED, STATUS_FAILED} and not has_runtime:
+                return {"success": True, "skipped": True, "status": status}
+
+            # Fence a start that has not registered yet. Its RUNNING write is
+            # conditional on the row still being enabled and scheduled.
+            persisted = await update_observation_status(self.sio, observation_id, STATUS_CANCELLED)
+            if persisted is False:
+                return {"success": False, "error": "Failed to persist observation cancellation"}
+            startup = self._request_stop(observation_id, STATUS_CANCELLED)
+            if startup is not None:
+                return await self._stop_while_starting(startup)
 
             # 3. If running, stop it
-            if status == STATUS_RUNNING:
+            # A start can register and finish while cancellation is being persisted.
+            if (
+                status == STATUS_RUNNING
+                or observation_id in self._running_observations
+                or observation_id in self._tracker_context_by_observation
+            ):
                 await self._stop_observation_task(observation_id, observation)
-
-            # 4. Update status to CANCELLED
-            await update_observation_status(self.sio, observation_id, STATUS_CANCELLED)
 
             # 4b. Persist cancellation in the execution log
             await log_execution_event(observation_id, "Observation cancelled", "info")
