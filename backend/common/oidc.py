@@ -218,7 +218,9 @@ def _refuse_when_full(now: float) -> None:
 
 def _make_room(now: float, client: str) -> None:
     """Keep the caps before a new flow is stored."""
-    # A client over its own cap loses its own oldest flow, never anyone else's.
+    # A client over its own cap loses its own oldest flow, not anyone else's. Behind a
+    # reverse proxy this needs the proxy to be trusted (GS_TRUSTED_PROXIES in the Docker
+    # image); otherwise every browser arrives with the proxy's address and shares one cap.
     own = [flow_id for flow_id, flow in _pending_flows.items() if flow.client == client]
     for flow_id in own[: max(0, len(own) - _max_flows_per_client + 1)]:
         del _pending_flows[flow_id]

@@ -104,7 +104,7 @@ docker run -d \
 - Access the web interface at `http://<YOUR_HOST>:7000`, or at the host port selected above.
 - While the backend initializes, a lobby page appears and opens the app automatically when it is ready.
 - For readiness checks, use `GET http://<YOUR_HOST>:<HTTP_PORT>/api/ready`; it returns HTTP 200 only after the backend is serving requests.
-- For TLS reverse-proxy deployments, see [deploy/nginx/README.md](../deploy/nginx/README.md)
+- For TLS reverse-proxy deployments, see [deploy/nginx/README.md](../deploy/nginx/README.md). If the proxy runs on another host, or the container uses bridge networking, name it in `GS_TRUSTED_PROXIES`.
 
 ## Private DNS and HTTPS services in Docker
 
