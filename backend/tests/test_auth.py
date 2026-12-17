@@ -27,7 +27,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from common import auth
+from common import auth, oidc
 from common.loginthrottle import LOGIN_ATTEMPT_LIMIT, LOGIN_ATTEMPT_WINDOW_SECONDS
 from crud import preferences as preferencescrud
 from db import _create_engine
@@ -652,6 +652,90 @@ async def test_password_reset_between_the_final_check_and_the_session_revokes_it
     new_password = await auth.login("operator1", "new-password789")
     assert old_password == {"success": False, "error": auth.INVALID_LOGIN_MESSAGE}
     assert new_password["success"] is True
+
+
+def _provider_identity():
+    return oidc.OidcIdentity(
+        issuer="https://idp.example",
+        subject="sub-1",
+        groups=[],
+        preferred_username="jane",
+        email=None,
+    )
+
+
+def _run_during(monkeypatch, step, change):
+    """Start `change` at `step`, after the checks, and give it time to do all it can."""
+    original = getattr(auth, step)
+    started = []
+
+    async def change_then_step(*args, **kwargs):
+        if not started:
+            started.append(asyncio.create_task(change()))
+            await asyncio.sleep(0.3)
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(auth, step, change_then_step)
+    return started
+
+
+async def _session_id(token):
+    return (await auth.authenticate_token(token))["session_id"]
+
+
+@pytest.mark.asyncio
+async def test_password_reset_while_a_link_is_saved_leaves_no_link(file_auth_db, monkeypatch):
+    await auth.bootstrap_admin("admin", "password123")
+    user_id = (await auth.create_user("operator1", "password456", "operator"))["data"]["id"]
+    session_id = await _session_id((await auth.login("operator1", "password456"))["token"])
+
+    resets = _run_during(
+        monkeypatch,
+        "_drop_leftover_identity",
+        lambda: auth.reset_user_password(user_id, "new-password789"),
+    )
+    await auth.oidc_link_identity(user_id, session_id, _provider_identity())
+
+    assert (await resets[0])["success"] is True
+    # Whichever finished first, someone who knew the old password keeps no way in.
+    assert (await auth.get_sign_in_methods(user_id))["has_identity"] is False
+
+
+@pytest.mark.asyncio
+async def test_unlink_during_a_provider_sign_in_ends_it(file_auth_db, monkeypatch):
+    await auth.bootstrap_admin("admin", "password123")
+    user_id = (await auth.create_user("operator1", "password456", "operator"))["data"]["id"]
+    session_id = await _session_id((await auth.login("operator1", "password456"))["token"])
+    linked = await auth.oidc_link_identity(user_id, session_id, _provider_identity())
+    assert linked["success"] is True
+
+    unlinks = _run_during(
+        monkeypatch, "_create_session", lambda: auth.unlink_user_identity(user_id)
+    )
+    reply = await auth.oidc_sign_in(_provider_identity(), "operator")
+
+    assert (await unlinks[0])["success"] is True
+    if reply["success"]:
+        assert await auth.authenticate_token(reply["token"]) is None
+
+
+@pytest.mark.asyncio
+async def test_password_reset_during_a_provider_confirmation_ends_it(file_auth_db, monkeypatch):
+    await auth.bootstrap_admin("admin", "password123")
+    signed_in = await auth.oidc_sign_in(_provider_identity(), "operator")
+    user_id = signed_in["user"]["id"]
+    session_id = await _session_id(signed_in["token"])
+
+    resets = _run_during(
+        monkeypatch,
+        "_create_session",
+        lambda: auth.reset_user_password(user_id, "new-password789"),
+    )
+    reply = await auth.oidc_reauthenticate(user_id, session_id, _provider_identity())
+
+    assert (await resets[0])["success"] is True
+    if reply["success"]:
+        assert await auth.authenticate_token(reply["token"]) is None
 
 
 async def _add_identity(maker, user_id, issuer="https://idp.example", subject="sub-1"):

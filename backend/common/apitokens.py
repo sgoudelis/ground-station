@@ -16,7 +16,8 @@ from db.models import ApiTokens, AuthSessions, Users
 
 TOKEN_PREFIX = "gs_pat_"
 # Accounts without a password confirm token creation by signing in at their provider
-# again; the browser session must have been created this recently.
+# again; that confirmation must be this recent. An ordinary sign-in does not count, because
+# the provider may have answered it without asking for anything.
 FRESH_SESSION_MINUTES = 5
 
 
@@ -122,9 +123,9 @@ async def create_token(
         if user is None or not user.is_active:
             raise ValueError("Active account required.")
         if not has_usable_password(user.password_hash):
-            # No password to type: require a browser session that was just created by a
-            # fresh provider sign-in. The password lockout does not apply here.
-            if not await _is_fresh_session(session, owner_id, session_id, now):
+            # No password to type: require a browser session that was just created by
+            # confirming at the provider. The password lockout does not apply here.
+            if not await _is_recently_confirmed(session, owner_id, session_id, now):
                 raise ReauthRequired("Confirm with your sign-in provider to create a token.")
         elif user.locked_until and user.locked_until > now:
             raise ValueError("Account temporarily locked. Try again later.")
@@ -174,7 +175,7 @@ async def create_token(
         return {"token": raw_token, "data": _serialize(row)}
 
 
-async def _is_fresh_session(
+async def _is_recently_confirmed(
     session: Any, owner_id: uuid.UUID, session_id: Optional[str], now: datetime
 ) -> bool:
     if not session_id:
@@ -195,7 +196,9 @@ async def _is_fresh_session(
             )
         )
     ).scalar_one_or_none()
-    return row is not None and now - row.created_at <= timedelta(minutes=FRESH_SESSION_MINUTES)
+    if row is None or row.reauthenticated_at is None:
+        return False
+    return bool(now - row.reauthenticated_at <= timedelta(minutes=FRESH_SESSION_MINUTES))
 
 
 async def rename_token(user_id: str, token_id: str, name: str) -> Optional[dict[str, Any]]:

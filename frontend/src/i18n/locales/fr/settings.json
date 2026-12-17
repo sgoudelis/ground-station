@@ -837,7 +837,10 @@
     "sign_in_password": "Mot de passe",
     "sign_in_provider": "SSO uniquement",
     "sign_in_both": "Mot de passe et SSO",
-    "provider_only_help": "Ce compte se connecte via SSO et n'a pas de mot de passe. Si tu en définis un, cette personne pourra aussi se connecter avec un mot de passe."
+    "provider_only_help": "Ce compte se connecte via SSO et n'a pas de mot de passe. Si tu en définis un, cette personne pourra aussi se connecter avec un mot de passe.",
+    "unlink_provider": "Dissocier le compte du fournisseur",
+    "unlink_provider_help": "Ce compte est associé à un compte du fournisseur. Si tu le dissocies, cette personne sera déconnectée et ne pourra plus se connecter qu'avec un mot de passe. Définir un nouveau mot de passe dissocie aussi le compte.",
+    "unlink_provider_done": "Compte du fournisseur dissocié."
   },
   "preferences_form": {
     "aiza": "AIza..."

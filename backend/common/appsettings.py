@@ -25,7 +25,7 @@ from typing import Any, Dict, List, Literal, Optional, Tuple
 from urllib.parse import urlsplit
 
 from common import oidc
-from common.appconfig import DEFAULT_APP_CONFIG, OIDC_CONFIG_KEYS
+from common.appconfig import DEFAULT_APP_CONFIG, OIDC_CONFIG_KEYS, write_private_json
 from common.arguments import app_config_cli_overrides, arguments, resolved_app_config_path
 
 logger = logging.getLogger("app-settings")
@@ -266,9 +266,9 @@ def _read_config_dict(config_path: Path) -> Dict[str, Any]:
 def _atomic_write_json(config_path: Path, data: Dict[str, Any]) -> None:
     config_path.parent.mkdir(parents=True, exist_ok=True)
     temp_path = config_path.with_name(f".{config_path.name}.tmp")
-    with temp_path.open("w", encoding="utf-8") as file:
-        json.dump(data, file, indent=2)
-        file.write("\n")
+    # The replace keeps the new file's mode, so a config written by an older version
+    # becomes private on the next save.
+    write_private_json(temp_path, data)
     temp_path.replace(config_path)
 
 

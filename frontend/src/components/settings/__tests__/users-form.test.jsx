@@ -76,4 +76,47 @@ describe('users list sign-in methods', () => {
         expect(within(dialog).getByLabelText(/New Password \(Optional\)/)).toBeEnabled();
         await waitFor(() => expect(within(dialog).getByText(/This account signs in through SSO and has no password/)).toBeInTheDocument());
     });
+
+    const openEditDialog = async (username) => {
+        const row = (await screen.findByText(username)).closest('[role="row"]');
+        fireEvent.click(within(row).getByRole('checkbox'));
+        fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+        return screen.findByRole('dialog');
+    };
+
+    it('removes the provider link of an account that also has a password', async () => {
+        renderUsers({ oidcEnabled: true, users: [account('u2', 'bob', { has_password: true, has_identity: true })] });
+        const dialog = await openEditDialog('bob');
+        socket.emitWithAck.mockResolvedValue({
+            success: true, data: account('u2', 'bob', { has_password: true, has_identity: false }),
+        });
+
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Remove provider link' }));
+
+        await waitFor(() => expect(socket.emitWithAck).toHaveBeenCalledWith('api.call', {
+            cmd: 'users.unlink_identity', data: { user_id: 'u2' },
+        }));
+        await waitFor(() => expect(within(dialog).queryByRole('button', { name: 'Remove provider link' })).toBeNull());
+        expect(screen.queryByText('Password and SSO')).toBeNull();
+    });
+
+    it.each([
+        ['has no link', { has_password: true, has_identity: false }],
+        ['can sign in only through the provider', { has_password: false, has_identity: true }],
+    ])('does not offer to remove the link of an account that %s', async (_case, methods) => {
+        renderUsers({ oidcEnabled: true, users: [account('u1', 'alice', methods)] });
+        const dialog = await openEditDialog('alice');
+        expect(within(dialog).queryByRole('button', { name: 'Remove provider link' })).toBeNull();
+    });
+
+    it('keeps showing the link after an edit whose reply does not mention it', async () => {
+        renderUsers({ oidcEnabled: true, users: [account('u2', 'bob', { has_password: true, has_identity: true })] });
+        const dialog = await openEditDialog('bob');
+        socket.emitWithAck.mockResolvedValue({ success: true, data: account('u2', 'bob', { has_password: true }) });
+
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+
+        await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+        expect(screen.getByText('Password and SSO')).toBeInTheDocument();
+    });
 });

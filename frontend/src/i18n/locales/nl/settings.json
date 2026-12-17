@@ -837,7 +837,10 @@
     "sign_in_password": "Wachtwoord",
     "sign_in_provider": "Alleen SSO",
     "sign_in_both": "Wachtwoord en SSO",
-    "provider_only_help": "Dit account meldt zich aan via SSO en heeft geen wachtwoord. Als je er een instelt, kan deze persoon zich ook met een wachtwoord aanmelden."
+    "provider_only_help": "Dit account meldt zich aan via SSO en heeft geen wachtwoord. Als je er een instelt, kan deze persoon zich ook met een wachtwoord aanmelden.",
+    "unlink_provider": "Providerkoppeling verwijderen",
+    "unlink_provider_help": "Dit account is gekoppeld aan een provideraccount. Als je de koppeling verwijdert, wordt deze persoon afgemeld en kan die zich alleen nog met een wachtwoord aanmelden. Een nieuw wachtwoord instellen verwijdert de koppeling ook.",
+    "unlink_provider_done": "Providerkoppeling verwijderd."
   },
   "preferences_form": {
     "aiza": "AIza..."

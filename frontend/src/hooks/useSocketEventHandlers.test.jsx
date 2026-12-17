@@ -191,6 +191,32 @@ test('disconnect aborts a lost library query so later updates can refresh again'
     unmount();
 });
 
+test('rechecks sign-in only when the server closed the connection', async () => {
+    const listeners = new Map();
+    const socket = {
+        connected: false,
+        on: vi.fn((event, handler) => listeners.set(event, handler)),
+        off: vi.fn((event) => listeners.delete(event)),
+    };
+    const fetchStatus = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(
+        JSON.stringify({ setup_required: false, authenticated: false, user: null }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+    ));
+    const wrapper = ({ children }) => <Provider store={store}>{children}</Provider>;
+    const { unmount } = renderHook(() => useSocketEventHandlers(socket), { wrapper });
+
+    // A network drop reconnects by itself, and the connect handler checks then.
+    await act(async () => listeners.get('disconnect')('transport close'));
+    expect(fetchStatus).not.toHaveBeenCalled();
+
+    // A session the server ended does not: without the check the page stays on "Connecting".
+    await act(async () => listeners.get('disconnect')('io server disconnect'));
+    await waitFor(() => expect(store.getState().auth.statusInitialized).toBe(true));
+    expect(fetchStatus).toHaveBeenCalledTimes(1);
+    expect(store.getState().auth.authenticated).toBe(false);
+    unmount();
+});
+
 test('configuration errors open one detailed dialog without a duplicate toast', () => {
     const listeners = new Map();
     const socket = {

@@ -16,12 +16,13 @@ depends_on = None
 
 def upgrade() -> None:
     # Only adds a table: the users table is left exactly as it is.
+    # Uuid, not UUID: on SQLite a native UUID column turns all-digit ids into floats.
     op.create_table(
         "user_identities",
-        sa.Column("id", sa.UUID(), primary_key=True, nullable=False),
+        sa.Column("id", sa.Uuid(as_uuid=True), primary_key=True, nullable=False),
         sa.Column(
             "user_id",
-            sa.UUID(),
+            sa.Uuid(as_uuid=True),
             sa.ForeignKey("users.id", ondelete="CASCADE"),
             nullable=False,
         ),

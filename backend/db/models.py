@@ -945,6 +945,9 @@ class AuthSessions(Base):
     last_seen_at = Column(AwareDateTime, nullable=True)
     created_ip = Column(String, nullable=True)
     created_user_agent = Column(String, nullable=True)
+    # Set only when this session came from confirming at the sign-in provider again; an
+    # ordinary provider sign-in leaves it empty.
+    reauthenticated_at = Column(AwareDateTime, nullable=True)
     created_at = Column(AwareDateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
     updated_at = Column(
         AwareDateTime,

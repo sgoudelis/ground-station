@@ -103,6 +103,24 @@ async def reset_user_password(sio: Any, data: Any, logger: Any, sid: str) -> Dic
         return {"success": False, "error": str(exc)}
 
 
+async def unlink_user_identity(sio: Any, data: Any, logger: Any, sid: str) -> Dict[str, Any]:
+    del logger, sid
+    actor_id = _admin_user_id()
+    if not actor_id:
+        return {"success": False, "error": "Admin access is required."}
+    try:
+        payload = _payload(data)
+        result: Dict[str, Any] = await authsvc.unlink_user_identity(
+            user_id=_required_id(payload),
+            actor_user_id=actor_id,
+        )
+        # Removing the link revokes the user's sessions; drop their sockets too.
+        await _disconnect_changed_user(sio, result)
+        return result
+    except ValueError as exc:
+        return {"success": False, "error": str(exc)}
+
+
 async def delete_user(sio: Any, data: Any, logger: Any, sid: str) -> Dict[str, Any]:
     del logger, sid
     actor_id = _admin_user_id()
@@ -127,6 +145,7 @@ def register_handlers(registry: Any) -> None:
             "users.create": (create_user, "api_call"),
             "users.update": (update_user, "api_call"),
             "users.reset_password": (reset_user_password, "api_call"),
+            "users.unlink_identity": (unlink_user_identity, "api_call"),
             "users.delete": (delete_user, "api_call"),
         }
     )

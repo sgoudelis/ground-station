@@ -332,7 +332,7 @@ export const useSocketEventHandlers = (socket, enabled = true) => {
         });
 
         // Disconnect event
-        listen('disconnect', () => {
+        listen('disconnect', (reason) => {
             ++bootstrapGenerationRef.current;
             pendingSyncRef.current = null;
             cancelLibraryRefresh();
@@ -347,6 +347,10 @@ export const useSocketEventHandlers = (socket, enabled = true) => {
             // A reconnected socket must JOIN again to acquire observation control.
             dispatch(setIsStreaming(false));
             dispatch(setJoinedSdrId(null));
+            // The server closes the socket when it ends a session (password reset, disabled
+            // account, removed provider link), and Socket.IO does not reconnect after that. Ask
+            // whether we are still signed in, or the page would show "Connecting" forever.
+            if (reason === 'io server disconnect') void dispatch(loadAuthStatus());
         });
 
         listen('connect_error', (error) => {

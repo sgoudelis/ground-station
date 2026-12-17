@@ -256,6 +256,17 @@ export const resetUserPassword = createAsyncThunk(
     }
 );
 
+export const unlinkUserIdentity = createAsyncThunk(
+    'auth/unlinkUserIdentity',
+    async ({ socket, userId }, { rejectWithValue }) => {
+        try {
+            return await callUsersApi(socket, 'users.unlink_identity', { user_id: userId });
+        } catch (error) {
+            return rejectWithValue(error?.message || 'Failed to remove the provider link.');
+        }
+    }
+);
+
 export const deleteUser = createAsyncThunk(
     'auth/deleteUser',
     async ({ socket, userId }, { rejectWithValue }) => {
@@ -332,6 +343,9 @@ const authSlice = createSlice({
                     // Backward compatibility for backend versions that do not yet return setup_mode.
                     state.setupMode = SETUP_MODE_FULL;
                 }
+                // The server just ended this session. A request cut off by that has left a connection
+                // error behind, which means nothing on the sign-in screen.
+                if (state.authenticated && !payload.authenticated) state.error = null;
                 state.authenticated = Boolean(payload.authenticated);
                 state.user = payload.user || null;
                 state.station = payload.station || null;
@@ -427,12 +441,18 @@ const authSlice = createSlice({
             .addCase(updateUser.fulfilled, (state, action) => {
                 const updated = action.payload;
                 if (!updated) return;
-                state.users = state.users.map((user) => (user.id === updated.id ? updated : user));
+                // Merge: the reply leaves out list-only fields such as has_identity.
+                state.users = state.users.map((user) => (user.id === updated.id ? { ...user, ...updated } : user));
             })
             .addCase(resetUserPassword.fulfilled, (state, action) => {
                 const updated = action.payload;
                 if (!updated) return;
-                state.users = state.users.map((user) => (user.id === updated.id ? updated : user));
+                state.users = state.users.map((user) => (user.id === updated.id ? { ...user, ...updated } : user));
+            })
+            .addCase(unlinkUserIdentity.fulfilled, (state, action) => {
+                const updated = action.payload;
+                if (!updated) return;
+                state.users = state.users.map((user) => (user.id === updated.id ? { ...user, ...updated } : user));
             })
             .addCase(deleteUser.fulfilled, (state, action) => {
                 const deleted = action.payload;
@@ -444,6 +464,7 @@ const authSlice = createSlice({
                     action.type === createUser.pending.type ||
                     action.type === updateUser.pending.type ||
                     action.type === resetUserPassword.pending.type ||
+                    action.type === unlinkUserIdentity.pending.type ||
                     action.type === deleteUser.pending.type,
                 (state) => {
                     // Keep the users table and dialogs in sync with in-flight user-management requests.
@@ -456,6 +477,7 @@ const authSlice = createSlice({
                     action.type === createUser.fulfilled.type ||
                     action.type === updateUser.fulfilled.type ||
                     action.type === resetUserPassword.fulfilled.type ||
+                    action.type === unlinkUserIdentity.fulfilled.type ||
                     action.type === deleteUser.fulfilled.type,
                 (state) => {
                     state.loadingAction = false;
@@ -467,6 +489,7 @@ const authSlice = createSlice({
                     action.type === createUser.rejected.type ||
                     action.type === updateUser.rejected.type ||
                     action.type === resetUserPassword.rejected.type ||
+                    action.type === unlinkUserIdentity.rejected.type ||
                     action.type === deleteUser.rejected.type,
                 (state, action) => {
                     state.loadingAction = false;

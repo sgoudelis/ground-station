@@ -32,6 +32,7 @@ import {
     deleteUser,
     fetchUsers,
     resetUserPassword,
+    unlinkUserIdentity,
     updateUser,
 } from '../auth/auth-slice.jsx';
 import { useTranslation } from 'react-i18next';
@@ -169,6 +170,8 @@ function UsersForm() {
             isActive: Boolean(selectedUser.is_active),
             // Signs in only through the provider; an admin can still set a password (break-glass).
             providerOnly: selectedUser.has_password === false,
+            // The link can be removed only while a password is left to sign in with.
+            canUnlink: Boolean(selectedUser.has_identity) && selectedUser.has_password !== false,
         });
         setOpenUserDialog(true);
     };
@@ -260,6 +263,18 @@ function UsersForm() {
         toast.success('User updated successfully.');
         setOpenUserDialog(false);
         resetDialogState();
+    };
+
+    const handleUnlinkIdentity = async () => {
+        setLocalError('');
+        const action = await dispatch(unlinkUserIdentity({ socket, userId: userForm.id }));
+        if (!unlinkUserIdentity.fulfilled.match(action)) {
+            setLocalError(action.payload || action.error?.message || 'Failed to remove the provider link.');
+            return;
+        }
+        toast.success(t('users_form.unlink_provider_done', { defaultValue: 'Provider link removed.' }));
+        // Keep the dialog open: role or password edits in it are not saved yet.
+        setUserForm((current) => ({ ...current, canUnlink: false }));
     };
 
     const handleDeleteUsers = async () => {
@@ -497,6 +512,16 @@ function UsersForm() {
                                     ? 'Leave password fields empty to keep current password.'
                                     : 'Password must be at least 8 characters long.'}
                             </FormHelperText>
+                        )}
+                        {isEditing && userForm.canUnlink && (
+                            <Box>
+                                <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
+                                    {t('users_form.unlink_provider_help', { defaultValue: 'This account is linked to a provider account. Removing the link signs this person out and leaves only password sign-in. Setting a new password also removes the link.' })}
+                                </Typography>
+                                <CapsButton size="small" variant="outlined" color="error" onClick={handleUnlinkIdentity} disabled={isBusy}>
+                                    {t('users_form.unlink_provider', { defaultValue: 'Remove provider link' })}
+                                </CapsButton>
+                            </Box>
                         )}
                     </Stack>
                 </DialogContent>

@@ -845,7 +845,10 @@
     "sign_in_password": "Password",
     "sign_in_provider": "SSO only",
     "sign_in_both": "Password and SSO",
-    "provider_only_help": "This account signs in through SSO and has no password. Setting one lets this person also sign in with a password."
+    "provider_only_help": "This account signs in through SSO and has no password. Setting one lets this person also sign in with a password.",
+    "unlink_provider": "Remove provider link",
+    "unlink_provider_help": "This account is linked to a provider account. Removing the link signs this person out and leaves only password sign-in. Setting a new password also removes the link.",
+    "unlink_provider_done": "Provider link removed."
   },
   "setup": {
     "username": "Username",

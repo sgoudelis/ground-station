@@ -1,6 +1,7 @@
 # Copyright (c) 2026 Efstratios Goudelis
 
 import json
+import stat
 from argparse import Namespace
 
 import pytest
@@ -435,3 +436,31 @@ async def test_connection_test_handler_reports_the_provider_or_the_reason(monkey
     monkeypatch.setattr(appsettings_handlers.oidc, "check_provider", _refused)
     reply = await appsettings_handlers.check_oidc_connection(None, None, Logger(), "sid")
     assert reply == {"success": False, "error": "discovery_issuer_mismatch"}
+
+
+def _mode(path):
+    return stat.S_IMODE(path.stat().st_mode)
+
+
+def test_saving_makes_the_config_file_private(tmp_path):
+    # The file can hold the provider's client secret. Start from the state an older version
+    # left behind: a readable config, and a readable temporary file from an interrupted save.
+    service = _build_service(tmp_path)
+    _write_json(service.config_path, {"port": 5050})
+    service.config_path.chmod(0o644)
+    leftover = tmp_path / ".app_config.json.tmp"
+    leftover.write_text("{}", encoding="utf-8")
+    leftover.chmod(0o644)
+
+    appsettings._atomic_write_json(service.config_path, {"port": 5051})
+
+    assert _read_json(service.config_path) == {"port": 5051}
+    assert _mode(service.config_path) == 0o600
+    assert not leftover.exists()
+
+
+def test_default_config_file_is_created_private(tmp_path):
+    config_path = tmp_path / "configs" / "app_config.json"
+    assert appconfig.load_app_config(config_path) == appconfig.DEFAULT_APP_CONFIG
+    assert _read_json(config_path) == appconfig.DEFAULT_APP_CONFIG
+    assert _mode(config_path) == 0o600

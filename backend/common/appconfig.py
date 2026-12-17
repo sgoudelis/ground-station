@@ -15,6 +15,7 @@
 
 import json
 import logging
+import os
 from pathlib import Path
 from typing import Any, Dict
 
@@ -71,6 +72,19 @@ OIDC_CONFIG_KEYS = (
 )
 
 
+def write_private_json(path: Path, data: Dict[str, Any]) -> None:
+    """Write a new JSON file that only the account running the app can read.
+
+    The app config can hold the sign-in provider's client secret. The mode applies only when
+    the file is created, so remove any leftover first and refuse to write through a link.
+    """
+    path.unlink(missing_ok=True)
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as file:
+        json.dump(data, file, indent=2)
+        file.write("\n")
+
+
 def load_app_config(config_path: Path) -> Dict[str, Any]:
     """
     Load app configuration from JSON file.
@@ -89,8 +103,7 @@ def load_app_config(config_path: Path) -> Dict[str, Any]:
             return dict(DEFAULT_APP_CONFIG)
 
         config_path.parent.mkdir(parents=True, exist_ok=True)
-        with config_path.open("w") as f:
-            json.dump(DEFAULT_APP_CONFIG, f, indent=2)
+        write_private_json(config_path, DEFAULT_APP_CONFIG)
         logger.info("Wrote default app config to %s", config_path)
         return dict(DEFAULT_APP_CONFIG)
     except Exception as e:

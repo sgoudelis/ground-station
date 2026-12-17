@@ -880,7 +880,10 @@
     "sign_in_password": "密码",
     "sign_in_provider": "仅 SSO",
     "sign_in_both": "密码和 SSO",
-    "provider_only_help": "此账户通过 SSO 登录，没有密码。设置密码后，此人也可以用密码登录。"
+    "provider_only_help": "此账户通过 SSO 登录，没有密码。设置密码后，此人也可以用密码登录。",
+    "unlink_provider": "移除提供方关联",
+    "unlink_provider_help": "此账户已关联提供方账户。移除关联后，此人会被登出，并且只能用密码登录。设置新密码也会移除关联。",
+    "unlink_provider_done": "提供方关联已移除。"
   },
   "usage": {
     "title": "活动共享",

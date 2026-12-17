@@ -28,7 +28,7 @@ import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from http.cookies import SimpleCookie
-from typing import Any, Awaitable, Callable, Dict, Optional, TypeVar
+from typing import Any, Dict, Optional
 
 from passlib.context import CryptContext
 from sqlalchemy import and_, delete, func, or_, select, text, update
@@ -67,7 +67,6 @@ SETUP_MODE_NONE = "none"
 SETUP_MODE_FULL = "full_setup"
 SETUP_MODE_ADMIN_RECOVERY = "admin_recovery"
 logger = logging.getLogger(__name__)
-_RetryResult = TypeVar("_RetryResult")
 
 setup_allowed_commands = {
     "get-locations",
@@ -434,36 +433,6 @@ async def _retry_after_sqlite_lock(
     return True
 
 
-async def _run_with_sqlite_retry(
-    operation_name: str,
-    work: Callable[[Any], Awaitable[_RetryResult]],
-) -> _RetryResult:
-    """Run `work(session)` in a fresh session, retrying while SQLite reports a lock.
-
-    `work` must commit its own changes. Any exception rolls the session back.
-    """
-    max_attempts = len(_sqlite_lock_retry_delays_seconds) + 1
-    for attempt_index in range(max_attempts):
-        async with AsyncSessionLocal() as session:
-            try:
-                return await work(session)
-            except OperationalError as exc:
-                await session.rollback()
-                should_retry = await _retry_after_sqlite_lock(
-                    exc,
-                    operation_name=operation_name,
-                    attempt_index=attempt_index,
-                )
-                if should_retry:
-                    continue
-                raise
-            except Exception:
-                await session.rollback()
-                raise
-
-    raise RuntimeError(f"{operation_name} retry loop exhausted unexpectedly")
-
-
 def _resolve_session_ttl_days(keep_session_active: bool) -> int:
     return _session_ttl_keep_active_days if keep_session_active else _session_ttl_default_days
 
@@ -474,6 +443,7 @@ async def _create_session(
     client_ip: Optional[str] = None,
     user_agent: Optional[str] = None,
     session_ttl_days: Optional[int] = None,
+    reauthenticated_at: Optional[datetime] = None,
 ) -> tuple[str, AuthSessions]:
     now = _utcnow()
     ttl_days = max(int(session_ttl_days or _session_ttl_default_days), 1)
@@ -485,6 +455,7 @@ async def _create_session(
         last_seen_at=now,
         created_ip=client_ip,
         created_user_agent=user_agent,
+        reauthenticated_at=reauthenticated_at,
         created_at=now,
         updated_at=now,
     )
@@ -965,6 +936,16 @@ async def reset_user_password(
         if user_row is None:
             return {"success": False, "error": "User not found."}
 
+        # Replacing a password shuts out whoever knew the old one, and that person could
+        # have linked their own provider account with it, so the links go too. An account
+        # without a password was created by its provider sign-in: giving it a first
+        # password must not take that sign-in away.
+        if has_usable_password(user_row.password_hash):
+            await session.execute(
+                delete(UserIdentities).where(UserIdentities.user_id == user_row.id)
+            )
+        has_identity = await _has_identity(session, user_row.id)
+
         user_row.password_hash = hash_password(validated_password)
         user_row.failed_login_count = 0
         user_row.locked_until = None
@@ -987,7 +968,48 @@ async def reset_user_password(
         )
         await session.commit()
         await session.refresh(user_row)
-        return {"success": True, "data": _serialize_user(user_row)}
+        return {
+            "success": True,
+            "data": {**_serialize_user(user_row), "has_identity": has_identity},
+        }
+
+
+async def unlink_user_identity(
+    user_id: str,
+    actor_user_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Remove an account's provider link and sign the account out (admin action)."""
+    target_id = _to_uuid(user_id)
+    actor_id = _to_uuid(actor_user_id) if actor_user_id else None
+    now = _utcnow()
+
+    async with AsyncSessionLocal() as session:
+        user_row = (
+            await session.execute(select(Users).where(Users.id == target_id).limit(1))
+        ).scalar_one_or_none()
+        if user_row is None:
+            return {"success": False, "error": "User not found."}
+        if not await _has_identity(session, user_row.id):
+            return {"success": False, "error": "No provider account is linked."}
+        if not has_usable_password(user_row.password_hash):
+            # The link is the only way into this account.
+            return {
+                "success": False,
+                "error": "Set a password for this account before removing its provider link.",
+            }
+
+        await session.execute(delete(UserIdentities).where(UserIdentities.user_id == user_row.id))
+        user_row.updated_by_user_id = actor_id
+        user_row.updated_at = now
+        # Sessions do not record how they were started, so end all of them.
+        await session.execute(
+            update(AuthSessions)
+            .where(and_(AuthSessions.user_id == user_row.id, AuthSessions.revoked_at.is_(None)))
+            .values(revoked_at=now, revoke_reason="identity_unlinked", updated_at=now)
+        )
+        await session.commit()
+        await session.refresh(user_row)
+        return {"success": True, "data": {**_serialize_user(user_row), "has_identity": False}}
 
 
 async def delete_user(
@@ -1057,6 +1079,15 @@ OIDC_ERROR_ACCOUNT_LOCKED = "account_locked"
 _username_disallowed_chars = re.compile(r"[^a-z0-9._-]")
 
 
+async def _has_identity(session: Any, user_id: Any) -> bool:
+    identity_id = (
+        await session.execute(
+            select(UserIdentities.id).where(UserIdentities.user_id == user_id).limit(1)
+        )
+    ).scalar_one_or_none()
+    return identity_id is not None
+
+
 async def get_sign_in_methods(user_id: Optional[str]) -> Dict[str, bool]:
     """How a user can sign in, for the account screens."""
     target_id = _to_uuid(user_id) if user_id else None
@@ -1066,14 +1097,10 @@ async def get_sign_in_methods(user_id: Optional[str]) -> Dict[str, bool]:
         password_hash = (
             await session.execute(select(Users.password_hash).where(Users.id == target_id))
         ).scalar_one_or_none()
-        identity_id = (
-            await session.execute(
-                select(UserIdentities.id).where(UserIdentities.user_id == target_id).limit(1)
-            )
-        ).scalar_one_or_none()
+        has_identity = await _has_identity(session, target_id)
     return {
         "has_password": has_usable_password(password_hash),
-        "has_identity": identity_id is not None,
+        "has_identity": has_identity,
     }
 
 
@@ -1171,6 +1198,22 @@ async def _is_last_active_admin(session: Any, user_row: Any) -> bool:
         )
     ).scalar_one()
     return int(other_admins or 0) == 0
+
+
+async def _run_identity_change(operation_name: str, work: Any) -> Dict[str, Any]:
+    """Run `work(session)` holding the write lock from its first check to its commit.
+
+    Without the lock, a password reset, disable or unlink could land between the two, and
+    the link or session added afterwards would survive it.
+    """
+
+    async def locked_work(session: Any) -> Dict[str, Any]:
+        await session.execute(text("BEGIN IMMEDIATE"))
+        reply: Dict[str, Any] = await work(session)
+        return reply
+
+    result: Dict[str, Any] = await _run_with_sqlite_lock_retry(operation_name, locked_work)
+    return result
 
 
 async def oidc_sign_in(
@@ -1272,7 +1315,7 @@ async def oidc_sign_in(
             await session.rollback()
             return _oidc_error(OIDC_ERROR_USERNAME_TAKEN)
 
-    return await _run_with_sqlite_retry("oidc_sign_in", work)
+    return await _run_identity_change("oidc_sign_in", work)
 
 
 async def _is_live_session(session: Any, user_id: Any, session_id: Any, now: datetime) -> bool:
@@ -1379,7 +1422,7 @@ async def oidc_link_identity(
             return _oidc_error(OIDC_ERROR_IDENTITY_IN_USE)
         return {"success": True, "user": _serialize_user(user_row)}
 
-    return await _run_with_sqlite_retry("oidc_link_identity", work)
+    return await _run_identity_change("oidc_link_identity", work)
 
 
 async def oidc_reauthenticate(
@@ -1419,6 +1462,8 @@ async def oidc_reauthenticate(
             client_ip=client_ip,
             user_agent=user_agent,
             session_ttl_days=OIDC_SESSION_TTL_DAYS,
+            # The only place that sets this: the person just proved who they are.
+            reauthenticated_at=now,
         )
         await session.execute(
             update(AuthSessions)
@@ -1434,4 +1479,4 @@ async def oidc_reauthenticate(
         await session.commit()
         return {"success": True, "token": token, "user": _serialize_user(user_row)}
 
-    return await _run_with_sqlite_retry("oidc_reauthenticate", work)
+    return await _run_identity_change("oidc_reauthenticate", work)

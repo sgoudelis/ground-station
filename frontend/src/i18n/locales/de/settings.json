@@ -815,7 +815,10 @@
     "sign_in_password": "Passwort",
     "sign_in_provider": "Nur SSO",
     "sign_in_both": "Passwort und SSO",
-    "provider_only_help": "Dieses Konto meldet sich über SSO an und hat kein Passwort. Wenn du eines festlegst, kann sich diese Person auch mit Passwort anmelden."
+    "provider_only_help": "Dieses Konto meldet sich über SSO an und hat kein Passwort. Wenn du eines festlegst, kann sich diese Person auch mit Passwort anmelden.",
+    "unlink_provider": "Anbieter-Verknüpfung entfernen",
+    "unlink_provider_help": "Dieses Konto ist mit einem Anbieterkonto verknüpft. Wenn du die Verknüpfung entfernst, wird diese Person abgemeldet und kann sich nur noch mit Passwort anmelden. Auch ein neues Passwort entfernt die Verknüpfung.",
+    "unlink_provider_done": "Anbieter-Verknüpfung entfernt."
   },
   "preferences_form": {
     "aiza": "AIza..."

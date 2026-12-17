@@ -11,6 +11,7 @@ import reducer, {
     resetUserPassword,
     setShowLogoutConfirmation,
     startOidcSignIn,
+    unlinkUserIdentity,
     updateUser,
 } from './auth-slice.jsx';
 
@@ -100,6 +101,7 @@ describe('auth slice', () => {
                 if (cmd === 'users.create') return { success: true, data: { id: 'user-1', username: data.username } };
                 if (cmd === 'users.update') return { success: true, data: { id: data.user_id, role: data.role } };
                 if (cmd === 'users.reset_password') return { success: true, data: { id: data.user_id } };
+                if (cmd === 'users.unlink_identity') return { success: true, data: { id: data.user_id } };
                 if (cmd === 'users.delete') return { success: true, data: { id: data.user_id } };
                 throw new Error(`Unexpected command: ${cmd}`);
             }),
@@ -110,16 +112,32 @@ describe('auth slice', () => {
         await store.dispatch(createUser({ socket, username: 'operator', password: 'password123', role: 'operator' }));
         await store.dispatch(updateUser({ socket, userId: 'user-1', role: 'admin', isActive: true }));
         await store.dispatch(resetUserPassword({ socket, userId: 'user-1', password: 'replacement123' }));
+        await store.dispatch(unlinkUserIdentity({ socket, userId: 'user-1' }));
         await store.dispatch(deleteUser({ socket, userId: 'user-1' }));
 
         expect(socket.emitWithAck.mock.calls.map(([, payload]) => payload.cmd)).toEqual([
-            'users.list', 'users.create', 'users.update', 'users.reset_password', 'users.delete',
+            'users.list', 'users.create', 'users.update', 'users.reset_password',
+            'users.unlink_identity', 'users.delete',
         ]);
         expect(socket.emitWithAck).toHaveBeenCalledWith('api.call', {
             cmd: 'users.update', data: { user_id: 'user-1', role: 'admin', is_active: true },
         });
         expect(store.getState().auth.users).toEqual([]);
         expect(fetch).not.toHaveBeenCalled();
+    });
+
+    it('drops a cut-off request error when the server has ended the session', () => {
+        const store = createStore();
+        const status = (authenticated) => loadAuthStatus.fulfilled({ authenticated, user: null }, 'status');
+        const cutOff = () => unlinkUserIdentity.rejected(null, 'unlink', {}, 'socket has been disconnected');
+
+        store.dispatch(status(true));
+        store.dispatch(cutOff());
+        store.dispatch(status(true));
+        expect(store.getState().auth.error).toBe('socket has been disconnected');
+
+        store.dispatch(status(false));
+        expect(store.getState().auth.error).toBeNull();
     });
 
     it('reports socket errors without retrying an uncertain mutation', async () => {

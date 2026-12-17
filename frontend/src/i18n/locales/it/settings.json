@@ -834,7 +834,10 @@
     "sign_in_password": "Password",
     "sign_in_provider": "Solo SSO",
     "sign_in_both": "Password e SSO",
-    "provider_only_help": "Questo account accede tramite SSO e non ha una password. Se ne imposti una, questa persona potrà accedere anche con la password."
+    "provider_only_help": "Questo account accede tramite SSO e non ha una password. Se ne imposti una, questa persona potrà accedere anche con la password.",
+    "unlink_provider": "Rimuovi collegamento al provider",
+    "unlink_provider_help": "Questo account è collegato a un account del provider. Se rimuovi il collegamento, questa persona verrà disconnessa e potrà accedere solo con la password. Anche impostare una nuova password rimuove il collegamento.",
+    "unlink_provider_done": "Collegamento al provider rimosso."
   },
   "setup": {
     "confirm_password": "Conferma password",

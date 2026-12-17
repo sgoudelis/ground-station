@@ -837,7 +837,10 @@
     "sign_in_password": "Contraseña",
     "sign_in_provider": "Solo SSO",
     "sign_in_both": "Contraseña y SSO",
-    "provider_only_help": "Esta cuenta inicia sesión con SSO y no tiene contraseña. Si estableces una, esta persona también podrá iniciar sesión con contraseña."
+    "provider_only_help": "Esta cuenta inicia sesión con SSO y no tiene contraseña. Si estableces una, esta persona también podrá iniciar sesión con contraseña.",
+    "unlink_provider": "Quitar vínculo del proveedor",
+    "unlink_provider_help": "Esta cuenta está vinculada a una cuenta del proveedor. Si quitas el vínculo, se cerrará la sesión de esta persona y solo podrá iniciar sesión con contraseña. Establecer una contraseña nueva también quita el vínculo.",
+    "unlink_provider_done": "Vínculo del proveedor eliminado."
   },
   "preferences_form": {
     "aiza": "AIza..."

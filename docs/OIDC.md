@@ -56,9 +56,17 @@ remove it.
 
 **The client secret is stored in plain text** in `app_config.json`, in Ground Station's
 `data/configs` folder (`backend/data/configs/app_config.json` in a source install, or inside the
-data volume you mount in Docker). Anyone who can read that folder can read the secret. Keep the
-data folder readable only by the account that runs Ground Station, and treat backups of it as
-secret.
+data volume you mount in Docker). Ground Station makes the file readable only by the account it
+runs as. Keep the data folder private as well, and treat backups of it as secret.
+
+### Behind another reverse proxy
+
+Ground Station limits how many sign-ins one client address can have waiting at the provider,
+and that only works when it sees each browser's own address. If another reverse proxy sits in
+front of the Docker container, name it in `GS_TRUSTED_PROXIES` (see
+[deploy/nginx/README.md](../deploy/nginx/README.md#trusted-proxies)). Without it every browser
+appears to come from the proxy, and one client sending many requests can cancel the sign-ins
+other people have in progress. Password sign-in keeps working in that case.
 
 ## 3. Signing in
 
@@ -73,8 +81,11 @@ The sign-in screen shows **Sign in with SSO** under the password form.
 - **Role:** read from the groups on every sign-in, so a change at the provider applies at the
   next sign-in. The last active admin is never demoted by a group change.
 - **Session length:** provider sign-ins last one day; password sessions keep their usual
-  length. Removing someone at the provider stops their access within a day at most. Signing out
-  of Ground Station does not sign out of the provider.
+  length. Signing out of Ground Station does not sign out of the provider.
+- **Removing someone:** taking a person out of the groups at the provider refuses their next
+  sign-in, and their browser session ends within a day at most. **API tokens they already
+  created keep working**, because tokens do not go through the provider. To stop all access,
+  also disable the account under **Users** in Ground Station.
 
 ## 4. Linking an existing account
 
@@ -91,17 +102,28 @@ An account with no password cannot start a link. An admin sets a password for it
 
 Creating an API token normally asks for the current password. An account created through the
 provider has none, so the dialog offers **Confirm with SSO** instead: the person signs in at the
-provider again and returns to the dialog to create the token. The confirmation must be recent
-(about five minutes); after that, the dialog asks again.
+provider again and returns to the dialog to create the token. An ordinary sign-in does not
+count, however recent it is. The confirmation lasts about five minutes; after that, the dialog
+asks again.
 
 ## 6. Admin tools
 
 **Users** in the admin settings shows how each account signs in: Password, SSO only, or both.
 Admins can still set a password for an SSO-only account, which lets that person also sign in with
-a password, for example while the provider is unavailable. Disabling an account also blocks
-provider sign-in. Deleting an account removes its link too, so a person who is still in a mapped
-group gets a new account at their next provider sign-in: remove them from the group at the
-provider as well, or disable the account instead of deleting it.
+a password, for example while the provider is unavailable.
+
+To remove a link, edit the account and choose **Remove provider link**. This signs the person
+out, and they can link again with their password. It is not offered for an SSO-only account,
+because the link is the only way into it: set a password first.
+
+Setting a new password for an account that already has one also removes its link. Someone who
+knew the old password could have linked their own provider account, and would otherwise still
+get in. Setting the first password of an SSO-only account keeps its link.
+
+Disabling an account also blocks provider sign-in. Deleting an account removes its link too, so
+a person who is still in a mapped group gets a new account at their next provider sign-in:
+remove them from the group at the provider as well, or disable the account instead of deleting
+it.
 
 ## Changing the issuer URL
 

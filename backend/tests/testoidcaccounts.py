@@ -395,6 +395,69 @@ async def test_link_refused_after_logout_during_round_trip(maker, admin):
     assert await _identities(maker) == []
 
 
+# --- Removing a link ------------------------------------------------------------------
+
+
+async def _linked_admin(maker, admin):
+    admin_id = admin["user"]["id"]
+    linked = await auth.oidc_link_identity(
+        admin_id, await _sid(maker, admin["token"]), _identity(subject="sub-admin")
+    )
+    assert linked["success"] is True
+    return admin_id
+
+
+async def test_unlink_removes_the_link_and_signs_the_account_out(maker, admin):
+    admin_id = await _linked_admin(maker, admin)
+
+    result = await auth.unlink_user_identity(admin_id, actor_user_id=admin_id)
+
+    assert result["success"] is True
+    assert result["data"]["has_identity"] is False
+    assert await _identities(maker) == []
+    assert await auth.authenticate_token(admin["token"]) is None
+    assert (await _session_for(maker, admin["token"])).revoke_reason == "identity_unlinked"
+    # The provider account no longer leads here, and the password still does.
+    again = await auth.oidc_sign_in(
+        _identity(subject="sub-admin", preferred_username="admin"), "admin"
+    )
+    assert again["error_code"] == auth.OIDC_ERROR_USERNAME_TAKEN
+    assert (await auth.login("admin", ADMIN_PASSWORD))["success"] is True
+
+
+async def test_unlink_is_refused_when_it_is_the_only_way_in(maker, admin):
+    signed_in = await auth.oidc_sign_in(_identity(), "operator")
+    result = await auth.unlink_user_identity(signed_in["user"]["id"])
+    assert result["success"] is False
+    assert "Set a password" in result["error"]
+    assert len(await _identities(maker)) == 1
+    assert await auth.authenticate_token(signed_in["token"]) is not None
+
+
+async def test_unlink_without_a_link_or_user_is_refused(maker, admin):
+    unlinked = await auth.unlink_user_identity(admin["user"]["id"])
+    assert unlinked == {"success": False, "error": "No provider account is linked."}
+    missing = await auth.unlink_user_identity(str(uuid.uuid4()))
+    assert missing == {"success": False, "error": "User not found."}
+    assert await auth.authenticate_token(admin["token"]) is not None
+
+
+async def test_password_reset_removes_the_link(maker, admin):
+    # Someone who knew the old password could have linked their own provider account.
+    admin_id = await _linked_admin(maker, admin)
+    result = await auth.reset_user_password(admin_id, secrets.token_urlsafe(12))
+    assert result["data"]["has_identity"] is False
+    assert await _identities(maker) == []
+
+
+async def test_first_password_for_a_provider_account_keeps_the_link(maker, admin):
+    signed_in = await auth.oidc_sign_in(_identity(), "operator")
+    result = await auth.reset_user_password(signed_in["user"]["id"], secrets.token_urlsafe(12))
+    assert result["data"]["has_identity"] is True
+    again = await auth.oidc_sign_in(_identity(), "operator")
+    assert again["user"]["id"] == signed_in["user"]["id"]
+
+
 # --- Re-authentication ----------------------------------------------------------------
 
 
@@ -437,26 +500,52 @@ def token_maker(maker, monkeypatch):
     return maker
 
 
-async def test_provider_account_with_fresh_session_can_create_token(token_maker, admin):
+async def _confirmed_sign_in(maker):
+    """Sign in through the provider, then confirm there again as the token dialog does."""
     signed_in = await auth.oidc_sign_in(_identity(), "operator")
-    session_row = await _session_for(token_maker, signed_in["token"])
+    confirmed = await auth.oidc_reauthenticate(
+        signed_in["user"]["id"], await _sid(maker, signed_in["token"]), _identity()
+    )
+    assert confirmed["success"] is True
+    return confirmed
+
+
+async def test_provider_account_can_create_token_after_confirming(token_maker, admin):
+    confirmed = await _confirmed_sign_in(token_maker)
     created = await apitokens.create_token(
-        signed_in["user"]["id"], "", "Automation", ["station:read"], session_id=str(session_row.id)
+        confirmed["user"]["id"],
+        "",
+        "Automation",
+        ["station:read"],
+        session_id=await _sid(token_maker, confirmed["token"]),
     )
     assert created["token"].startswith(apitokens.TOKEN_PREFIX)
 
 
-async def test_provider_account_with_old_session_must_reauthenticate(token_maker, admin):
+async def test_ordinary_provider_sign_in_is_not_a_confirmation(token_maker, admin):
+    # The provider may have answered it without asking for anything, however recent it is.
     signed_in = await auth.oidc_sign_in(_identity(), "operator")
+    with pytest.raises(apitokens.ReauthRequired):
+        await apitokens.create_token(
+            signed_in["user"]["id"],
+            "",
+            "Automation",
+            ["station:read"],
+            session_id=await _sid(token_maker, signed_in["token"]),
+        )
+
+
+async def test_provider_account_with_old_confirmation_must_confirm_again(token_maker, admin):
+    confirmed = await _confirmed_sign_in(token_maker)
     async with token_maker() as session:
         session_row = (
             await session.execute(
                 select(AuthSessions).where(
-                    AuthSessions.token_hash == auth._hash_token(signed_in["token"])
+                    AuthSessions.token_hash == auth._hash_token(confirmed["token"])
                 )
             )
         ).scalar_one()
-        session_row.created_at = session_row.created_at - timedelta(
+        session_row.reauthenticated_at = session_row.reauthenticated_at - timedelta(
             minutes=apitokens.FRESH_SESSION_MINUTES + 1
         )
         await session.commit()
@@ -465,7 +554,7 @@ async def test_provider_account_with_old_session_must_reauthenticate(token_maker
     for session_id in (old_session_id, None, "not-a-uuid"):
         with pytest.raises(apitokens.ReauthRequired):
             await apitokens.create_token(
-                signed_in["user"]["id"], "", "Automation", ["station:read"], session_id=session_id
+                confirmed["user"]["id"], "", "Automation", ["station:read"], session_id=session_id
             )
 
 
