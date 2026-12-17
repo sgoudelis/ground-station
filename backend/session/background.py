@@ -86,8 +86,11 @@ class BackgroundSessions:
             entry = process_info.get("decoders", {}).get(session_id, {}).get(number, {})
             config = entry.get("config")
             if config is not None:
+                values = asdict(config)
+                # Settings without a field of their own are overrides like the others.
+                values.update(values.pop("settings"))
                 decoder_parameter_overrides[f"{session_id}_{number}"] = {
-                    key: value for key, value in asdict(config).items() if value is not None
+                    key: value for key, value in values.items() if value is not None
                 }
             VFOManager().update_vfo_state(
                 session_id, number, locked_transmitter_id="none", doppler_status="idle"

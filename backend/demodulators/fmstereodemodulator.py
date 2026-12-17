@@ -19,13 +19,13 @@ import logging
 import queue
 import threading
 import time
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 from scipy import signal
 
 from common.audio_queue_config import get_audio_queue_config
-from demodulators.dsp import Mixer
+from demodulators.dsp import IIRDecimator, Mixer
 from vfos.state import VFOManager
 
 logger = logging.getLogger("fm-stereo-demodulator")
@@ -82,6 +82,7 @@ class FMStereoDemodulator(threading.Thread):
 
         # Filters (will be initialized when we know sample rates)
         self.decimation_filter: Optional[Tuple[np.ndarray, int]] = None
+        self.decimators: List[IIRDecimator] = []
         self.audio_filter_left: Optional[np.ndarray] = None
         self.audio_filter_right: Optional[np.ndarray] = None
         self.pilot_filter: Optional[np.ndarray] = None
@@ -238,6 +239,18 @@ class FMStereoDemodulator(threading.Thread):
         # The stages multiply to less than total_decimation when it is not a multiple
         # of 5 (12 at 2.4 MS/s gives 5 x 2), so report what they actually do.
         return stages, int(np.prod([factor for _, factor in stages]))
+
+    def _set_up_decimation(self, sdr_rate, bandwidth):
+        """Design the decimation stages, start them from rest and return the design."""
+        stages, total_decimation = self._design_decimation_filter(sdr_rate, bandwidth)
+        self.decimators = [IIRDecimator(b, a, step) for (b, a), step in stages]
+        return stages, total_decimation
+
+    def _decimate(self, samples):
+        """Run translated IQ through the decimation stages."""
+        for decimator in self.decimators:
+            samples = decimator.process(samples)
+        return samples
 
     def _design_audio_filters(self, intermediate_rate):
         """Design audio low-pass filters for L and R channels.
@@ -448,7 +461,6 @@ class FMStereoDemodulator(threading.Thread):
         logger.info(f"FM Stereo demodulator started for session {self.session_id}")
 
         # State for filter applications
-        decimation_state = None
         deemph_left_state = None
         deemph_right_state = None
 
@@ -507,7 +519,7 @@ class FMStereoDemodulator(threading.Thread):
                     self.current_bandwidth = vfo_state.bandwidth
 
                     # Design filters
-                    stages, total_decimation = self._design_decimation_filter(
+                    stages, total_decimation = self._set_up_decimation(
                         sdr_sample_rate, vfo_state.bandwidth
                     )
                     self.decimation_filter = (stages, total_decimation)
@@ -518,13 +530,6 @@ class FMStereoDemodulator(threading.Thread):
                     self.pilot_filter = self._design_pilot_filter(intermediate_rate)
                     self.subcarrier_filter = self._design_subcarrier_filter(intermediate_rate)
                     self.deemphasis_filter = self._design_deemphasis_filter(intermediate_rate)
-
-                    # Initialize filter states for each stage
-                    initial_value = samples[0] if len(samples) > 0 else 0
-                    decimation_state = []
-                    for (b, a), _ in stages:
-                        state = signal.lfilter_zi(b, a) * initial_value
-                        decimation_state.append(state)
 
                     # Initialize audio filter states
                     self.audio_filter_left_state = self._resize_filter_state(
@@ -550,7 +555,7 @@ class FMStereoDemodulator(threading.Thread):
 
                     logger.info(
                         f"Filters initialized: SDR rate={sdr_sample_rate/1e6:.2f} MHz, "
-                        f"stages={len(stages)}, total_decimation={total_decimation}, "
+                        f"stages={len(self.decimators)}, total_decimation={total_decimation}, "
                         f"intermediate={intermediate_rate/1e3:.1f} kHz"
                     )
 
@@ -571,30 +576,19 @@ class FMStereoDemodulator(threading.Thread):
                 translated = self._frequency_translate(samples, offset_freq, sdr_sample_rate)
 
                 # Step 2: Multi-stage cascaded decimation
-                stages, total_decimation = self.decimation_filter
+                _, total_decimation = self.decimation_filter
 
-                # Apply each stage sequentially
-                decimated = translated
-                for stage_idx, ((b, a), stage_decimation) in enumerate(stages):
-                    # Initialize state if needed
-                    if decimation_state is None or stage_idx >= len(decimation_state):
-                        # Should not happen if properly initialized, but safety check
-                        if decimation_state is None:
-                            decimation_state = []
-                        decimation_state.append(signal.lfilter_zi(b, a) * decimated[0])
-
-                    # Apply IIR filter
-                    filtered, decimation_state[stage_idx] = signal.lfilter(
-                        b, a, decimated, zi=decimation_state[stage_idx]
-                    )
-
-                    # Decimate
-                    decimated = filtered[::stage_decimation]
+                decimated = self._decimate(translated)
+                if not len(decimated):
+                    # A chunk shorter than the decimation can fall between two kept samples.
+                    continue
 
                 # Measure RF signal power AFTER filtering (within VFO bandwidth)
                 # Calculate on every chunk for accurate squelch operation (if added later)
                 signal_power = np.mean(np.abs(decimated) ** 2)
-                rf_power_db = 10 * np.log10(signal_power + 1e-10)
+                # A Python float: the reading goes out in a socket message, which
+                # cannot carry the float32 that complex64 samples give.
+                rf_power_db = float(10 * np.log10(signal_power + 1e-10))
 
                 # Update cached power value periodically for UI updates (throttled to N Hz)
                 current_time = time.time()

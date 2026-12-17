@@ -26,7 +26,8 @@
 # This is essentially an alias to the FSK decoder with modulation_subtype="GFSK"
 # for clarity when dealing with GFSK-specific satellites.
 
-from demodulators.decoderspec import DecoderCapabilities
+from demodulators.decoderspec import DecoderCapabilities, fsk_bandwidth
+from pipeline.config.packetconfig import PacketConfig
 
 from .fskdecoder import PARAMETERS, DecoderStatus, FSKDecoder, FSKFlowgraph, FSKMessageHandler
 
@@ -94,8 +95,10 @@ DECODER = DecoderCapabilities(
     required_demodulator=None,  # No demodulator needed
     demodulator_mode=None,
     default_bandwidth=20000,  # 20 kHz typical
+    bandwidth_rule=fsk_bandwidth,
     supports_transmitter_config=True,
     restart_on_params=["baudrate", "deviation", "framing", "framing_params"],
     parameters=PARAMETERS,
+    configure=PacketConfig("gfsk"),
     description="Gaussian Frequency Shift Keying decoder",
 )
