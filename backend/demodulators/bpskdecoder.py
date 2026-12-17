@@ -135,7 +135,7 @@ class BPSKMessageHandler(gr.basic_block):
     """Message handler to receive PDU messages from HDLC/CCSDS deframers
 
     Notes:
-      - We only wrap frames with AX.25 HDLC flags when framing == 'ax25'.
+      - We only wrap frames with AX.25 HDLC flags for the two AX.25 framings.
       - For CCSDS/DOKA, we forward raw bytes as-is.
     """
 
@@ -173,7 +173,8 @@ class BPSKMessageHandler(gr.basic_block):
                 callsigns = None
 
                 # AX.25 callsign parsing and HDLC flag wrapping only when AX.25 framing.
-                if self.framing == FramingType.AX25:
+                ax25 = self.framing in (FramingType.AX25, FramingType.AX25_PLAIN)
+                if ax25:
                     try:
                         if len(packet_data) >= 14:
                             dest_call = "".join(
@@ -194,7 +195,7 @@ class BPSKMessageHandler(gr.basic_block):
 
                 # Output bytes according to framing
                 out_bytes = packet_data
-                if self.framing == FramingType.AX25:
+                if ax25:
                     # Add HDLC flags for compatibility with AX.25 parsers
                     out_bytes = bytes([0x7E]) + packet_data + bytes([0x7E])
                 if self.callback:
@@ -230,7 +231,7 @@ class BPSKFlowgraph(gr.top_block):
         costas_bw=50,
         packet_size=256,
         batch_interval=5.0,
-        framing=FramingType.AX25,  # Framing protocol: 'ax25' or 'doka'
+        framing=FramingType.AX25,  # 'ax25', 'ax25_plain' or 'doka'
     ):
         """
         Initialize BPSK decoder flowgraph using gr-satellites components
@@ -249,7 +250,8 @@ class BPSKFlowgraph(gr.top_block):
             costas_bw: Costas loop bandwidth (Hz)
             packet_size: Size of packet in bytes (unused, kept for compatibility)
             batch_interval: Batch processing interval in seconds (default: 3.0)
-            framing: Framing protocol - 'ax25' (G3RUH) or 'doka' (CCSDS)
+            framing: Framing protocol - 'ax25' (G3RUH), 'ax25_plain' (no scrambler)
+                or 'doka' (CCSDS)
         """
         super().__init__("BPSK Decoder")
 
@@ -1175,7 +1177,11 @@ class BPSKDecoder(BaseDecoderProcess):
 # What the decoder registry needs to know about this decoder.
 PARAMETERS = (
     Parameter("baudrate", int, above=0, maximum=10_000_000),
-    Parameter("framing", str, options=("ax25", "usp", "geoscan", "doka", "ax100_asm", "ax100_rs")),
+    Parameter(
+        "framing",
+        str,
+        options=("ax25", "ax25_plain", "usp", "geoscan", "doka", "ax100_asm", "ax100_rs"),
+    ),
     Parameter("differential", bool),
 )
 

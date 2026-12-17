@@ -1155,6 +1155,8 @@
     "data_framing_and_error_correction_protocol": "Πρωτόκολλο πλαισίωσης δεδομένων και διόρθωσης σφαλμάτων",
     "ax_25_g3ruh": "AX.25 (G3RUH)",
     "amateur_packet_radio_standard_with_g3ruh_scrambl": "Πρότυπο ερασιτεχνικής packet radio με scrambler G3RUH",
+    "ax_25_no_scrambler": "AX.25 (χωρίς scrambler)",
+    "amateur_packet_radio_standard_without_a_scramble": "Πρότυπο ερασιτεχνικής packet radio χωρίς scrambler",
     "usp_fec": "USP (FEC)",
     "unified_space_protocol_with_viterbi_reed_solomon": "Unified Space Protocol με Viterbi + Reed-Solomon FEC",
     "geoscan_protocol_with_pn9_scrambling_and_cc11xx_": "Πρωτόκολλο GEOSCAN με PN9 scrambling και CC11xx CRC",
