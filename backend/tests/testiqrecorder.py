@@ -171,7 +171,7 @@ def _record_in_chunks(tmp_path, name, stream, sizes, factor):
 @pytest.mark.parametrize("factor", [4, 10])
 def test_a_decimated_recording_does_not_depend_on_how_the_stream_was_chunked(tmp_path, factor):
     # Chunk sizes that the factor does not divide, as at 2.4 MS/s with a factor of 10.
-    sizes = [1001, 777, 1500, 2048]
+    sizes = [1001, 0, 777, 1500, 2048]
     stream = _stream(sum(sizes))
 
     _metadata, chunked = _record_in_chunks(tmp_path, "chunked", stream, sizes, factor)
@@ -180,6 +180,48 @@ def test_a_decimated_recording_does_not_depend_on_how_the_stream_was_chunked(tmp
     # One output sample for every factor input samples, from the first one on.
     assert len(chunked) == len(whole) == -(-sum(sizes) // factor)
     np.testing.assert_allclose(chunked, whole, rtol=0, atol=1e-5)
+
+
+@pytest.mark.parametrize("factor", [4, 10])
+@pytest.mark.parametrize(
+    "boundary", ["measured_gap", "unknown_gap", "empty_gap", "retune", "rate", "rewind"]
+)
+def test_decimation_starts_fresh_at_a_stream_boundary(tmp_path, factor, boundary):
+    # This length also leaves the old decimation clock partway through its cycle.
+    count = 1001
+    first = _chunk(0, 0, count)
+    first["samples"] = np.ones(count, dtype=np.complex64)
+    second = _chunk(1, count, count)
+    second["samples"] = np.zeros(count, dtype=np.complex64)
+    chunks = [first, second]
+    if boundary == "measured_gap":
+        # A dropped queue message need not have an explicit discontinuity flag.
+        second["stream_start_sample"] += 1000
+    elif boundary == "unknown_gap":
+        second.update(stream_discontinuity=True, stream_lost_samples=0)
+    elif boundary == "empty_gap":
+        # An empty notification must survive until the next samples are written.
+        second["stream_chunk_id"] = 2
+        chunks.insert(1, _chunk(1, count, 0, stream_discontinuity=True))
+    elif boundary == "retune":
+        second["center_freq"] += 1e6
+    elif boundary == "rate":
+        second["sample_rate"] = 2 * RATE
+    else:
+        second.update(stream_chunk_id=0, stream_start_sample=0)
+
+    metadata, samples = _record(tmp_path, chunks, decimation_factor=factor)
+
+    # Silence in a new segment cannot contain the previous segment's filter tail.
+    position = -(-count // factor)
+    np.testing.assert_array_equal(samples[position:], 0)
+    # Each independent segment starts at its first input sample, regardless of
+    # the number of input samples consumed before the boundary.
+    assert len(samples) == 2 * position
+    if "gap" in boundary:
+        assert _gaps(metadata)[0]["core:sample_start"] == position
+    elif boundary in {"retune", "rate"}:
+        assert metadata["captures"][1]["core:sample_start"] == position
 
 
 @pytest.mark.parametrize(
