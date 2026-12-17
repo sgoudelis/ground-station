@@ -11,6 +11,7 @@ import sys
 import tempfile
 import time
 import uuid
+from typing import Dict
 
 import numpy as np
 import psutil
@@ -20,10 +21,10 @@ from common.adsb import aircraft_record
 from common.adsbstorage import AdsbStorage
 from common.aircraft import AircraftDatabase, aircraft_database
 from common.iqsamples import require_complex64
-from common.resampler import StreamResampler
 from demodulators.basedecoderprocess import BaseDecoderProcess
 from demodulators.decoderspec import DecoderCapabilities, Parameter
-from demodulators.dsp import Mixer
+from demodulators.dsp import Mixer, StreamResampler
+from pipeline.config.decoderconfig import DecoderConfig
 
 logger = logging.getLogger("adsbdecoder")
 SAMPLE_RATE = 2_400_000
@@ -497,6 +498,18 @@ PARAMETERS = (
     Parameter("capture_messages", bool, setting="adsb_capture_messages"),
 )
 
+
+def adsb_config(satellite: Dict, transmitter: Dict, overrides: Dict) -> DecoderConfig:
+    """ADS-B takes no satellite or transmitter, only its own settings."""
+    return DecoderConfig(
+        baudrate=0,
+        framing="adsb",
+        config_source="manual",
+        adsb_save_interval=overrides.get("adsb_save_interval", 5),
+        adsb_capture_messages=overrides.get("adsb_capture_messages", False),
+    )
+
+
 DECODER = DecoderCapabilities(
     name="adsb",
     decoder_class=AdsbDecoder,
@@ -507,5 +520,7 @@ DECODER = DecoderCapabilities(
     supports_transmitter_config=False,
     restart_on_params=["adsb_save_interval", "adsb_capture_messages"],
     parameters=PARAMETERS,
+    configure=adsb_config,
+    check_overrides=True,
     description="Manual 1090 MHz ADS-B receiver through readsb",
 )

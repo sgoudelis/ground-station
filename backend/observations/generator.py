@@ -811,7 +811,8 @@ async def _update_observation(
     observation_data = {
         "id": existing_obs.id,
         "name": obs_name,
-        "enabled": True,
+        # A pass the user switched off stays off.
+        "enabled": existing_obs.enabled,
         "status": existing_obs.status,
         "satellite": satellite,
         "pass": {

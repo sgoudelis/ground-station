@@ -665,8 +665,8 @@ async def check_decoder_params_changed(sdr_id, session_id, vfo_state, logger):
 
     # Compare only the parameters that trigger restart
     for param in restart_params:
-        old_value = getattr(old_config, param, None)
-        new_value = getattr(new_config, param, None)
+        old_value = old_config.value(param)
+        new_value = new_config.value(param)
 
         # Both forms mean no framing overrides. A frozen configuration must not
         # restart merely because resolution normalizes None to an empty dict.
