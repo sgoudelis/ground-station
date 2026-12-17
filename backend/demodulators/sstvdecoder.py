@@ -33,7 +33,7 @@ except Exception:
 
 from demodulators.basedecoderprocess import BaseDecoderProcess
 from demodulators.decoderspec import DecoderCapabilities, Parameter
-from demodulators.dsp import Mixer
+from demodulators.dsp import IIRDecimator, Mixer
 from demodulators.sstvdsp import AudioResampler, ToneData
 
 logger = logging.getLogger("sstvdecoder")
@@ -255,7 +255,6 @@ class SSTVDecoder(BaseDecoderProcess):
         # FM demodulator state
         self.last_sample = None
         self.sdr_sample_rate = None
-        self.decimation_filter = None
         self.audio_filter = None
         self._reset_stream()
 
@@ -356,11 +355,7 @@ class SSTVDecoder(BaseDecoderProcess):
             self.sdr_sample_rate = sdr_rate
             self._stream_bandwidth = bandwidth
             stages, factor = self._design_decimation_filter(sdr_rate, bandwidth)
-            self.decimation_filter = stages, factor
-            self._decimation_states = [
-                np.zeros(max(len(a), len(b)) - 1, complex) for (b, a), _ in stages
-            ]
-            self._decimation_phases = [0] * len(stages)
+            self._decimators = [IIRDecimator(b, a, step) for (b, a), step in stages]
             intermediate_rate = sdr_rate / factor
             self.audio_filter = self._design_audio_filter(intermediate_rate, bandwidth)
             self._audio_state = np.zeros(len(self.audio_filter) - 1)
@@ -372,18 +367,10 @@ class SSTVDecoder(BaseDecoderProcess):
                 bandwidth,
             )
 
-        assert self.decimation_filter is not None
         assert self.audio_filter is not None
         decimated = self._frequency_translate(samples, offset, sdr_rate)
-        for index, ((b, a), factor) in enumerate(self.decimation_filter[0]):
-            if not len(decimated):
-                return np.empty(0, dtype=np.float32)
-            filtered, self._decimation_states[index] = signal.lfilter(
-                b, a, decimated, zi=self._decimation_states[index]
-            )
-            phase = self._decimation_phases[index]
-            self._decimation_phases[index] = (phase - len(filtered)) % factor
-            decimated = filtered[phase::factor]
+        for decimator in self._decimators:
+            decimated = decimator.process(decimated)
         if not len(decimated):
             return np.empty(0, dtype=np.float32)
         demodulated = self._fm_demodulate(decimated)

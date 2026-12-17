@@ -69,7 +69,7 @@ class DecoderConfigService:
         Resolve decoder configuration from multiple sources.
 
         Args:
-            decoder_type: Decoder type ('gmsk', 'bpsk', 'aprs', 'gfsk', 'fsk', 'geoscanimage', 'gnss')
+            decoder_type: Decoder type ('gmsk', 'bpsk', 'aprs', 'gfsk', 'fsk', 'gnss')
             satellite: Satellite dict with 'norad_id', 'name', etc.
             transmitter: Transmitter dict with 'baud', 'deviation', 'mode', 'description', etc.
             overrides: Manual parameter overrides (highest priority)
@@ -173,57 +173,6 @@ class DecoderConfigService:
             if overrides:
                 config = self._apply_overrides(config, overrides)
 
-            config.satellite = satellite if satellite else None
-            config.transmitter = transmitter if transmitter else None
-            return config
-
-        # Alferov/Geoscan image traffic is deliberately configured without
-        # SatNOGS/gr-satellites inference.  Those data sources have previously
-        # described this downlink inconsistently; only the user's parameters
-        # control this isolated receiver.
-        if decoder_type == "geoscanimage":
-            config = DecoderConfig(
-                baudrate=9600,
-                deviation=5000,
-                framing=FramingType.GEOSCAN,
-                config_source="geoscan_image_defaults",
-                framing_params={
-                    "frame_size": 74,
-                    "syncword_threshold": 4,
-                    "satellite_id": 9,
-                },
-            )
-            if overrides:
-                config = self._apply_overrides(config, overrides)
-            try:
-                config.baudrate = max(1, int(config.baudrate))
-            except (TypeError, ValueError):
-                config.baudrate = 9600
-            try:
-                config.deviation = (
-                    max(1, int(config.deviation)) if config.deviation is not None else 5000
-                )
-            except (TypeError, ValueError):
-                config.deviation = 5000
-            params = config.framing_params or {}
-            try:
-                frame_size = max(16, min(512, int(params.get("frame_size", 74))))
-            except (TypeError, ValueError):
-                frame_size = 74
-            try:
-                syncword_threshold = max(0, min(32, int(params.get("syncword_threshold", 4))))
-            except (TypeError, ValueError):
-                syncword_threshold = 4
-            try:
-                satellite_id = max(0, min(255, int(params.get("satellite_id", 9))))
-            except (TypeError, ValueError):
-                satellite_id = 9
-            config.framing_params = {
-                "frame_size": frame_size,
-                "syncword_threshold": syncword_threshold,
-                "satellite_id": satellite_id,
-            }
-            config.framing = FramingType.GEOSCAN
             config.satellite = satellite if satellite else None
             config.transmitter = transmitter if transmitter else None
             return config
