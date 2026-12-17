@@ -42,9 +42,16 @@ def probes(monkeypatch, tmp_path):
                 time.sleep(60)
 
             class Range:
-                def minimum(self): return 0
-                def maximum(self): return 100
-                def step(self): return 1
+                def __init__(self, low=0, high=100, step=1):
+                    self.low, self.high, self.increment = low, high, step
+                def minimum(self): return self.low
+                def maximum(self): return self.high
+                def step(self): return self.increment
+
+            def gains():
+                if os.environ.get('SOAPY_TEST_MODE') != 'gains':
+                    return {}
+                return json.loads(os.environ['SOAPY_TEST_GAINS'])
 
             class Device:
                 def __init__(self, args):
@@ -69,7 +76,10 @@ def probes(monkeypatch, tmp_path):
                     return [{'driver': 'remote', 'remote:driver': 'mock', 'serial': 'ABC'}]
 
                 def listSampleRates(self, *args): return [1000000.0]
-                def getGainRange(self, *args): return Range()
+                def getGainRange(self, direction, channel, name=''):
+                    return Range(*gains().get(name, (0, 100, 1)))
+                def listGains(self, direction, channel):
+                    return [name for name in gains() if name and direction == SOAPY_SDR_RX]
                 def hasGainMode(self, *args): return False
                 def listAntennas(self, direction, channel):
                     return ['RX'] if direction == SOAPY_SDR_RX else ['TX']
@@ -158,6 +168,35 @@ async def test_explicit_probe_reads_capabilities_despite_noisy_driver_output(
     assert "sample_rate_ranges" not in result["capabilities"]
     assert len(probes) == 1
     assert probes[0].returncode == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sdr_type", ["soapysdrremote", "soapysdrlocal"])
+@pytest.mark.parametrize("driver, top", [("hackrf", 51.0), ("mock", 99.0), (None, 99.0)])
+async def test_the_hackrf_overall_gain_is_offered_only_below_the_amp(
+    monkeypatch, probes, sdr_type, driver, top
+):
+    monkeypatch.setenv("SOAPY_TEST_MODE", "gains")
+    monkeypatch.setenv("SOAPY_TEST_GAINS", json.dumps({"": [0, 116, 0]}))
+
+    result = await probe_soapy_parameters({"type": sdr_type, "driver": driver, "serial": "ABC"})
+
+    assert result["gain_values"] == [float(value) for value in range(int(top) + 1)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sdr_type", ["soapysdrremote", "soapysdrlocal"])
+async def test_the_limesdr_stages_offer_the_values_the_chip_takes(monkeypatch, probes, sdr_type):
+    gains = {"": [-12, 61, 0], "TIA": [0, 12, 0], "LNA": [0, 30, 0], "PGA": [-12, 19, 0]}
+    monkeypatch.setenv("SOAPY_TEST_MODE", "gains")
+    monkeypatch.setenv("SOAPY_TEST_GAINS", json.dumps(gains))
+
+    result = await probe_soapy_parameters({"type": sdr_type, "driver": "lime", "serial": "ABC"})
+
+    ranges = result["capabilities"]["gain_ranges"]["rx"]
+    assert ranges["TIA"]["values"] == [0.0, 9.0, 12.0]
+    assert ranges["LNA"]["values"] == [0, 3, 6, 9, 12, 15, 18, 21, 24, 25, 26, 27, 28, 29, 30]
+    assert "values" not in ranges["PGA"]
 
 
 @pytest.mark.asyncio

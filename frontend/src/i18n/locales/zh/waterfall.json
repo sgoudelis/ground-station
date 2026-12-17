@@ -61,6 +61,9 @@
     "remote_sdrs": "远程 SDR",
     "other_sdrs": "其他 SDR",
     "gain_db": "增益（dB）",
+    "attenuation_db": "衰减（dB）",
+    "gain_element_label": "增益 {{name}}",
+    "attenuation_element_label": "衰减 {{name}}",
     "no_gain_selected": "[未选择增益]",
     "sample_rate": "采样率",
     "no_rate_selected": "[未选择采样率]",
@@ -391,6 +394,7 @@
     "soapysdr_local": "SoapySDR（本地）",
     "soapysdr_remote": "SoapySDR（远程）",
     "sigmf_playback": "SigMF 回放",
+    "overall_gain_reduction": "总增益衰减（dB）",
     "lna_attenuation_state": "LNA 衰减状态（RFGR）",
     "if_gain_reduction": "中频增益衰减（IFGR）"
   },
