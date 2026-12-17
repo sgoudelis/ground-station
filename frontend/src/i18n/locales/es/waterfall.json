@@ -61,6 +61,7 @@
     "remote_sdrs": "SDRs Remotos",
     "other_sdrs": "Otros SDRs",
     "gain_db": "Ganancia (dB)",
+    "attenuation_db": "Atenuación (dB)",
     "no_gain_selected": "[ninguna ganancia seleccionada]",
     "sample_rate": "Frecuencia de Muestreo",
     "no_rate_selected": "[ninguna frecuencia seleccionada]",

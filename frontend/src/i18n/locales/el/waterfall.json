@@ -61,6 +61,7 @@
     "remote_sdrs": "Απομακρυσμένα SDR",
     "other_sdrs": "Αλλα SDR",
     "gain_db": "Ενίσχυση (dB)",
+    "attenuation_db": "Εξασθένιση (dB)",
     "no_gain_selected": "[δεν επιλέχθηκε ενίσχυση]",
     "sample_rate": "Ρυθμός Δειγματοληψίας",
     "no_rate_selected": "[δεν επιλέχθηκε ρυθμός]",

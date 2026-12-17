@@ -61,6 +61,7 @@
     "remote_sdrs": "Remote-SDRs",
     "other_sdrs": "Andere SDRs",
     "gain_db": "Verstärkung (dB)",
+    "attenuation_db": "Dämpfung (dB)",
     "no_gain_selected": "[keine Verstärkung ausgewählt]",
     "sample_rate": "Abtastrate",
     "no_rate_selected": "[keine Rate ausgewählt]",

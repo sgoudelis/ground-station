@@ -106,6 +106,7 @@
     "remote_sdrs": "Remote SDRs",
     "other_sdrs": "Other SDRs",
     "gain_db": "Gain (dB)",
+    "attenuation_db": "Attenuation (dB)",
     "gain_hint": "Sets receiver amplification. Increase for weak signals; reduce if strong signals overload the receiver.",
     "gain_element_hint": "Adjusts the {{name}} receiver stage to balance sensitivity and overload.",
     "attenuation_hint": "Adds input attenuation. Higher settings reduce signal strength to help prevent overload.",

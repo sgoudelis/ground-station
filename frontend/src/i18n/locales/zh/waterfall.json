@@ -61,6 +61,7 @@
     "remote_sdrs": "远程 SDR",
     "other_sdrs": "其他 SDR",
     "gain_db": "增益（dB）",
+    "attenuation_db": "衰减（dB）",
     "no_gain_selected": "[未选择增益]",
     "sample_rate": "采样率",
     "no_rate_selected": "[未选择采样率]",

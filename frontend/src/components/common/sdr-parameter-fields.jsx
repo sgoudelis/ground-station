@@ -5,9 +5,9 @@ import {
 } from '@mui/material';
 import { useTranslation } from 'react-i18next';
 import {
-    formatSdrGainElement, formatSdrRate, getSdrBandwidthOptions, getSdrGainElementLabel, getSdrGainEntries,
-    getSdrGainLabel, getSdrGainOptions, getSdrSampleRates, getSdrBandwidthRanges, getSdrSetting,
-    hasSingleUhdGain, isSdrBandwidthSupported, isSdrOverallGainUnused,
+    formatSdrGain, formatSdrGainElement, formatSdrRate, getSdrBandwidthOptions, getSdrGainElementLabel,
+    getSdrGainEntries, getSdrGainLabel, getSdrGainOptions, getSdrSampleRates, getSdrBandwidthRanges,
+    getSdrSetting, hasSingleUhdGain, isSdrBandwidthSupported, isSdrOverallGainUnused,
 } from './sdr-parameters.js';
 
 function ParameterSelect({ id, label, value, options, disabled, error, required, onChange, help }) {
@@ -84,7 +84,7 @@ export default function SdrParameterFields({
                 value={gains.includes(value.gain) ? value.gain : 'none'}
                 options={[
                     { ...notConfigured, label: t('sdr.no_gain_selected') },
-                    ...gains.map((gain) => ({ value: gain, label: `${gain} dB` })),
+                    ...gains.map((gain) => ({ value: gain, label: formatSdrGain(device, gain) })),
                 ]}
                 onChange={changed('gain')}
                 help={showRequiredHelp && validationErrors.gain && t('sdr.gain_required')}

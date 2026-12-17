@@ -58,18 +58,31 @@ export const isSdrplayDevice = (device) => String(device?.driver || '').toLowerC
 
 // SDRplay's stages reduce the signal, and SoapySDR adds them up to its overall
 // gain. A higher overall value is therefore a weaker signal on these receivers.
-export const getSdrGainLabel = (t, device, label) => isSdrplayDevice(device)
-    ? t('settings_sdr.overall_gain_reduction') : label || t('sdr.gain_db');
+// The native Airspy HF+ control is an attenuator in 6 dB steps, so a higher
+// value is a weaker signal. The saved value stays the step the driver takes.
+const ATTENUATION_DB_PER_STEP = { airspyhf: 6 };
+const getSdrAttenuationStep = (device) => ATTENUATION_DB_PER_STEP[device?.type];
+
+export const formatSdrGain = (device, gain, space = ' ') => {
+    const step = getSdrAttenuationStep(device);
+    return step && Number.isFinite(gain) ? `${gain * step}${space}dB att.` : `${gain}${space}dB`;
+};
+
+export const getSdrGainLabel = (t, device, label) => {
+    if (isSdrplayDevice(device)) return t('settings_sdr.overall_gain_reduction');
+    if (getSdrAttenuationStep(device)) return t('sdr.attenuation_db');
+    return label || t('sdr.gain_db');
+};
 
 export const getSdrGainElementLabel = (t, device, name) => {
     if (isSdrplayDevice(device) && name === 'RFGR') return t('settings_sdr.lna_attenuation_state');
     if (isSdrplayDevice(device) && name === 'IFGR') return t('settings_sdr.if_gain_reduction');
-    return `Gain ${name}`;
+    return `${getSdrAttenuationStep(device) ? 'Attenuation' : 'Gain'} ${name}`;
 };
 
 // The LNA state is a step number. Its size in dB depends on the band.
 export const formatSdrGainElement = (device, name, value) =>
-    isSdrplayDevice(device) && name === 'RFGR' ? value : `${value} dB`;
+    isSdrplayDevice(device) && name === 'RFGR' ? value : formatSdrGain(device, value);
 
 export const normalizeSdrGain = (device, capabilities, value, preserveLegacy = true) => {
     const settings = value.sdr_settings || {};
