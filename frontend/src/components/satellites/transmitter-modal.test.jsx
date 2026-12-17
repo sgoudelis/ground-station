@@ -1,9 +1,9 @@
 import React from 'react';
 import {configureStore} from '@reduxjs/toolkit';
-import {fireEvent, render, screen, waitFor, within} from '@testing-library/react';
+import {act, cleanup, fireEvent, render, screen, waitFor, within} from '@testing-library/react';
 import {Provider} from 'react-redux';
-import {beforeEach, expect, it, vi} from 'vitest';
-import '../../i18n/config.js';
+import {afterEach, beforeEach, expect, it, vi} from 'vitest';
+import i18n from '../../i18n/config.js';
 import satellitesReducer from './satellite-slice.jsx';
 import TransmitterModal from './transmitter-modal.jsx';
 
@@ -15,6 +15,11 @@ beforeEach(() => {
     socket.emit.mockImplementation((_event, request, reply) => {
         reply({success: true, data: [request.data]});
     });
+});
+
+afterEach(async () => {
+    cleanup();
+    await act(async () => { await i18n.changeLanguage('en'); });
 });
 
 function renderTransmitter(profile = {sf: 10, bw: 203125, cr: 1, sync_word: [18]}) {
@@ -96,4 +101,25 @@ it('saves an FSK transmitter with AX.25 framing without a scrambler', async () =
 
     await waitFor(() => expect(socket.emit).toHaveBeenCalled());
     expect(socket.emit.mock.calls[0][1].data.framing).toBe('ax25_plain');
+});
+
+it('translates the plain AX.25 transmitter option in Greek', async () => {
+    await i18n.changeLanguage('el');
+    const store = configureStore({reducer: {satellites: satellitesReducer}});
+    render(
+        <Provider store={store}>
+            <TransmitterModal open onClose={vi.fn()} satelliteId={56315} transmitter={{
+                id: 'plain-greek', description: 'FSK', source: 'manual', type: 'Transmitter',
+                status: 'active', alive: true, downlinkLow: 436050000, mode: 'FSK', baud: 9600,
+            }}/>
+        </Provider>
+    );
+
+    const label = i18n.getFixedT('el', 'satellites')('transmitter_modal.framing');
+    const framing = screen.getAllByText(label)[0].closest('.MuiFormControl-root');
+    fireEvent.mouseDown(within(framing).getByRole('combobox'));
+
+    expect(screen.getByRole('option', {name: 'AX.25 (χωρίς scrambler)'})).toHaveAttribute(
+        'data-value', 'ax25_plain'
+    );
 });

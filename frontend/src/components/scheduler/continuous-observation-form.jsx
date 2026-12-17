@@ -46,7 +46,7 @@ function ParameterSelect({ label, value, onChange, children, disabled, help }) {
 }
 
 function DecoderParameters({ vfo, onChange, disabled }) {
-    const { t } = useTranslation('waterfall');
+    const { t } = useTranslation(['waterfall', 'common']);
     const definitions = getDecoderParameters(vfo.decoder, t);
     return Object.entries(definitions).map(([key, definition]) => {
         if (definition.visibleWhen && !definition.visibleWhen(vfo.decoder_parameters)) return null;

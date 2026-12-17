@@ -1,4 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
+
+import i18n from '../../../i18n/config.js';
 
 import {
     DECODER_SUPPORT,
@@ -8,6 +10,8 @@ import {
     mapParametersToBackend,
 } from '../decoder-parameters.js';
 import { getDecoderConfig } from '../vfo-marker/vfo-config.js';
+
+afterEach(async () => { await i18n.changeLanguage('en'); });
 
 it('offers validated manual ADS-B parameters with explicit raw capture opt-in', () => {
     expect(DECODER_SUPPORT.adsb).toBe(true);
@@ -157,5 +161,23 @@ describe('AX.25 without a scrambler', () => {
 
         expect(option.label).toBe('AX.25 (no scrambler)');
         expect(mapParametersToBackend(decoder, { [key]: 'ax25_plain' }).framing).toBe('ax25_plain');
+    });
+
+    describe.each(['de', 'el', 'es', 'fr', 'it', 'nl', 'zh'])('%s translations', (language) => {
+        it.each(['fsk', 'gmsk', 'gfsk', 'bpsk'])('translates %s labels and tooltips for waterfall consumers', async (decoder) => {
+            await i18n.changeLanguage(language);
+            const common = i18n.getFixedT(language, 'common');
+            const expectedLabel = common('decoder_parameters.ax_25_no_scrambler');
+            const expectedTooltip = common('decoder_parameters.amateur_packet_radio_standard_without_a_scramble');
+            const t = i18n.getFixedT(language, 'waterfall');
+            const option = getDecoderParameters(decoder, t)[`${decoder}_framing`].options.find(
+                ({ value }) => value === 'ax25_plain'
+            );
+
+            expect(expectedLabel).not.toBe('AX.25 (no scrambler)');
+            expect(expectedTooltip).not.toBe('Amateur packet radio standard without a scrambler');
+            expect(option.label).toBe(expectedLabel);
+            expect(option.tooltip).toBe(expectedTooltip);
+        });
     });
 });

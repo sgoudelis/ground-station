@@ -98,9 +98,9 @@ const MODE_OPTIONS = [
     {name: "GGAK", value: "GGAK"},
     {name: "PGS", value: "PGS"},
 ];
-const FSK_FRAMING_OPTIONS = [
+const getFskFramingOptions = (t) => [
     {value: 'ax25', label: 'AX.25 (G3RUH)'},
-    {value: 'ax25_plain', label: 'AX.25 (no scrambler)'},
+    {value: 'ax25_plain', label: t('common:decoder_parameters.ax_25_no_scrambler', {defaultValue: 'AX.25 (no scrambler)'})},
     {value: 'usp', label: 'USP'},
     {value: 'geoscan', label: 'GEOSCAN'},
     {value: 'doka', label: 'DOKA (CCSDS)'},
@@ -119,7 +119,7 @@ const TransmitterModal = ({
     targetKey,
     isNew = false,
 }) => {
-    const { t } = useTranslation('satellites');
+    const { t } = useTranslation(['satellites', 'common']);
     const dispatch = useDispatch();
     const {socket} = useSocket();
     const { loading, error } = useSelector(state => state.satellites);
@@ -723,7 +723,7 @@ const TransmitterModal = ({
                                 disabled={loading}
                             >
                                 <MenuItem value="">{t('transmitter_modal.framing_auto', { defaultValue: 'Auto' })}</MenuItem>
-                                {FSK_FRAMING_OPTIONS.map((option) => (
+                                {getFskFramingOptions(t).map((option) => (
                                     <MenuItem key={option.value} value={option.value}>{option.label}</MenuItem>
                                 ))}
                             </Select>
