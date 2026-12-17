@@ -19,13 +19,13 @@ import logging
 import queue
 import threading
 import time
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 from scipy import signal
 
 from common.audio_queue_config import get_audio_queue_config
-from demodulators.dsp import Mixer
+from demodulators.dsp import IIRDecimator, Mixer
 from monitoring.timing import TimingCollector, timestamp_ns
 from vfos.state import VFOManager
 
@@ -84,6 +84,7 @@ class AMDemodulator(threading.Thread):
 
         # Filters (will be initialized when we know sample rates)
         self.decimation_filter: Optional[Tuple[np.ndarray, int]] = None
+        self.decimators: List[IIRDecimator] = []
         self.audio_filter: Optional[np.ndarray] = None
         self.dc_blocker: Optional[Tuple[np.ndarray, np.ndarray]] = None
 
@@ -198,6 +199,18 @@ class AMDemodulator(threading.Thread):
 
         return (b, a), decimation
 
+    def _set_up_decimation(self, sdr_rate, bandwidth):
+        """Design the decimation filter, start it from rest and return the design."""
+        (b, a), decimation = self._design_decimation_filter(sdr_rate, bandwidth)
+        self.decimators = [IIRDecimator(b, a, decimation)]
+        return (b, a), decimation
+
+    def _decimate(self, samples):
+        """Run translated IQ through the decimation filter."""
+        for decimator in self.decimators:
+            samples = decimator.process(samples)
+        return samples
+
     def _design_audio_filter(self, intermediate_rate, vfo_bandwidth):
         """Design audio low-pass filter based on VFO bandwidth.
 
@@ -276,7 +289,6 @@ class AMDemodulator(threading.Thread):
         logger.info(f"AM demodulator started for session {self.session_id}")
 
         # State for filter applications
-        decimation_state = None
         audio_filter_state = None
         dc_blocker_state = None
 
@@ -347,7 +359,7 @@ class AMDemodulator(threading.Thread):
                     self.current_bandwidth = vfo_state.bandwidth
 
                     # Design filters
-                    iir_coeffs, decimation = self._design_decimation_filter(
+                    iir_coeffs, decimation = self._set_up_decimation(
                         sdr_sample_rate, vfo_state.bandwidth
                     )
                     self.decimation_filter = (iir_coeffs, decimation)
@@ -359,11 +371,6 @@ class AMDemodulator(threading.Thread):
                     self.dc_blocker = self._design_dc_blocker(intermediate_rate)
 
                     # Smooth filter state transitions
-                    initial_value = samples[0] if len(samples) > 0 else 0
-                    b, a = iir_coeffs
-                    decimation_state = self._resize_filter_state(
-                        decimation_state, b, initial_value, a
-                    )
                     audio_filter_state = self._resize_filter_state(
                         audio_filter_state, self.audio_filter, 0
                     )
@@ -418,22 +425,21 @@ class AMDemodulator(threading.Thread):
                 self.timing.record_since("translation", translation_started)
 
                 # Step 2: Decimate and filter to bandwidth
-                iir_coeffs, decimation = self.decimation_filter
-                b, a = iir_coeffs
-
-                if decimation_state is None:
-                    # Initialize filter state on first run
-                    decimation_state = signal.lfilter_zi(b, a) * translated[0]
+                _, decimation = self.decimation_filter
 
                 decimation_started = self.timing.start()
-                filtered, decimation_state = signal.lfilter(b, a, translated, zi=decimation_state)
-                decimated = filtered[::decimation]
+                decimated = self._decimate(translated)
                 self.timing.record_since("decimation", decimation_started)
+                if not len(decimated):
+                    # A chunk shorter than the decimation can fall between two kept samples.
+                    continue
 
                 # Measure RF signal power for squelch AFTER filtering
                 # Calculate on every chunk for accurate squelch operation
-                signal_power = np.mean(np.abs(filtered) ** 2)
-                rf_power_db = 10 * np.log10(signal_power + 1e-10)
+                signal_power = np.mean(np.abs(decimated) ** 2)
+                # A Python float: the reading goes out in a socket message, which
+                # cannot carry the float32 that complex64 samples give.
+                rf_power_db = float(10 * np.log10(signal_power + 1e-10))
 
                 # Update cached power value periodically for UI updates (throttled to N Hz)
                 current_time = time.time()
