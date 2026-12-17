@@ -149,3 +149,13 @@ describe('LoRa decoder parameters', () => {
         expect(areDecoderParametersValid('lora')).toBe(true);
     });
 });
+
+describe('AX.25 without a scrambler', () => {
+    it.each(['fsk', 'gmsk', 'gfsk', 'bpsk'])('is offered for %s and sent to the backend as ax25_plain', (decoder) => {
+        const key = `${decoder}_framing`;
+        const option = getDecoderParameters(decoder)[key].options.find(({ value }) => value === 'ax25_plain');
+
+        expect(option.label).toBe('AX.25 (no scrambler)');
+        expect(mapParametersToBackend(decoder, { [key]: 'ax25_plain' }).framing).toBe('ax25_plain');
+    });
+});

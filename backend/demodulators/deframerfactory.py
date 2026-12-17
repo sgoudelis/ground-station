@@ -58,6 +58,10 @@ def create_fsk_deframer(
         deframer = ax100_deframer(mode="ASM", scrambler="CCSDS", options=options)
         return deframer, "AX100(ASM+Golay)"
 
+    if framing == FramingType.AX25_PLAIN:
+        deframer = ax25_deframer(g3ruh_scrambler=False, options=options)
+        return deframer, "AX25"
+
     deframer = ax25_deframer(g3ruh_scrambler=True, options=options)
     return deframer, "AX25(G3RUH)"
 
@@ -76,6 +80,10 @@ def create_bpsk_deframer(framing: str, options: Any) -> Tuple[Any, str]:
             options=options,
         )
         return deframer, "CCSDS_RS(sz=223,dual)"
+
+    if framing == FramingType.AX25_PLAIN:
+        deframer = ax25_deframer(g3ruh_scrambler=False, options=options)
+        return deframer, "AX25"
 
     deframer = ax25_deframer(g3ruh_scrambler=True, options=options)
     return deframer, "AX25(G3RUH)"

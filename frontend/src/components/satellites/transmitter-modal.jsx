@@ -100,6 +100,7 @@ const MODE_OPTIONS = [
 ];
 const FSK_FRAMING_OPTIONS = [
     {value: 'ax25', label: 'AX.25 (G3RUH)'},
+    {value: 'ax25_plain', label: 'AX.25 (no scrambler)'},
     {value: 'usp', label: 'USP'},
     {value: 'geoscan', label: 'GEOSCAN'},
     {value: 'doka', label: 'DOKA (CCSDS)'},

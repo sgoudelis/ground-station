@@ -187,7 +187,7 @@ class FSKFlowgraph(gr.top_block):
         clk_bw=0.06,
         clk_limit=0.004,
         batch_interval=5.0,
-        framing=FramingType.AX25,  # 'ax25', 'usp', 'geoscan', 'doka', 'ax100_asm', 'ax100_rs'
+        framing=FramingType.AX25,  # See FSK_DECODER_FRAMINGS
         modulation_subtype="FSK",  # 'FSK', 'GFSK', or 'GMSK' (metadata only)
         logger=None,
         framing_params=None,
@@ -206,7 +206,8 @@ class FSKFlowgraph(gr.top_block):
             clk_bw: Clock recovery bandwidth (relative to baudrate)
             clk_limit: Clock recovery limit (relative to baudrate)
             batch_interval: Batch processing interval in seconds (default: 5.0)
-            framing: Framing protocol - 'ax25' (G3RUH), 'usp' (USP FEC), 'geoscan', 'doka'
+            framing: Framing protocol - 'ax25' (G3RUH), 'ax25_plain' (no scrambler),
+                'usp' (USP FEC), 'geoscan', 'doka'
             modulation_subtype: 'FSK', 'GFSK', or 'GMSK' (metadata only, for logging)
             logger: Logger instance to use for logging
         """
@@ -1213,7 +1214,11 @@ class FSKDecoder(BaseDecoderProcess):
 # What the decoder registry needs to know about this decoder.
 PARAMETERS = (
     Parameter("baudrate", int, above=0, maximum=10_000_000),
-    Parameter("framing", str, options=("ax25", "usp", "geoscan", "doka", "ax100_asm", "ax100_rs")),
+    Parameter(
+        "framing",
+        str,
+        options=("ax25", "ax25_plain", "usp", "geoscan", "doka", "ax100_asm", "ax100_rs"),
+    ),
     Parameter("deviation", float, optional=True),
     Parameter("geoscan_frame_size", int, options=(66, 74), setting="framing_params"),
 )
