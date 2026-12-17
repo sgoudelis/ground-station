@@ -427,7 +427,7 @@ const PlaybackAccordion = ({
                                         >
                                             <ListItemButton
                                                 onClick={() => onRecordingSelect(recording)}
-                                                disabled={isStreaming && !isSelected}
+                                                disabled={(isStreaming && !isSelected) || Boolean(recording.recording_in_progress)}
                                                 selected={isSelected}
                                                 sx={{ py: 0.25, px: 1 }}
                                             >
@@ -443,6 +443,16 @@ const PlaybackAccordion = ({
                                                                 gap: 0.25,
                                                             }}
                                                         >
+                                                            {/* Metadata stays incomplete until the recorder finalizes it, and a crashed recorder never does. */}
+                                                            {recording.recording_in_progress && (
+                                                                <Chip
+                                                                    label={t('filebrowser:recording.in_progress')}
+                                                                    size="small"
+                                                                    variant="outlined"
+                                                                    color="warning"
+                                                                    sx={{ height: '18px', fontSize: '0.65rem', px: 0 }}
+                                                                />
+                                                            )}
                                                             {sampleRate && (
                                                                 <Chip
                                                                     label={`${(sampleRate / 1e6).toFixed(2)} MS/s`}
