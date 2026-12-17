@@ -19,11 +19,10 @@ import psutil
 from scipy import signal
 
 from common.iqsamples import require_complex64
-from common.resampler import StreamResampler
 from common.sondestorage import SondeStorage
 from demodulators.basedecoderprocess import BaseDecoderProcess
 from demodulators.decoderspec import DecoderCapabilities, Parameter
-from demodulators.dsp import Mixer
+from demodulators.dsp import Mixer, StreamResampler
 from telemetry.context import ParseContext
 from telemetry.parser import TelemetryParser
 from telemetry.radiosonde import RadiosondeParser
