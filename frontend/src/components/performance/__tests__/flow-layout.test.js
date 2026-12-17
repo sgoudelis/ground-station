@@ -1,6 +1,136 @@
 import { describe, expect, it } from 'vitest';
 import { createFlowFromMetrics, preserveNodePositions } from '../flow-layout.js';
 
+describe('audio source browser connections', () => {
+    const sourceId = 'receiving-123';
+    const createMetrics = (recipients = ['browser-1']) => ({
+        sdrs: {
+            'sdr-1': {
+                broadcasters: {
+                    [`audio_${sourceId}_vfo3`]: {
+                        broadcaster_type: 'audio',
+                        session_id: sourceId,
+                        vfo_number: 3,
+                        connections: [{ target_type: 'audio_streamer', target_id: `web_audio_${sourceId}` }],
+                        rates: { messages_broadcast_per_sec: 45 },
+                    },
+                },
+            },
+        },
+        sessions: Object.fromEntries(['browser-1', 'browser-2'].map(session_id => [
+            session_id, { session_id, client_ip: session_id },
+        ])),
+        audio_streamers: {
+            [`web_audio_${sourceId}`]: {
+                session_id: sourceId,
+                connections: recipients.map(target_id => ({ target_type: 'browser', target_id })),
+                stats: { audio_chunks_in: 90, messages_emitted: 90, last_activity: 1234 },
+                rates: { audio_chunks_in_per_sec: 45, messages_emitted_per_sec: 45 },
+            },
+        },
+    });
+    const browserEdges = (graph, streamer) => graph.edges.filter(edge => edge.source === streamer.id)
+        .map(edge => graph.nodes.find(node => node.id === edge.target).data.component.session_id)
+        .sort();
+
+    it('connects the broadcaster through its receiving-session streamer to the subscribed browser', () => {
+        const graph = createFlowFromMetrics(createMetrics());
+        const broadcaster = graph.nodes.find(node => node.data.type === 'broadcaster');
+        const streamer = graph.nodes.find(node => node.data.type === 'streamer');
+        const browser = graph.nodes.find(node => node.data.component.session_id === 'browser-1');
+        const unrelatedBrowser = graph.nodes.find(node => node.data.component.session_id === 'browser-2');
+
+        expect(graph.edges).toContainEqual(expect.objectContaining({
+            source: broadcaster.id, target: streamer.id, animated: true,
+        }));
+        expect(browserEdges(graph, streamer)).toEqual(['browser-1']);
+        expect(browser.data.component.stats.audio_chunks_in).toBe(90);
+        expect(browser.data.component.rates.messages_emitted_per_sec).toBe(45);
+        expect(unrelatedBrowser.data.component.stats.audio_chunks_in).toBe(0);
+    });
+
+    it('connects shared streams to every subscribed browser', () => {
+        const graph = createFlowFromMetrics(createMetrics(['browser-1', 'browser-2']));
+        const streamer = graph.nodes.find(node => node.data.type === 'streamer');
+
+        expect(browserEdges(graph, streamer)).toEqual(['browser-1', 'browser-2']);
+    });
+
+    it('keeps detached sources connected to their broadcaster without inventing a listener', () => {
+        const graph = createFlowFromMetrics(createMetrics([]));
+        const streamer = graph.nodes.find(node => node.data.type === 'streamer');
+
+        expect(browserEdges(graph, streamer)).toEqual([]);
+        expect(graph.edges.some(edge => edge.target === streamer.id)).toBe(true);
+    });
+
+    it('sums multiple subscribed sources and uses the latest activity for browser metrics', () => {
+        const metrics = createMetrics();
+        metrics.audio_streamers['web_audio_internal:continuous-1'] = {
+            session_id: 'internal:continuous-1',
+            connections: [{ target_type: 'browser', target_id: 'browser-1' }],
+            stats: { audio_chunks_in: 10, messages_emitted: 10, last_activity: 1230 },
+            rates: { audio_chunks_in_per_sec: 5, messages_emitted_per_sec: 5 },
+        };
+        const graph = createFlowFromMetrics(metrics);
+        const browser = graph.nodes.find(node => node.data.component.session_id === 'browser-1');
+
+        expect(graph.edges.filter(edge => edge.target === browser.id)).toHaveLength(2);
+        expect(browser.data.component.stats.audio_chunks_in).toBe(100);
+        expect(browser.data.component.stats.last_activity).toBe(1234);
+        expect(browser.data.component.rates.messages_emitted_per_sec).toBe(50);
+    });
+
+    it('still connects legacy metrics without explicit recipient connections', () => {
+        const metrics = createMetrics();
+        metrics.audio_streamers = {
+            'web_audio_browser-1': {
+                session_id: 'browser-1',
+                stats: { audio_chunks_in: 90 },
+                rates: { audio_chunks_in_per_sec: 45 },
+            },
+        };
+        const graph = createFlowFromMetrics(metrics);
+        const streamer = graph.nodes.find(node => node.data.type === 'streamer');
+
+        expect(browserEdges(graph, streamer)).toEqual(['browser-1']);
+    });
+
+    it('honors an explicitly empty recipient list even when the source ID is a browser ID', () => {
+        const metrics = createMetrics();
+        metrics.audio_streamers = {
+            'web_audio_browser-1': { session_id: 'browser-1', connections: [] },
+        };
+        const graph = createFlowFromMetrics(metrics);
+        const streamer = graph.nodes.find(node => node.data.type === 'streamer');
+
+        expect(browserEdges(graph, streamer)).toEqual([]);
+    });
+
+    it('routes direct demodulator output to its source streamer rather than the first streamer', () => {
+        const metrics = createMetrics();
+        metrics.sdrs['sdr-1'].demodulators = {
+            [`${sourceId}_vfo1`]: {
+                type: 'FMDemodulator',
+                connections: [{ target_type: 'audio_streamer', target_id: `web_audio_${sourceId}` }],
+                rates: { audio_chunks_out_per_sec: 45 },
+            },
+        };
+        metrics.audio_streamers = {
+            'web_audio_browser-2': { session_id: 'browser-2' },
+            ...metrics.audio_streamers,
+        };
+        const graph = createFlowFromMetrics(metrics);
+        const demodulator = graph.nodes.find(node => node.data.type === 'demodulator');
+        const streamer = graph.nodes.find(node => node.data.type === 'streamer'
+            && node.data.component.session_id === sourceId);
+
+        expect(graph.edges.filter(edge => edge.source === demodulator.id)).toEqual([
+            expect.objectContaining({ target: streamer.id, animated: true }),
+        ]);
+    });
+});
+
 describe('decoder browser connections', () => {
     const observationSession = 'internal:obs-123:sdr-1';
 
