@@ -124,6 +124,12 @@ describe('ObservationFolderDialog', () => {
         />);
 
         expect(screen.getByText('Waterfall only')).toBeInTheDocument();
+        expect(screen.getAllByTestId('observation-recording-card')).toHaveLength(1);
+        const card = screen.getByTestId('observation-recording-card');
+        expect(within(card).getByRole('img')).toHaveAttribute('src', survey.snapshot.thumbnail_url);
+        expect(screen.queryByText(`${BASE}.png`)).not.toBeInTheDocument();
+        expect(screen.queryByText(`${BASE}_waterfall_thumb.png`)).not.toBeInTheDocument();
+        expect(screen.getByText('preview.png')).toBeInTheDocument();
         expect(screen.queryByRole('button', { name: 'Recording actions' })).not.toBeInTheDocument();
         await act(async () => screen.getByTestId('observation-recording-card').click());
         expect(onOpenArtifact).toHaveBeenCalledWith(survey);

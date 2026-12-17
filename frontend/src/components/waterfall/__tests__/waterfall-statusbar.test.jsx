@@ -2,6 +2,8 @@ import React from 'react';
 import { act, cleanup, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { useMediaQuery } from '@mui/material';
+import { configureStore } from '@reduxjs/toolkit';
+import { Provider } from 'react-redux';
 import WaterfallStatusBar from '../waterfall-statusbar.jsx';
 
 vi.mock('../../common/common.jsx', () => ({
@@ -20,6 +22,15 @@ vi.mock('react-i18next', () => ({
     useTranslation: () => ({ t: (key, options) => options?.defaultValue || key }),
 }));
 
+const SDRS = [{ id: 'rtl', type: 'rtlsdrusbv3' }, { id: 'hf', type: 'airspyhf' }];
+const withReceiver = (selectedSDRId, element) => (
+    <Provider store={configureStore({
+        reducer: { sdrs: () => ({ sdrs: SDRS }), waterfall: () => ({ selectedSDRId }) },
+    })}>
+        {element}
+    </Provider>
+);
+
 afterEach(() => {
     cleanup();
     vi.useRealTimers();
@@ -35,10 +46,10 @@ it.each([false, true])('refreshes live counters independently of zoom changes (c
     const eventMetrics = { current: {
         fftUpdatesPerSecond: 6, renderWaterfallPerSecond: 5, binsPerSecond: 98304,
     } };
-    const view = render(<WaterfallStatusBar
+    const view = render(withReceiver('rtl', <WaterfallStatusBar
         isStreaming eventMetrics={eventMetrics} centerFrequency={253000000} sampleRate={4000000} gain={20}
         fftTargetRate={12}
-    />);
+    />));
 
     act(() => {
         eventMetrics.current = {
@@ -64,4 +75,18 @@ it.each([false, true])('refreshes live counters independently of zoom changes (c
 
     view.unmount();
     expect(vi.getTimerCount()).toBe(0);
+});
+
+it.each([false, true])('shows the HF+ step as attenuation in dB (compact=%s)', (compact) => {
+    useMediaQuery.mockReturnValue(compact);
+    const eventMetrics = { current: {} };
+    const bar = (gain) => <WaterfallStatusBar
+        isStreaming eventMetrics={eventMetrics} centerFrequency={7100000} sampleRate={912000} gain={gain}
+        fftTargetRate={12}
+    />;
+    const view = render(withReceiver('hf', bar(8)));
+    expect(screen.getByText('48 dB att.')).toBeInTheDocument();
+
+    view.rerender(withReceiver('rtl', bar(8)));
+    expect(screen.getByText('8 dB')).toBeInTheDocument();
 });

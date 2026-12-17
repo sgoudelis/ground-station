@@ -615,6 +615,8 @@ class DecoderManager:
                 # Scheduled observations supply their own .gsobs/decoded directory.
                 # Preserve it so a decoder restart never falls back to data/decoded.
                 "output_dir": kwargs.get("output_dir"),
+                # A restart resolves the configuration again and needs the user's settings.
+                "param_overrides": kwargs.get("decoder_param_overrides"),
                 "config": (
                     decoder_config if needs_raw_iq or not internal_demod_created else decoder_config
                 ),  # Store config for comparison
@@ -1023,7 +1025,7 @@ class DecoderManager:
                     decoder_class=decoder_class,
                     data_queue=data_queue,
                     vfo=vfo_number,
-                    config=decoder_config,
+                    decoder_param_overrides=decoder_entry.get("param_overrides"),
                     caller="restart",
                     output_dir=decoder_entry.get("output_dir"),
                     # Preserve other parameters that might have been used

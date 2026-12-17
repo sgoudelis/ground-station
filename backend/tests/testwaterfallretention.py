@@ -11,6 +11,7 @@ import pytest
 from PIL import Image
 
 from handlers.entities.filebrowser import build_observation_bundle_item
+from library.inventory import LibraryInventory
 from observations.tasks.recorderhandler import RecorderHandler
 from observations.validation import validate_satdump_postprocessing
 from pipeline.managers.recordermanager import RecorderManager
@@ -23,7 +24,7 @@ pytestmark = pytest.mark.unit
 @pytest.fixture
 def capture(tmp_path, monkeypatch):
     monkeypatch.setattr(waterfallgenerator, "HAS_SETPROCTITLE", False)
-    base = tmp_path / "survey.gsobs" / "recordings" / "capture"
+    base = tmp_path / "data" / "observations" / "survey.gsobs" / "recordings" / "capture"
     base.parent.mkdir(parents=True)
     samples = np.exp(2j * np.pi * np.arange(4096) / 32).astype(np.complex64)
     samples.tofile(f"{base}.sigmf-data")
@@ -45,7 +46,8 @@ def capture(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("delete", [False, True])
-def test_generated_waterfall_stays_viewable_with_or_without_iq(capture, delete):
+@pytest.mark.parametrize("source", ["legacy", "inventory"])
+def test_generated_waterfall_stays_viewable_with_or_without_iq(capture, tmp_path, delete, source):
     result = waterfallgenerator.generate_waterfall_task(
         str(capture), options={"fft_size": 512}, delete_after_waterfall=delete
     )
@@ -55,7 +57,11 @@ def test_generated_waterfall_stays_viewable_with_or_without_iq(capture, delete):
     with Image.open(f"{capture}.png") as image:
         image.verify()
     assert capture.with_name("capture_waterfall_thumb.png").is_file()
-    item = build_observation_bundle_item(capture.parent.parent)
+    item = (
+        build_observation_bundle_item(capture.parent.parent)
+        if source == "legacy"
+        else LibraryInventory(tmp_path).detail("observation:survey.gsobs")
+    )
     assert len(item["recordings"]) == 1
     recording = item["recordings"][0]
     assert recording["iq_data_deleted"] is delete

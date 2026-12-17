@@ -6,6 +6,7 @@ import queue
 import signal
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -128,6 +129,49 @@ def test_unused_stream_queue_releases_both_endpoints():
     messages.discard()
     assert messages._reader.closed
     assert messages._writer.closed
+
+
+def test_discard_and_feeder_cannot_close_the_same_reader_concurrently(monkeypatch):
+    messages = StreamQueue(maxsize=1)
+    messages.put("consumed")
+    assert messages.get(timeout=2) == "consumed"
+    reader = messages._reader
+    fd = reader.fileno()
+    feeder_entered, native_closed = threading.Event(), threading.Event()
+    failures = []
+    close_queue = messages.close
+
+    def close_reader():
+        # Connection.close() checks its handle before entering this method.
+        # Pause a concurrent feeder after that check, as os.close can release
+        # the GIL before Connection.close() clears the shared Python handle.
+        if threading.current_thread() is threading.main_thread():
+            os.close(fd)
+            native_closed.set()
+        else:
+            feeder_entered.set()
+            assert native_closed.wait(2)
+            os.close(fd)
+
+    def close_and_schedule_feeder():
+        close_queue()
+        if not reader.closed:
+            assert feeder_entered.wait(2)
+
+    monkeypatch.setattr(reader, "_close", close_reader)
+    monkeypatch.setattr(messages, "close", close_and_schedule_feeder)
+    monkeypatch.setattr(threading, "excepthook", lambda args: failures.append(args.exc_value))
+    try:
+        messages.discard()
+        messages._thread.join(timeout=2)
+        assert not messages._thread.is_alive()
+        assert failures == []
+        assert reader.closed
+        assert messages._writer.closed
+    finally:
+        native_closed.set()
+        messages._thread.join(timeout=2)
+        messages._writer.close()
 
 
 def test_audio_broadcaster_leaves_caller_owned_queue_usable():

@@ -108,7 +108,7 @@ def test_decoder_config_and_registry_do_not_infer_satellite_framing():
     assert sampled != config
     assert len({sampled, config}) == 2
     assert sampled.to_dict()["radiosonde_save_interval"] == 10
-    with pytest.raises(ValueError, match="sample rate"):
+    with pytest.raises(ValueError, match="radiosonde sample_rate is not valid"):
         service.get_config("radiosonde", overrides={"radiosonde_sample_rate": "bad"})
     capabilities = DecoderRegistry().get_capabilities("radiosonde")
     assert capabilities.decoder_class is RadiosondeDecoder
@@ -117,7 +117,7 @@ def test_decoder_config_and_registry_do_not_infer_satellite_framing():
     assert "radiosonde_sample_rate" in capabilities.restart_on_params
     assert "radiosonde_type" in capabilities.restart_on_params
     assert "radiosonde_save_interval" in capabilities.restart_on_params
-    with pytest.raises(ValueError, match="Radiosonde type"):
+    with pytest.raises(ValueError, match="radiosonde type is not valid"):
         service.get_config("radiosonde", overrides={"radiosonde_type": "unknown"})
     for family, baudrate in [("rs41", 4800), ("dfm", 2500), ("m10m20", 9600)]:
         forced = service.get_config("radiosonde", overrides={"radiosonde_type": family})
@@ -128,7 +128,7 @@ def test_decoder_config_and_registry_do_not_infer_satellite_framing():
 
 @pytest.mark.parametrize("interval", [-1, 3601, 1.5, True, "5", None, float("inf")])
 def test_invalid_save_intervals_are_rejected(interval):
-    with pytest.raises(ValueError, match="save interval"):
+    with pytest.raises(ValueError, match="radiosonde save_interval is not valid"):
         DecoderConfigService().get_config(
             "radiosonde", overrides={"radiosonde_save_interval": interval}
         )

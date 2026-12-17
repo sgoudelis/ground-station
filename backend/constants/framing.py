@@ -48,6 +48,8 @@ GR_SATELLITES_FRAMING_MAP = {
     "AX.25": FramingType.AX25_PLAIN,
     "AX.25 G3RUH": FramingType.AX25,
     "GEOSCAN": FramingType.GEOSCAN,
+    "AX100 ASM+Golay": FramingType.AX100_ASM,
+    "AX100 Reed Solomon": FramingType.AX100_RS,
     "CCSDS Concatenated": FramingType.AX25,
     "CCSDS Reed-Solomon": FramingType.AX25,
     "CCSDS Uncoded": FramingType.AX25,
