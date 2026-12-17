@@ -214,7 +214,8 @@ class IIRDecimator:
     that is bounded with the filter's poles, weighted to fit the second half of the computed
     response. Repeated poles are found only approximately, which makes their weights and
     the bound large. Such a filter keeps the recursion unless its response dies out well
-    within the computed part.
+    within the computed part. A fit that cannot uniquely determine every pole's weight
+    also keeps the recursion.
 
     The response is used when it is short enough to be the faster of the two. It may be
     ``ROWS_PER_FACTOR * factor`` times the factor long, because at a small factor few
@@ -242,20 +243,27 @@ class IIRDecimator:
         """Return the impulse response cut to within ``TOLERANCE``.
 
         Return None when that takes more than ``longest`` taps, or when a pole is on or
-        outside the unit circle, since the response then never dies out.
+        outside the unit circle, since the response then never dies out. A pole-weight
+        fit that is underdetermined or rank-deficient also keeps the recursion.
         """
+        half = max(longest, len(self._b))
         poles = np.roots(self._a)
         radius = np.abs(poles)
         if np.any(radius >= 1):
             return None
-        impulse = np.zeros(2 * max(longest, len(self._b)))
+        if len(poles) > half:
+            # Too few observations can hide feedback delayed beyond the computed response.
+            return None
+        impulse = np.zeros(2 * half)
         impulse[0] = 1.0
         response = signal.lfilter(self._b, self._a, impulse)
         # Past the numerator, the response is a weighted sum of powers of the poles. Fit the
         # weights to the second half, and bound what comes after the computed part with them.
-        half = len(response) // 2
         powers = poles ** np.arange(len(response) - half)[:, None]
-        weights = np.linalg.lstsq(powers, response[half:].astype(complex), rcond=None)[0]
+        weights, _, rank, _ = np.linalg.lstsq(powers, response[half:].astype(complex), rcond=None)
+        if rank < len(poles):
+            # Dependent columns leave weights undetermined, so their tail is not bounded.
+            return None
         rest = np.sum(np.abs(weights) * radius ** len(powers) / (1 - radius))
         size = np.abs(response)
         # left_out[n] is the absolute sum of what a cut to n taps leaves out.

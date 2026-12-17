@@ -457,10 +457,31 @@ def test_a_numerator_longer_than_the_longest_response_runs_as_a_recursion():
     assert np.max(np.abs(decimated - expected)) < 1e-5 * np.max(np.abs(expected))
 
 
+@pytest.mark.parametrize("delay, factor", [(21, 1), (82, 2)])
+def test_feedback_beyond_an_underdetermined_fit_window_is_not_discarded(delay, factor):
+    # The analysis window ends before the first echo. Fitting its all-zero second half
+    # cannot determine the pole weights, and must not turn this filter into one FIR tap.
+    b = [1.0]
+    a = np.zeros(delay + 1)
+    a[0], a[-1] = 1.0, -0.5
+    samples = np.zeros(1000, dtype=np.complex64)
+    samples[0] = 1.0
+
+    decimator = IIRDecimator(b, a, factor)
+    decimated = decimate_in_chunks(decimator, samples)
+
+    assert decimated[delay // factor] == pytest.approx(0.5)
+    assert decimator._response is None
+    expected = signal.lfilter(b, a, samples)[::factor]
+    np.testing.assert_allclose(decimated, expected, rtol=1e-6, atol=1e-7)
+
+
 # A pole repeated ``count`` times gives a response like n ** (count - 1) * pole ** n, which
-# takes longer to die out than the pole alone. The poles of the second filter are found
-# too roughly to bound its response, so it runs as the recursion.
-@pytest.mark.parametrize("pole, count, uses_response", [(0.8, 6, True), (0.95, 10, False)])
+# takes longer to die out than the pole alone. Inexact or dependent pole fits can keep
+# the recursion even when the response would otherwise be short enough.
+@pytest.mark.parametrize(
+    "pole, count, uses_response", [(0.8, 6, True), (0.95, 10, False), (0.5, 2, False)]
+)
 def test_repeated_poles_are_cut_where_their_response_has_died_out(pole, count, uses_response):
     b, a = [(1 - pole) ** count], np.poly([pole] * count)
     samples = noise(20_000)
