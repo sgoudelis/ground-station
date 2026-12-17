@@ -196,6 +196,24 @@ class Decimator:
             )
 
 
+# What a first decimation stage leaves of a signal that it folds onto the channel, in dB.
+ANTI_ALIAS_REJECTION = 80.0
+
+
+def anti_alias_taps(sample_rate, factor, passband):
+    """Design the low-pass FIR filter for decimating by ``factor``, for a :class:`Decimator`.
+
+    Keeping one sample in ``factor`` folds every multiple of the new rate onto 0 Hz. The
+    filter passes 0 Hz to ``passband`` and attenuates by about ``ANTI_ALIAS_REJECTION`` dB
+    whatever would fold onto that band, which starts at ``sample_rate / factor - passband``.
+    In between it is free to roll off, and that keeps it short: about six taps per unit
+    of ``factor`` for a passband that is a tenth of the new rate.
+    """
+    stop = sample_rate / factor - passband
+    count, beta = signal.kaiserord(ANTI_ALIAS_REJECTION, (stop - passband) / (sample_rate / 2))
+    return signal.firwin(count, (passband + stop) / 2, window=("kaiser", beta), fs=sample_rate)
+
+
 class IIRDecimator:
     """Filter complex samples with the IIR filter ``b``, ``a`` and keep every ``factor``-th one.
 

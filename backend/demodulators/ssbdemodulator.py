@@ -25,7 +25,7 @@ import numpy as np
 from scipy import signal
 
 from common.audio_queue_config import get_audio_queue_config
-from demodulators.dsp import IIRDecimator, Mixer
+from demodulators.dsp import Decimator, IIRDecimator, Mixer, anti_alias_taps
 from monitoring.timing import TimingCollector, timestamp_ns
 from vfos.state import VFOManager
 
@@ -101,7 +101,7 @@ class SSBDemodulator(threading.Thread):
 
         # Filters (will be initialized when we know sample rates)
         self.decimation_filter: Optional[Tuple[np.ndarray, int]] = None
-        self.decimators: List[IIRDecimator] = []
+        self.decimators: List[Decimator | IIRDecimator] = []
         self.audio_filter: Optional[np.ndarray] = None
 
         # Performance monitoring stats
@@ -185,41 +185,51 @@ class SSBDemodulator(threading.Thread):
             return old_state[:new_len]
 
     def _design_decimation_filter(self, sdr_rate, bandwidth):
-        """Design a decimation filter to reduce sample rate to appropriate level for SSB processing.
+        """Design the decimation stages that bring the SDR rate down for SSB processing.
 
-        Uses IIR Butterworth filter for ~100-250x better performance than FIR at high sample rates.
+        Returns the stages, each as ((b, a), factor), and the total decimation.
+
+        The channel filter is a 6th-order Butterworth applied as b and a, a form that is
+        only accurate while the cutoff is at least 0.01 of the Nyquist rate it runs at. So
+        from six times the target rate up, an FIR stage (its a is 1) first brings the rate
+        down to between 3 and 4.5 times the target, where the cutoff of every bandwidth the
+        demodulator accepts is above that limit.
         """
         # Target intermediate rate: ~48 kHz (sufficient for SSB bandwidth up to 22 kHz)
         # If bandwidth is higher, increase the target rate to accommodate it
         min_required_rate = bandwidth * 2.5  # Nyquist + some margin
         target_rate = max(48e3, min_required_rate)
 
-        decimation = int(sdr_rate / target_rate)
-        decimation = max(1, decimation)  # At least 1
-
         # Simple lowpass filter for decimation
         # We'll do sideband selection separately
-        nyquist = sdr_rate / 2.0
-
         # For complex signals centered at DC, we need to pass the full bandwidth
         # not just bandwidth/2. The bandwidth parameter is the full single-sideband width.
         cutoff = min(bandwidth, 22000)
         cutoff = max(cutoff, 1500)  # At least 1.5 kHz
 
-        normalized_cutoff = cutoff / nyquist
-        normalized_cutoff = min(0.45, max(0.01, normalized_cutoff))
+        stages = []
+        channel_rate = sdr_rate
+        first = int(sdr_rate / (3 * target_rate))
+        if first >= 2:
+            taps = anti_alias_taps(sdr_rate, first, cutoff)
+            stages.append(((taps, np.ones(1)), first))
+            channel_rate = sdr_rate / first
 
-        # Design IIR Butterworth filter
+        decimation = max(1, int(channel_rate / target_rate))
+        normalized_cutoff = min(0.45, max(0.01, cutoff / (channel_rate / 2.0)))
         # 6th order filter provides good selectivity with minimal computational cost
-        b, a = signal.butter(6, normalized_cutoff, btype="low")
+        stages.append((signal.butter(6, normalized_cutoff, btype="low"), decimation))
 
-        return (b, a), decimation
+        return stages, int(np.prod([factor for _, factor in stages]))
 
     def _set_up_decimation(self, sdr_rate, bandwidth):
-        """Design the decimation filter, start it from rest and return the design."""
-        (b, a), decimation = self._design_decimation_filter(sdr_rate, bandwidth)
-        self.decimators = [IIRDecimator(b, a, decimation)]
-        return (b, a), decimation
+        """Design the decimation stages, start them from rest and return the design."""
+        stages, decimation = self._design_decimation_filter(sdr_rate, bandwidth)
+        self.decimators = [
+            Decimator(b, factor) if len(a) == 1 else IIRDecimator(b, a, factor)
+            for (b, a), factor in stages
+        ]
+        return stages, decimation
 
     def _decimate(self, samples):
         """Run translated IQ through the decimation filter."""
