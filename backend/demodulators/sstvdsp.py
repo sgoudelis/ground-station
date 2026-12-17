@@ -4,7 +4,7 @@ import numpy as np
 from scipy import signal
 from scipy.ndimage import gaussian_filter1d
 
-from common.resampler import StreamResampler as AudioResampler
+from demodulators.dsp import StreamResampler as AudioResampler
 
 __all__ = ["AudioResampler", "ToneData"]
 

@@ -34,6 +34,7 @@ from PIL import Image
 from common import auth as authsvc
 from common.artifactdates import artifact_dates, folder_content_mtime, transcription_end
 from common.decoded_thumbnails import get_decoded_thumbnail_url
+from common.recordings import build_recording_info, recording_member_paths
 from common.thumbnails import (
     THUMBNAIL_DIRECTORY,
     delete_image_thumbnail,
@@ -507,52 +508,23 @@ def build_observation_bundle_recordings(
 
     for meta_file in sorted(recordings_dir.glob("*.sigmf-meta")):
         base_name = meta_file.stem
-        data_file = recordings_dir / f"{base_name}.sigmf-data"
         metadata = parse_sigmf_metadata(str(meta_file))
-        snapshot_file = recordings_dir / f"{base_name}.png"
-        has_iq_data = data_file.is_file()
-        # A survey keeps its metadata and waterfall together after discarding IQ.
-        # Unmarked orphan metadata still represents an incomplete capture.
-        waterfall_only = (
-            not has_iq_data and metadata.get("iq_data_deleted") is True and snapshot_file.is_file()
-        )
-        if not has_iq_data and not waterfall_only:
+        recording = build_recording_info(meta_file, metadata, url_prefix)
+        if recording is None:
             continue
-        meta_stat = meta_file.stat()
-        data_stat = data_file.stat() if has_iq_data else meta_stat
 
         # Everything the capture owns folds into its single card.
-        member_files = (
-            data_file,
-            meta_file,
-            snapshot_file,
-            recordings_dir / f"{base_name}_waterfall_thumb.png",
-        )
-        for member_file in member_files:
+        for member_file in recording_member_paths(meta_file):
             if member_file.is_file():
                 owner_by_path[member_file.relative_to(bundle_dir).as_posix()] = base_name
 
         recordings.append(
             {
-                "type": "recording",
-                "name": base_name,
+                **recording,
                 "observation_bundle": bundle_dir.name,
-                "data_file": data_file.name if has_iq_data else None,
-                "meta_file": meta_file.name,
-                "data_size": data_stat.st_size if has_iq_data else 0,
-                "iq_data_deleted": waterfall_only,
-                "meta_size": meta_stat.st_size,
-                "created": datetime.fromtimestamp(data_stat.st_ctime, timezone.utc).isoformat(),
-                "modified": datetime.fromtimestamp(data_stat.st_mtime, timezone.utc).isoformat(),
-                **artifact_dates("recording", data_file, metadata, mtime=data_stat.st_mtime),
-                "metadata": metadata,
-                "session_id": metadata.get("session_id"),
-                "snapshot": build_recording_snapshot_info(snapshot_file, url_prefix),
-                "recording_in_progress": metadata.get("recording_in_progress", False),
-                "download_urls": {
-                    **({"data": f"{url_prefix}/{quote(data_file.name)}"} if has_iq_data else {}),
-                    "meta": f"{url_prefix}/{quote(meta_file.name)}",
-                },
+                "snapshot": build_recording_snapshot_info(
+                    meta_file.with_suffix(".png"), url_prefix
+                ),
             }
         )
 

@@ -122,6 +122,7 @@ def test_local_worker_applies_configuration_while_every_read_fails(monkeypatch):
     )
     receiver.getFrequency = lambda *_args: receiver.frequency
     receiver.getGain = lambda *_args: 20
+    receiver.listGains = lambda *_args: []
     receiver.hasDCOffsetMode = lambda *_args: False
     receiver.listBandwidths = lambda *_args: []
     receiver.getBandwidth = lambda *_args: 0
@@ -218,6 +219,7 @@ def _run_local_worker(
     receiver.getHardwareKey = lambda: "HackRF One"
     receiver.getSettingInfo = lambda: []
     receiver.getGain = lambda *_args: 20
+    receiver.listGains = lambda *_args: []
     receiver.hasDCOffsetMode = lambda *_args: False
     receiver.listBandwidths = lambda *_args: []
     receiver.getBandwidth = lambda *_args: 0
@@ -451,7 +453,10 @@ def test_local_worker_restores_sdrplay_bandwidth_before_recovering_the_stream(
             raise RuntimeError("stream setup refused")
 
     def on_activate(count):
-        return -1 if failure == "activation" and count == 2 else 0
+        # A refused start is tried again with another LNA state, an error is not.
+        if failure == "activation" and count == 2:
+            raise RuntimeError("activation refused")
+        return 0
 
     def on_read(count, configs, stopped):
         filters_at_read.append(bandwidth["actual"])

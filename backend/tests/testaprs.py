@@ -1,9 +1,10 @@
-import pipeline.config.decoderconfigservice as decoderconfigservice
+import pipeline.config.packetconfig as packetconfig
 from constants import FramingType, payload_protocol_from_framing
 from pipeline.config.decoderconfigservice import DecoderConfigService
 
 
-def test_aprs_metadata_selects_the_unscrambled_ax25_path():
+def test_aprs_metadata_selects_the_unscrambled_ax25_path(needs_decoder):
+    needs_decoder("aprs")
     config = DecoderConfigService().get_config(
         decoder_type="aprs",
         transmitter={"mode": "AFSK", "description": "1200 baud APRS Bell 202"},
@@ -16,11 +17,12 @@ def test_aprs_metadata_selects_the_unscrambled_ax25_path():
     assert payload_protocol_from_framing(config.framing) == "ax25"
 
 
-def test_known_satellite_config_cannot_override_dedicated_aprs_framing(monkeypatch):
+def test_known_satellite_config_cannot_override_dedicated_aprs_framing(monkeypatch, needs_decoder):
+    needs_decoder("aprs")
     # Keep the satellite-specific path deterministic instead of relying on the
     # optional SatYAML catalogue that may not be present in a test environment.
     monkeypatch.setattr(
-        decoderconfigservice.SatelliteConfigService,
+        packetconfig.SatelliteConfigService,
         "get_decoder_parameters",
         lambda _self, **_kwargs: {
             "source": "satellite_config",
@@ -46,7 +48,8 @@ def test_known_satellite_config_cannot_override_dedicated_aprs_framing(monkeypat
     assert config.af_carrier == 1700
 
 
-def test_aprs_without_transmitter_metadata_uses_bell202_defaults():
+def test_aprs_without_transmitter_metadata_uses_bell202_defaults(needs_decoder):
+    needs_decoder("aprs")
     config = DecoderConfigService().get_config(decoder_type="aprs")
 
     assert config.baudrate == 1200
@@ -55,7 +58,8 @@ def test_aprs_without_transmitter_metadata_uses_bell202_defaults():
     assert config.deviation == 500
 
 
-def test_aprs_ignores_malformed_transmitter_baud_metadata():
+def test_aprs_ignores_malformed_transmitter_baud_metadata(needs_decoder):
+    needs_decoder("aprs")
     config = DecoderConfigService().get_config(
         decoder_type="aprs",
         transmitter={"mode": "APRS", "baud": "-"},

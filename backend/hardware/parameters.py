@@ -25,6 +25,7 @@ from bisect import bisect_left
 from typing import Any, Dict, Optional, Union
 
 import crud
+from hardware.soapygain import add_stage_values, overall_gain_values
 from hardware.synthetic import SYNTHETIC_SAMPLE_RATES
 from session.store import active_sdr_clients
 from workers.common import window_functions
@@ -195,8 +196,9 @@ async def probe_soapy_parameters(sdr: Dict[str, Any], timeout: float = 30.0) -> 
     for line in result.get("log", []):
         logger.debug(line)
     data = result["data"]
+    driver = sdr.get("driver") or ""
     return {
-        "gain_values": data["gains"],
+        "gain_values": overall_gain_values(driver, data["gains"]),
         "sample_rate_values": _select_neat_sample_rates(data["rates"]),
         "sample_rate_values_full": data["rates"],
         "fft_size_values": [256, 512, 1024, 2048, 4096, 8192, 16384, 32768, 65536],
@@ -206,7 +208,9 @@ async def probe_soapy_parameters(sdr: Dict[str, Any], timeout: float = 30.0) -> 
         "frequency_ranges": data.get("frequency_ranges", {}),
         "clock_info": data.get("clock_info", {}),
         "temperature": data.get("temperature", {}),
-        "capabilities": _strip_sample_rate_ranges(data.get("capabilities", {})),
+        "capabilities": add_stage_values(
+            driver, _strip_sample_rate_ranges(data.get("capabilities", {}))
+        ),
     }
 
 
