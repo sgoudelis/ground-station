@@ -19,6 +19,7 @@ from typing import Dict, Optional
 
 from constants import FramingType
 from constants.framing import FSK_DECODER_FRAMINGS
+from demodulators.decoderspec import default_fsk_deviation
 from demodulators.loraconfig import lora_metadata, normalize_lora
 from pipeline.config.decoderconfig import DecoderConfig
 from satconfig.config import SatelliteConfigService
@@ -493,18 +494,7 @@ class DecoderConfigService:
         if decoder_type == "aprs":
             return 500
         elif decoder_type in ["fsk", "gmsk", "gfsk"]:
-            # FSK-family decoders REQUIRE deviation (cannot be None)
-            # Return smart defaults based on baudrate
-            if baudrate <= 1200:
-                return 600  # Low baudrate: narrow deviation
-            elif baudrate <= 2400:
-                return 1200  # 2400 baud
-            elif baudrate <= 4800:
-                return 2400  # 4800 baud
-            elif baudrate <= 9600:
-                return 5000  # 9600 baud (most common)
-            else:
-                return int(baudrate * 0.5)  # High baudrate: ~50% of baudrate
+            return default_fsk_deviation(baudrate)
         elif decoder_type == "bpsk":
             return None  # BPSK doesn't use deviation
 

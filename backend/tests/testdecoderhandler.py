@@ -1,10 +1,11 @@
+import queue
 from types import SimpleNamespace
 
 import pytest
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from db.models import Base, Satellites, Transmitters
-from demodulators.decoderspec import packet_bandwidth
+from demodulators.decoderspec import fsk_bandwidth, packet_bandwidth
 from observations.tasks import decoderhandler
 from observations.tasks.decoderhandler import (
     DecoderHandler,
@@ -306,11 +307,19 @@ def test_packet_bandwidth_is_three_times_the_baud_rate_or_the_deviation_width(
     assert type(width) is int
 
 
-@pytest.mark.parametrize("decoder", ["fsk", "gmsk", "gfsk", "bpsk"])
-def test_packet_decoders_declare_the_bandwidth_rule(needs_decoder, decoder):
+@pytest.mark.parametrize(
+    "decoder, rule",
+    [
+        ("fsk", fsk_bandwidth),
+        ("gmsk", fsk_bandwidth),
+        ("gfsk", fsk_bandwidth),
+        ("bpsk", packet_bandwidth),
+    ],
+)
+def test_packet_decoders_declare_the_bandwidth_rule(needs_decoder, decoder, rule):
     needs_decoder(decoder)
 
-    assert decoder_registry.get_capabilities(decoder).bandwidth_rule is packet_bandwidth
+    assert decoder_registry.get_capabilities(decoder).bandwidth_rule is rule
 
 
 def test_no_other_decoder_declares_a_bandwidth_rule():
@@ -331,7 +340,12 @@ def test_no_other_decoder_declares_a_bandwidth_rule():
         ("gmsk", {"gmsk_baudrate": 4800}, 14400),
         ("gfsk", {"gfsk_baudrate": 2400}, 7200),
         ("bpsk", {"bpsk_baudrate": 1200}, 3600),
+        ("bpsk", {"bpsk_baudrate": 200}, 600),
+        ("bpsk", {"bpsk_baudrate": 300}, 900),
         ("fsk", {"fsk_baudrate": 1200, "fsk_deviation": 3000}, 7200),
+        ("fsk", {"fsk_baudrate": 200, "fsk_deviation": -3000}, 6200),
+        ("fsk", {"fsk_baudrate": 200, "fsk_deviation": 0}, 600),
+        ("gfsk", {"gfsk_baudrate": 300, "gfsk_deviation": 150}, 900),
         ("bpsk", {"bpsk_baudrate": 0}, 20000),
         ("sstv", {}, 12500),
     ],
@@ -438,6 +452,40 @@ def _resolved_config(decoder, started):
         transmitter=started["transmitter"],
         overrides=started["decoder_param_overrides"],
     )
+
+
+@pytest.mark.parametrize("decoder", ["fsk", "gmsk", "gfsk"])
+@pytest.mark.parametrize("baudrate, expected_width", [(200, 1400), (300, 1500), (1200, 3600)])
+async def test_auto_bandwidth_includes_the_deviation_the_decoder_actually_uses(
+    monkeypatch, needs_decoder, transmitter_database, tmp_path, decoder, baudrate, expected_width
+):
+    needs_decoder(decoder)
+    success, configured, started = await _start(
+        monkeypatch,
+        {
+            "decoder_type": decoder,
+            "transmitter_id": "transmitter-1",
+            "parameters": {f"{decoder}_baudrate": baudrate, f"{decoder}_deviation": None},
+        },
+    )
+    config = _resolved_config(decoder, started)
+    # Construct the real worker without starting a process: Auto is resolved there today.
+    worker = started["decoder_class"](
+        queue.Queue(),
+        queue.Queue(),
+        "auto-bandwidth",
+        config,
+        output_dir=str(tmp_path / "decoded"),
+        vfo=1,
+    )
+    try:
+        assert success is True
+        assert config.deviation is None  # The saved Auto choice stays intact.
+        assert worker.deviation == 600
+        assert configured["bandwidth"] == expected_width
+        assert configured["bandwidth"] >= 2 * abs(worker.deviation) + worker.baudrate
+    finally:
+        worker.close()
 
 
 @pytest.mark.parametrize("decoder", ["fsk", "gmsk", "gfsk"])
