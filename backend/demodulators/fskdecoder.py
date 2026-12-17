@@ -66,7 +66,7 @@ import time
 import traceback
 from enum import Enum
 from types import SimpleNamespace
-from typing import Any, Dict
+from typing import Any, Dict, Tuple
 
 import numpy as np
 import psutil
@@ -90,6 +90,7 @@ from scipy import signal  # noqa: E402
 from constants import AX25_FRAMINGS, FramingType  # noqa: E402
 from demodulators.basedecoderprocess import BaseDecoderProcess  # noqa: E402
 from demodulators.decoderspec import (  # noqa: E402
+    PACKET_BAUDRATES,
     DecoderCapabilities,
     Parameter,
     default_fsk_deviation,
@@ -1208,16 +1209,31 @@ class FSKDecoder(BaseDecoderProcess):
             pass
 
 
+# Deviations in Hz the settings form offers next to Auto (None).
+FSK_DEVIATIONS: Tuple[float, ...] = (125, 300, 312.5, 500, 560, 562.5, 565, 575, 600, 625, 750)
+FSK_DEVIATIONS += (800, 1200, 1250, 1600, 1800, 2000, 2400, 2600, 2700, 3000, 3125, 3200)
+FSK_DEVIATIONS += (3500, 4000, 4800, 5000, 5400, 7500, 10000, 15000, 19200)
+
 # What the decoder registry needs to know about this decoder.
 PARAMETERS = (
-    Parameter("baudrate", int, above=0, maximum=10_000_000),
+    Parameter(
+        "baudrate", int, above=0, maximum=10_000_000, default=9600, suggestions=PACKET_BAUDRATES
+    ),
     Parameter(
         "framing",
         str,
         options=("ax25", "ax25_plain", "usp", "geoscan", "doka", "ax100_asm", "ax100_rs"),
+        default="ax25",
     ),
-    Parameter("deviation", float, optional=True),
-    Parameter("geoscan_frame_size", int, options=(66, 74), setting="framing_params"),
+    Parameter("deviation", float, optional=True, suggestions=(None, *FSK_DEVIATIONS)),
+    Parameter(
+        "geoscan_frame_size",
+        int,
+        options=(66, 74),
+        setting="framing_params",
+        default=66,
+        shown_when=("framing", "geoscan"),
+    ),
 )
 
 DECODER = DecoderCapabilities(
