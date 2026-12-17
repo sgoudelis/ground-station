@@ -75,6 +75,18 @@ function formatBytes(bytes) {
     return Math.round(bytes / Math.pow(k, i) * 100) / 100 + ' ' + sizes[i];
 }
 
+// Bytes per complex sample for each SigMF datatype that playback can read.
+// This matches get_bytes_per_sample in the backend playback worker.
+const IQ_BYTES_PER_SAMPLE = new Map([
+    ['cf32_le', 8],
+    ['ci16_le', 4],
+    ['ci16', 4],
+    ['ci8', 2],
+    ['ci8_le', 2],
+    ['cu8', 2],
+    ['cu8_le', 2],
+]);
+
 function formatDuration(seconds) {
     if (!seconds) return 'N/A';
     const hours = Math.floor(seconds / 3600);
@@ -388,13 +400,16 @@ const PlaybackAccordion = ({
                                 {recordings.map((recording) => {
                                     const isSelected = selectedPlaybackRecording?.name === recording.name;
 
-                                    // Calculate duration from data size and sample rate
+                                    // Calculate duration from data size, sample rate and sample format.
+                                    // Playback reads a recording without a datatype as cf32_le.
                                     let duration = null;
                                     const sampleRate = recording.metadata?.sample_rate;
                                     const dataSize = recording.data_size;
-                                    if (sampleRate && dataSize) {
-                                        // Each complex sample is 8 bytes (4 bytes I + 4 bytes Q for cf32_le)
-                                        const numSamples = dataSize / 8;
+                                    const bytesPerSample = IQ_BYTES_PER_SAMPLE.get(
+                                        recording.metadata?.datatype ?? 'cf32_le'
+                                    );
+                                    if (sampleRate && dataSize && bytesPerSample) {
+                                        const numSamples = dataSize / bytesPerSample;
                                         duration = numSamples / sampleRate;
                                     }
 
