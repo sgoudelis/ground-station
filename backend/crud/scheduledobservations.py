@@ -24,7 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from common.common import logger, serialize_object
 from common.events import public_events
 from db.models import ScheduledObservations
-from observations.constants import STATUS_SCHEDULED
+from observations.constants import STATUS_RUNNING, STATUS_SCHEDULED
 
 
 def _transform_to_db_format(data: dict) -> dict:
@@ -388,10 +388,21 @@ async def update_scheduled_observation_status(
             .where(ScheduledObservations.id == observation_id)
             .values(**update_data)
         )
+        if status == STATUS_RUNNING:
+            # The configuration may have been cancelled, disabled, or deleted
+            # after the executor loaded it. Claim startup at the write boundary.
+            stmt = stmt.where(
+                ScheduledObservations.status == STATUS_SCHEDULED,
+                ScheduledObservations.enabled.is_(True),
+            )
         result = await session.execute(stmt)
         await session.commit()
-        if result.rowcount:
-            public_events.observations_changed(observation_id, status)
+        if result.rowcount != 1:
+            return {
+                "success": False,
+                "error": f"Observation missing or no longer eligible for status {status}: {observation_id}",
+            }
+        public_events.observations_changed(observation_id, status)
 
         return {"success": True, "data": {"id": observation_id, "status": status}, "error": None}
 

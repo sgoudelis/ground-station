@@ -32,8 +32,8 @@ def _frames(count):
     return [header + bytes([index]) + rng.bytes(31) for index in range(count)]
 
 
-def _line_bits(frames):
-    """Return the bits a satellite sends: HDLC with bit stuffing, NRZI, G3RUH scrambling."""
+def _line_bits(frames, g3ruh=True):
+    """Return the bits a satellite sends: HDLC with bit stuffing, NRZI and G3RUH scrambling."""
     bits = FLAG * 100
     for frame in frames:
         crc = _crc16_x25(frame)
@@ -51,17 +51,17 @@ def _line_bits(frames):
     scrambled = [0] * 17
     for bit in bits:
         level ^= bit == 0
-        scrambled.append(level ^ scrambled[-12] ^ scrambled[-17])
+        scrambled.append(level ^ (scrambled[-12] ^ scrambled[-17] if g3ruh else 0))
     return np.array(scrambled[17:])
 
 
-def _bpsk(frames, baudrate, ebn0_db=20):
+def _bpsk(frames, baudrate, ebn0_db=20, g3ruh=True):
     """Return root-raised-cosine BPSK at 8 samples per symbol, with noise around it."""
     sample_rate = SAMPLES_PER_SYMBOL * baudrate
     taps = firdes.root_raised_cosine(
         SAMPLES_PER_SYMBOL, sample_rate, baudrate, 0.35, 11 * SAMPLES_PER_SYMBOL
     )
-    wave = upfirdn(taps, _line_bits(frames) * 2.0 - 1.0, SAMPLES_PER_SYMBOL)
+    wave = upfirdn(taps, _line_bits(frames, g3ruh) * 2.0 - 1.0, SAMPLES_PER_SYMBOL)
     wave = np.concatenate([np.zeros(2000), wave, np.zeros(2000)])
     bit_energy = np.mean(wave[2000:-2000] ** 2) * SAMPLES_PER_SYMBOL
     sigma = np.sqrt(bit_energy / (2 * 10 ** (ebn0_db / 10)))

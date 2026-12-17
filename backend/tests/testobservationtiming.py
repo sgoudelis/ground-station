@@ -147,3 +147,31 @@ async def test_unavailable_crossings_fall_back_to_pass_times(
         if missing in {"satellite", "location"}
         else end or observation.event_end
     )
+
+
+async def test_a_pass_below_the_task_elevation_is_observed_in_full(db_session):
+    # The real orbit and crossing calculation: this ISS pass peaks at 8.7°.
+    db_session.add_all(
+        [
+            Satellites(
+                norad_id=25544,
+                name="ISS (ZARYA)",
+                tle1="1 25544U 98067A   25001.50000000  .00012345  00000-0  21914-3 0  9999",
+                tle2="2 25544  51.6416 247.4627 0006703 130.5360 325.0288 15.50000000999999",
+            ),
+            Locations(name="home", lat=38.0, lon=23.7, alt=100),
+        ]
+    )
+    await db_session.commit()
+    observation = {
+        "satellite": {"norad_id": 25544},
+        "pass": {"event_start": "2025-01-01T13:25:11Z", "event_end": "2025-01-01T13:33:34Z"},
+        "task_start_elevation": 10,
+    }
+
+    times = await timing.calculate_observation_task_times(db_session, observation)
+
+    assert times == {
+        "task_start": "2025-01-01T13:25:11+00:00",
+        "task_end": "2025-01-01T13:33:34+00:00",
+    }
