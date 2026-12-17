@@ -3,11 +3,15 @@ import {humanizeFrequency, humanizeNumber, WaterfallStatusBarPaper} from "../com
 import { Box, useMediaQuery } from '@mui/material';
 import { useTheme } from '@mui/material/styles';
 import { useTranslation } from 'react-i18next';
+import { useSelector } from 'react-redux';
+import { formatSdrGain } from '../common/sdr-parameters.js';
 
 const STATUS_UPDATE_MS = 250;
 
 const WaterfallStatusBar = ({isStreaming, eventMetrics, centerFrequency, sampleRate, gain, fftTargetRate}) => {
     const { t } = useTranslation('waterfall');
+    const device = useSelector((state) =>
+        state.sdrs?.sdrs?.find((sdr) => sdr.id === state.waterfall?.selectedSDRId));
     const [transformData, setTransformData] = useState(null);
     const [metrics, setMetrics] = useState(() => ({ ...eventMetrics.current }));
     const theme = useTheme();
@@ -98,7 +102,7 @@ const WaterfallStatusBar = ({isStreaming, eventMetrics, centerFrequency, sampleR
                             <Box component="span" sx={{ opacity: 0.6 }}>•</Box>
                             <Box component="span" sx={{ fontWeight: 500 }}>{isStreaming ? humanizeFrequency(sampleRate) : '-'}</Box>
                             <Box component="span" sx={{ opacity: 0.6 }}>•</Box>
-                            <Box component="span" sx={{ fontWeight: 500 }}>{isStreaming ? `${gain} dB` : '-'}</Box>
+                            <Box component="span" sx={{ fontWeight: 500 }}>{isStreaming ? formatSdrGain(device, gain) : '-'}</Box>
                         </>
                     ) : (
                         <>
@@ -112,7 +116,7 @@ const WaterfallStatusBar = ({isStreaming, eventMetrics, centerFrequency, sampleR
                             <Box component="span" sx={{ opacity: 0.6 }}>•</Box>
                             <Box component="span">sr: <Box component="span" sx={{ fontWeight: 500 }}>{isStreaming ? humanizeFrequency(sampleRate) : '-'}</Box></Box>
                             <Box component="span" sx={{ opacity: 0.6 }}>•</Box>
-                            <Box component="span">g: <Box component="span" sx={{ fontWeight: 500 }}>{isStreaming ? `${gain} dB` : '-'}</Box></Box>
+                            <Box component="span">g: <Box component="span" sx={{ fontWeight: 500 }}>{isStreaming ? formatSdrGain(device, gain) : '-'}</Box></Box>
                         </>
                     )}
                 </Box>

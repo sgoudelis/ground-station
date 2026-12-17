@@ -30,6 +30,7 @@ from demodulators.basedecoderprocess import BaseDecoderProcess
 from demodulators.decoderspec import DecoderCapabilities, Parameter
 from demodulators.dsp import Decimator
 from demodulators.gnssmonitorudp import GnssUdpMonitorReceiver
+from pipeline.config.decoderconfig import DecoderConfig
 from telemetry.parser import TelemetryParser
 
 logger = logging.getLogger("gnsssdrdecoder")
@@ -1591,6 +1592,32 @@ PARAMETERS = (
     ),
 )
 
+
+def gnss_config(satellite: Dict, transmitter: Dict, overrides: Dict) -> DecoderConfig:
+    """Fixed defaults and the overrides, without the packet decoders' detection."""
+    mode = transmitter.get("mode", "")
+    description = transmitter.get("description", "")
+    config = DecoderConfig(
+        baudrate=0,
+        framing="gnss",
+        config_source="transmitter_metadata" if (mode or description) else "smart_default",
+        gnss_sample_rate=4_000_000,
+        gnss_total_channels=24,
+        gnss_output_rate_ms=500,
+        gnss_doppler_max=6000,
+        gnss_enable_gps=True,
+        gnss_enable_galileo=False,
+        gnss_enable_glonass=False,
+        gnss_enable_beidou=False,
+        gnss_enable_qzss=False,
+    )
+    if overrides:
+        config = config.apply_overrides(overrides)
+    config.satellite = satellite if satellite else None
+    config.transmitter = transmitter if transmitter else None
+    return config
+
+
 DECODER = DecoderCapabilities(
     name="gnss",
     decoder_class=GNSSSdrDecoder,
@@ -1611,5 +1638,6 @@ DECODER = DecoderCapabilities(
         "gnss_enable_qzss",
     ],
     parameters=PARAMETERS,
+    configure=gnss_config,
     description="GNSS-SDR based multi-constellation L1 decoder",
 )

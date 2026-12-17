@@ -33,6 +33,7 @@ from urllib.parse import quote
 
 from common.artifactdates import artifact_dates, parse_artifact_time, transcription_end
 from common.events import public_events
+from common.recordings import build_recording_info, recording_member_paths
 from library.adsb import AdsbFiles
 from library.aprsfiles import scan_aprs
 from library.flightpaths import build_flight_paths
@@ -153,6 +154,7 @@ def _sigmf_summary(path: Path) -> Dict[str, Any]:
         "description": global_meta.get("core:description"),
         "recorder": global_meta.get("core:recorder"),
         "recording_in_progress": bool(global_meta.get("gs:recording_in_progress", False)),
+        "iq_data_deleted": global_meta.get("gs:iq_data_deleted", False),
         "start_time": global_meta.get("gs:start_time"),
         "capture_time": first_capture.get("core:datetime"),
         "finalized_time": global_meta.get("gs:finalized_time"),
@@ -1556,6 +1558,7 @@ class LibraryInventory:
         images: List[Dict[str, Any]] = []
         total_size = 0
         recording_root = folder / "recordings"
+        recordings: List[Dict[str, Any]] = []
         recording_owner_by_path: Dict[str, str] = {}
 
         # Recordings are represented by one card each. Keep their individual
@@ -1563,17 +1566,26 @@ class LibraryInventory:
         # artifact/image grids, where the full waterfall would otherwise be
         # requested and decoded a second time during dialog scrolling.
         if recording_root.is_dir():
-            for meta in recording_root.glob("*.sigmf-meta"):
-                data = meta.with_suffix(".sigmf-data")
-                if not data.is_file():
+            url_prefix = f"/observations/{quote(folder.name)}/recordings"
+            for meta in sorted(recording_root.glob("*.sigmf-meta")):
+                recording = build_recording_info(meta, _sigmf_summary(meta), url_prefix)
+                if recording is None:
                     continue
                 name = meta.stem
-                for member in (
-                    data,
-                    meta,
-                    recording_root / f"{name}.png",
-                    recording_root / f"{name}_waterfall_thumb.png",
-                ):
+                recording.update(
+                    {
+                        "observation_bundle": folder.name,
+                        "snapshot": self._snapshot_info(
+                            meta.with_suffix(".png"),
+                            url_prefix,
+                            recording_root / "thumbnails" / f"{name}.jpg",
+                        ),
+                    }
+                )
+                recordings.append(recording)
+                # Use the same eligibility decision for the card and ownership:
+                # deleted IQ must not leave the waterfall and preview ungrouped.
+                for member in recording_member_paths(meta):
                     if member.is_file():
                         recording_owner_by_path[member.relative_to(folder).as_posix()] = name
 
@@ -1620,40 +1632,6 @@ class LibraryInventory:
             if path.suffix.lower() in IMAGE_EXTENSIONS:
                 images.append(artifact)
 
-        recordings: List[Dict[str, Any]] = []
-        if recording_root.is_dir():
-            for meta in recording_root.glob("*.sigmf-meta"):
-                data = meta.with_suffix(".sigmf-data")
-                if not data.is_file():
-                    continue
-                stat = data.stat()
-                name = meta.stem
-                metadata = _sigmf_summary(meta)
-                recordings.append(
-                    {
-                        "type": "recording",
-                        "name": name,
-                        "observation_bundle": folder.name,
-                        "data_file": data.name,
-                        "meta_file": meta.name,
-                        "data_size": stat.st_size,
-                        "meta_size": meta.stat().st_size,
-                        "created": _iso(stat.st_ctime),
-                        "modified": _iso(stat.st_mtime),
-                        **artifact_dates("recording", data, metadata, mtime=stat.st_mtime),
-                        "metadata": metadata,
-                        "recording_in_progress": metadata.get("recording_in_progress", False),
-                        "snapshot": self._snapshot_info(
-                            recording_root / f"{name}.png",
-                            f"/observations/{quote(folder.name)}/recordings",
-                            recording_root / "thumbnails" / f"{name}.jpg",
-                        ),
-                        "download_urls": {
-                            "data": f"/observations/{quote(folder.name)}/recordings/{quote(data.name)}",
-                            "meta": f"/observations/{quote(folder.name)}/recordings/{quote(meta.name)}",
-                        },
-                    }
-                )
         item.update(
             {
                 "size": total_size,
