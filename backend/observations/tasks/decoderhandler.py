@@ -40,48 +40,15 @@ def map_scheduler_decoder_parameters(decoder_type: str, parameters: Any) -> Dict
         return {}
 
     decoder_type = str(decoder_type or "").lower()
+    # The scheduler saves each parameter under the decoder's name and the parameter's key.
     frontend_to_backend: Dict[str, str] = {}
-
-    if decoder_type in {"fsk", "gmsk", "gfsk"}:
-        frontend_to_backend = {
-            f"{decoder_type}_baudrate": "baudrate",
-            f"{decoder_type}_framing": "framing",
-            f"{decoder_type}_deviation": "deviation",
-        }
-    elif decoder_type == "bpsk":
-        frontend_to_backend = {
-            "bpsk_baudrate": "baudrate",
-            "bpsk_framing": "framing",
-            "bpsk_differential": "differential",
-        }
-    elif decoder_type == "aprs":
-        frontend_to_backend = {
-            "aprs_baudrate": "baudrate",
-            "aprs_af_carrier": "af_carrier",
-            "aprs_deviation": "deviation",
-        }
-    elif decoder_type == "lora":
-        frontend_to_backend = {
-            "lora_sf": "sf",
-            "lora_bw": "bw",
-            "lora_cr": "cr",
-            "lora_sync_word": "sync_word",
-            "lora_preamble_len": "preamble_len",
-            "lora_ldro_mode": "ldro_mode",
-            "lora_implicit_header": "implicit_header",
-            "lora_payload_length": "payload_length",
-            "lora_has_crc": "has_crc",
-            "lora_invert_iq": "invert_iq",
-            "lora_fldro": "fldro",
-        }
-    elif decoder_type == "radiosonde":
-        frontend_to_backend = {
-            "radiosonde_sample_rate": "radiosonde_sample_rate",
-            "radiosonde_type": "radiosonde_type",
-            "radiosonde_save_interval": "radiosonde_save_interval",
-        }
-    elif decoder_type == "sstv":
-        frontend_to_backend = {"sstv_mode": "sstv_mode"}
+    for parameter in decoder_registry.get_parameters(decoder_type):
+        setting = parameter.setting or parameter.key
+        # The frame size is nested under the framing, below.
+        if setting != "framing_params":
+            frontend_to_backend[f"{decoder_type}_{parameter.key}"] = setting
+        for alias in parameter.aliases:
+            frontend_to_backend[f"{decoder_type}_{alias}"] = alias
 
     overrides = {
         backend_key: parameters[frontend_key]

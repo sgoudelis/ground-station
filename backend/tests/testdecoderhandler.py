@@ -26,7 +26,8 @@ def test_maps_radiosonde_scheduler_parameters_to_decoder_overrides():
     }
 
 
-def test_maps_aprs_scheduler_parameters_to_decoder_overrides():
+def test_maps_aprs_scheduler_parameters_to_decoder_overrides(needs_decoder):
+    needs_decoder("aprs")
     parameters = {
         "aprs_baudrate": 1240,
         "aprs_af_carrier": 1810,
@@ -87,7 +88,8 @@ def test_preserves_false_values_and_accepts_normalized_parameters(needs_decoder)
     }
 
 
-def test_nests_scheduler_geoscan_frame_size():
+def test_nests_scheduler_geoscan_frame_size(needs_decoder):
+    needs_decoder("fsk")
     parameters = {
         "fsk_baudrate": 9600,
         "fsk_framing": "geoscan",
@@ -112,7 +114,8 @@ def test_maps_forced_sstv_mode_to_decoder_override():
     }
 
 
-async def test_scheduled_aprs_parameters_reach_process_manager(monkeypatch):
+async def test_scheduled_aprs_parameters_reach_process_manager(monkeypatch, needs_decoder):
+    needs_decoder("aprs")
     captured_kwargs = {}
 
     class ProcessManagerStub:
