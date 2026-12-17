@@ -62,6 +62,8 @@
     "other_sdrs": "Altri SDR",
     "gain_db": "Guadagno (dB)",
     "attenuation_db": "Attenuazione (dB)",
+    "gain_element_label": "Guadagno {{name}}",
+    "attenuation_element_label": "Attenuazione {{name}}",
     "no_gain_selected": "[nessun guadagno selezionato]",
     "gain_required": "Seleziona il guadagno prima di avviare lo streaming",
     "sample_rate": "Frequenza Campionamento",

@@ -77,7 +77,9 @@ export const getSdrGainLabel = (t, device, label) => {
 export const getSdrGainElementLabel = (t, device, name) => {
     if (isSdrplayDevice(device) && name === 'RFGR') return t('settings_sdr.lna_attenuation_state');
     if (isSdrplayDevice(device) && name === 'IFGR') return t('settings_sdr.if_gain_reduction');
-    return `${getSdrAttenuationStep(device) ? 'Attenuation' : 'Gain'} ${name}`;
+    return getSdrAttenuationStep(device)
+        ? t('sdr.attenuation_element_label', { name })
+        : t('sdr.gain_element_label', { name });
 };
 
 // The LNA state is a step number. Its size in dB depends on the band.

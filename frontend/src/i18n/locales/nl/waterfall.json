@@ -62,6 +62,8 @@
     "other_sdrs": "Andere SDRs",
     "gain_db": "Versterking (dB)",
     "attenuation_db": "Demping (dB)",
+    "gain_element_label": "Versterking {{name}}",
+    "attenuation_element_label": "Demping {{name}}",
     "no_gain_selected": "[geen versterking geselecteerd]",
     "sample_rate": "Samplefrequentie",
     "no_rate_selected": "[geen rate geselecteerd]",

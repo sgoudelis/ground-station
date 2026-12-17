@@ -62,6 +62,8 @@
     "other_sdrs": "Αλλα SDR",
     "gain_db": "Ενίσχυση (dB)",
     "attenuation_db": "Εξασθένιση (dB)",
+    "gain_element_label": "Ενίσχυση {{name}}",
+    "attenuation_element_label": "Εξασθένιση {{name}}",
     "no_gain_selected": "[δεν επιλέχθηκε ενίσχυση]",
     "sample_rate": "Ρυθμός Δειγματοληψίας",
     "no_rate_selected": "[δεν επιλέχθηκε ρυθμός]",

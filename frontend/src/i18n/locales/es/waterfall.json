@@ -62,6 +62,8 @@
     "other_sdrs": "Otros SDRs",
     "gain_db": "Ganancia (dB)",
     "attenuation_db": "Atenuación (dB)",
+    "gain_element_label": "Ganancia {{name}}",
+    "attenuation_element_label": "Atenuación {{name}}",
     "no_gain_selected": "[ninguna ganancia seleccionada]",
     "sample_rate": "Frecuencia de Muestreo",
     "no_rate_selected": "[ninguna frecuencia seleccionada]",

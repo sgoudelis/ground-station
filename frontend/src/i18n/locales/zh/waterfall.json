@@ -62,6 +62,8 @@
     "other_sdrs": "其他 SDR",
     "gain_db": "增益（dB）",
     "attenuation_db": "衰减（dB）",
+    "gain_element_label": "增益 {{name}}",
+    "attenuation_element_label": "衰减 {{name}}",
     "no_gain_selected": "[未选择增益]",
     "sample_rate": "采样率",
     "no_rate_selected": "[未选择采样率]",

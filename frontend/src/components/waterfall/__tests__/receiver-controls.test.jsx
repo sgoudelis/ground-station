@@ -78,9 +78,9 @@ describe('gain stages in the hardware readback', () => {
     };
 
     it('compares each chosen stage and not the sum of them', () => {
-        const row = show({}, rsp, 30, { IFGR: 40, RFGR: 4 });
+        const row = show({}, rsp, 30, { IFGR: 30, RFGR: 4 });
         expect(row('Overall gain reduction (dB)')).toBe('25 dB');
-        expect(row('IF gain reduction (IFGR)')).toBe('40 dB');
+        expect(row('IF gain reduction (IFGR)')).toBe('40 dB (requested: 30)');
         expect(row('LNA attenuation state (RFGR)')).toBe('5 (requested: 4)');
     });
 
@@ -95,6 +95,32 @@ describe('gain stages in the hardware readback', () => {
         cleanup();
         const row = show({ agc: true }, rsp, 30, { IFGR: 20 });
         expect(row('IF gain reduction (IFGR)')).toBe('40 dB');
+    });
+
+    it.each(['soapysdrlocal', 'soapysdrremote'])(
+        'compares the manual LNA state while IF AGC is on for %s', (type) => {
+            const row = show({ agc: true, gains: { IFGR: 40, RFGR: 8 } },
+                { type, driver: 'SDRplay' }, 30, { IFGR: 20, RFGR: 9 });
+            expect(row('Overall gain reduction (dB)')).toBe('25 dB');
+            expect(row('IF gain reduction (IFGR)')).toBe('40 dB');
+            expect(row('LNA attenuation state (RFGR)')).toBe('8 (requested: 9)');
+        },
+    );
+
+    it('compares a zero LNA state while IF AGC is on', () => {
+        const row = show({ agc: true, gains: { IFGR: 40, RFGR: 0 } }, rsp, 30, { RFGR: 1 });
+        expect(row('LNA attenuation state (RFGR)')).toBe('0 (requested: 1)');
+    });
+
+    it('does not warn when the manual LNA state matches while IF AGC is on', () => {
+        const row = show({ agc: true }, rsp, 30, { RFGR: 5 });
+        expect(row('LNA attenuation state (RFGR)')).toBe('5');
+    });
+
+    it('keeps AGC comparisons unchanged for other drivers', () => {
+        const row = show({ agc: true }, { driver: 'other' }, 30, { IFGR: 20, RFGR: 9 });
+        expect(row('Gain IFGR')).toBe('40 dB');
+        expect(row('Gain RFGR')).toBe('5 dB');
     });
 
     it('shows a single stage once, and other receivers keep their own names', () => {
