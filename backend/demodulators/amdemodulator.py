@@ -254,10 +254,8 @@ class AMDemodulator(threading.Thread):
         nyquist = sample_rate / 2.0
         normalized_cutoff = cutoff / nyquist
 
-        # Ensure cutoff is valid
-        normalized_cutoff = min(0.45, max(0.01, normalized_cutoff))
-
-        # Use a simple first-order high-pass IIR filter
+        # Use a simple first-order high-pass IIR filter. It is stable at any
+        # cutoff, so the 50 Hz needs no clamp.
         b, a = signal.butter(1, normalized_cutoff, btype="high")
 
         return (b, a)
