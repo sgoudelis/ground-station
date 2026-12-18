@@ -100,6 +100,7 @@ import { getSmoothingConfig } from './smoothing-presets.js';
 import { toast } from '../../utils/toast-with-timestamp.jsx';
 
 const PLAYBACK_TIMELINE_UPDATE_MS = 250;
+const PLAYBACK_SEEK_ARRIVAL_SECONDS = 1;
 const WATERFALL_STATUS_BAR_HEIGHT = 30;
 const WATERFALL_RIGHT_SIDEBAR_WIDTH = 64;
 const PLAYBACK_OVERLAY_SIDE_GAP = 10;
@@ -116,6 +117,15 @@ function formatPlaybackTime(seconds) {
         return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
     }
     return `${String(minutes).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+// A seek has arrived when playback reports a position close to the requested one.
+// A seek close to the end of a looping recording runs past the end almost at once and
+// playback goes on from the start, so a position just after the start counts as well.
+function hasPlaybackSeekArrived(elapsedSeconds, seekSeconds, totalSeconds) {
+    const distance = elapsedSeconds - seekSeconds;
+    return Math.abs(distance) <= PLAYBACK_SEEK_ARRIVAL_SECONDS ||
+        distance + totalSeconds <= PLAYBACK_SEEK_ARRIVAL_SECONDS;
 }
 
 const MainWaterfallDisplay = React.memo(function MainWaterfallDisplay({
@@ -1028,7 +1038,7 @@ const MainWaterfallDisplay = React.memo(function MainWaterfallDisplay({
             if (
                 !isPlaybackSeeking &&
                 pendingPlaybackSeekSeconds !== null &&
-                Math.abs(elapsedSeconds - pendingPlaybackSeekSeconds) <= 1
+                hasPlaybackSeekArrived(elapsedSeconds, pendingPlaybackSeekSeconds, totalSeconds)
             ) {
                 setPendingPlaybackSeekSeconds(null);
             }
