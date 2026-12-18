@@ -105,7 +105,7 @@ const filterUIOnlyFields = (vfoState) => {
         backendFields.locked_transmitter_id = lockedTransmitterId;
     }
 
-    // Send parametersEnabled to backend (defaults to true if not set)
+    // Send parametersEnabled to backend once the user has set it
     // Backend needs this to detect when user enables/disables custom parameters
     if (parametersEnabled !== undefined) {
         backendFields.parametersEnabled = parametersEnabled;
@@ -114,9 +114,9 @@ const filterUIOnlyFields = (vfoState) => {
     // Map decoder parameters from frontend format to backend format
     // Frontend: { parameters: { lora_sf: 7, lora_bw: 125000, ... } }
     // Backend: { sf: 7, bw: 125000, ... }
-    // Only send parameters if parametersEnabled is true (defaults to true if not set)
-    const paramsEnabled = parametersEnabled ?? true;
-    if (paramsEnabled && parameters && vfoState.decoder && vfoState.decoder !== 'none') {
+    // Only send parameters once the user has turned overrides on. A VFO always holds LoRa
+    // defaults, and sent as overrides they would replace the transmitter's own settings.
+    if (parametersEnabled && parameters && vfoState.decoder && vfoState.decoder !== 'none') {
         const decoderParams = mapParametersToBackend(vfoState.decoder, parameters);
         Object.assign(backendFields, decoderParams);
     }
