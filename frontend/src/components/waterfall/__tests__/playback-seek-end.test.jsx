@@ -60,7 +60,7 @@ afterEach(() => vi.useRealTimers());
 
 // The waterfall with a 60 second recording playing. The stream hook is the real one,
 // so the position reaches the slider the way it does in the application.
-const renderPlayback = () => {
+const renderPlayback = (settings = {}) => {
     const store = configureStore({
         reducer: {
             waterfall: waterfallReducer,
@@ -73,6 +73,7 @@ const renderPlayback = () => {
                 ...waterfallReducer(undefined, { type: '@@INIT' }),
                 isStreaming: true,
                 selectedSDRId: 'sigmf-playback',
+                ...settings,
             },
         },
     });
@@ -155,4 +156,45 @@ test('the slider waits for a seek from the end of the recording back to its star
     playbackReaches(0.4);
     playbackReaches(1.7);
     expect(shownPosition()).toBe('00:01');
+});
+
+const SLOW_FFT_SECONDS = 65536 / 48000;
+
+test.each([
+    [60, SLOW_FFT_SECONDS],
+    [60, SLOW_FFT_SECONDS + 0.2],
+    [59, SLOW_FFT_SECONDS],
+    [59, SLOW_FFT_SECONDS + 0.2],
+])('a slow FFT follows a seek to %s after looping to %s', (seekSeconds, firstPosition) => {
+    renderPlayback({ sampleRate: 48000, fftSize: 65536 });
+    playbackReaches(10);
+
+    seekTo(seekSeconds);
+    // A buffered frame from before the seek must not release the requested position.
+    playbackReaches(10.3);
+    expect(shownPosition()).toBe(seekSeconds === 60 ? '01:00' : '00:59');
+
+    // The FFT needs a complete window after a seek or a loop. The UI can sample
+    // it a few rows later, so the first observed position can exceed 1.365 s.
+    playbackReaches(firstPosition);
+    expect(shownPosition()).toBe('00:01');
+    playbackReaches(2.7);
+    expect(shownPosition()).toBe('00:02');
+});
+
+test.each([
+    [10, 30],
+    [59.6, 0.2],
+])('a slow FFT follows a normal seek from %s to %s', (beforeSeek, target) => {
+    renderPlayback({ sampleRate: 48000, fftSize: 65536 });
+    playbackReaches(beforeSeek);
+
+    seekTo(target);
+    playbackReaches(beforeSeek + 0.1);
+    expect(shownPosition()).toBe(target === 30 ? '00:30' : '00:00');
+
+    playbackReaches(target + SLOW_FFT_SECONDS + 0.2);
+    expect(shownPosition()).toBe(target === 30 ? '00:31' : '00:01');
+    playbackReaches(target + 3);
+    expect(shownPosition()).toBe(target === 30 ? '00:33' : '00:03');
 });

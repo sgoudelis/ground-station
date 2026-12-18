@@ -119,13 +119,16 @@ function formatPlaybackTime(seconds) {
     return `${String(minutes).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
 
-// A seek has arrived when playback reports a position close to the requested one.
-// A seek close to the end of a looping recording runs past the end almost at once and
-// playback goes on from the start, so a position just after the start counts as well.
-function hasPlaybackSeekArrived(elapsedSeconds, seekSeconds, totalSeconds) {
+// After a seek, the first FFT frame needs a complete window of IQ. Allow that forward
+// progress plus the existing margin for UI sampling. Near EOF there may be too little
+// IQ left for an FFT, so the first reported position can belong to the next loop.
+function hasPlaybackSeekArrived(elapsedSeconds, seekSeconds, totalSeconds, fftDurationSeconds) {
     const distance = elapsedSeconds - seekSeconds;
-    return Math.abs(distance) <= PLAYBACK_SEEK_ARRIVAL_SECONDS ||
-        distance + totalSeconds <= PLAYBACK_SEEK_ARRIVAL_SECONDS;
+    const arrivalSeconds = PLAYBACK_SEEK_ARRIVAL_SECONDS + fftDurationSeconds;
+    const canWrapBeforeFrame = totalSeconds - seekSeconds <=
+        Math.max(PLAYBACK_SEEK_ARRIVAL_SECONDS, fftDurationSeconds);
+    return (distance >= -PLAYBACK_SEEK_ARRIVAL_SECONDS && distance <= arrivalSeconds) ||
+        (canWrapBeforeFrame && elapsedSeconds <= arrivalSeconds);
 }
 
 const MainWaterfallDisplay = React.memo(function MainWaterfallDisplay({
@@ -1010,6 +1013,9 @@ const MainWaterfallDisplay = React.memo(function MainWaterfallDisplay({
             return;
         }
 
+        const fftSpan = Number(fftSize) / Number(sampleRate);
+        const fftDurationSeconds = Number.isFinite(fftSpan) && fftSpan > 0 ? fftSpan : 0;
+
         const updatePlaybackTimeline = () => {
             const elapsedRaw = Number(playbackElapsedSecondsRef?.current);
             const remainingRaw = Number(playbackRemainingSecondsRef?.current);
@@ -1038,7 +1044,9 @@ const MainWaterfallDisplay = React.memo(function MainWaterfallDisplay({
             if (
                 !isPlaybackSeeking &&
                 pendingPlaybackSeekSeconds !== null &&
-                hasPlaybackSeekArrived(elapsedSeconds, pendingPlaybackSeekSeconds, totalSeconds)
+                hasPlaybackSeekArrived(
+                    elapsedSeconds, pendingPlaybackSeekSeconds, totalSeconds, fftDurationSeconds
+                )
             ) {
                 setPendingPlaybackSeekSeconds(null);
             }
@@ -1059,6 +1067,8 @@ const MainWaterfallDisplay = React.memo(function MainWaterfallDisplay({
         isPlaybackStreaming,
         isPlaybackSeeking,
         pendingPlaybackSeekSeconds,
+        fftSize,
+        sampleRate,
         playbackElapsedSecondsRef,
         playbackRemainingSecondsRef,
         playbackTotalSecondsRef,
