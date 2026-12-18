@@ -439,6 +439,7 @@ const SdrAccordion = ({
                                         <MenuItem
                                             key={recording.playback_path || recording.name}
                                             value={recording.playback_path || recording.name}
+                                            disabled={Boolean(recording.recording_in_progress)}
                                         >
                                             <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, minWidth: 0 }}>
                                                 <DescriptionOutlinedIcon sx={{ fontSize: '1rem', opacity: 0.9 }} />
@@ -447,6 +448,7 @@ const SdrAccordion = ({
                                                     sx={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}
                                                 >
                                                     {recording.display_name || recording.name} - {formatRecordingTimestamp(recording)}
+                                                    {recording.recording_in_progress && ` - ${t('filebrowser:recording.in_progress')}`}
                                                 </Typography>
                                             </Box>
                                         </MenuItem>

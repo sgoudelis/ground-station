@@ -75,6 +75,7 @@ async def state(monkeypatch):
 
     async def update_status(_sio, observation_id, status):
         observations[observation_id]["status"] = status
+        return True
 
     clear_log = AsyncMock()
     monkeypatch.setattr(sync_module, "AsyncSessionLocal", _SessionContext)
@@ -352,6 +353,37 @@ async def test_pass_about_to_end_is_not_started_late(state):
 
     result = await state.sync.sync_observation("obs-1")
 
-    assert result["success"]
-    assert state.scheduler.get_job("obs_obs-1_start") is None
+    assert result == {"success": True, "action": "missed"}
+    # No stop job either: it would mark a pass that never ran as completed.
+    assert state.scheduler.get_jobs() == []
+    assert state.observations["obs-1"]["status"] == "missed"
+
+
+async def test_failed_missed_status_write_is_reported_as_a_sync_failure(state, monkeypatch):
+    state.observations["obs-1"] = _in_progress(remaining_seconds=10)
+    monkeypatch.setattr(sync_module, "update_observation_status", AsyncMock(return_value=False))
+
+    result = await state.sync.sync_observation("obs-1")
+
+    assert result["success"] is False
+    assert "Failed to persist missed" in result["error"]
+    assert state.observations["obs-1"]["status"] == "scheduled"
+    sync_module.log_execution_event.assert_not_awaited()
+
+
+async def test_full_sync_does_not_count_a_running_observation_as_missed(state, monkeypatch):
+    observation = _in_progress(remaining_seconds=-10)
+    state.observations["obs-1"] = observation
+
+    async def start_wins_status_write(_sio, _observation_id, _status):
+        observation["status"] = "running"
+        return False
+
+    monkeypatch.setattr(sync_module, "update_observation_status", start_wins_status_write)
+
+    result = await state.sync.sync_all_observations()
+
+    assert result["stats"]["missed"] == 0
+    assert result["stats"]["scheduled_stop"] == 1
+    assert observation["status"] == "running"
     assert state.scheduler.get_job("obs_obs-1_stop") is not None

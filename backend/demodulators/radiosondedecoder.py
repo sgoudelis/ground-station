@@ -710,9 +710,24 @@ class RadiosondeDecoder(BaseDecoderProcess):
 
 # What the decoder registry needs to know about this decoder.
 PARAMETERS = (
-    Parameter("type", str, options=("auto", "rs41", "dfm", "m10m20"), setting="radiosonde_type"),
-    Parameter("sample_rate", int, options=(48000, 96000), setting="radiosonde_sample_rate"),
-    Parameter("save_interval", int, minimum=0, maximum=3600, setting="radiosonde_save_interval"),
+    Parameter(
+        "type",
+        str,
+        options=("auto", "rs41", "dfm", "m10m20"),
+        setting="radiosonde_type",
+        default="auto",
+    ),
+    Parameter(
+        "sample_rate", int, options=(48000, 96000), setting="radiosonde_sample_rate", default=48000
+    ),
+    Parameter(
+        "save_interval",
+        int,
+        minimum=0,
+        maximum=3600,
+        setting="radiosonde_save_interval",
+        default=5,
+    ),
 )
 
 # The symbol rate of each family. Automatic detection starts without one.

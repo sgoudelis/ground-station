@@ -47,6 +47,35 @@ it('shows measured bandwidth and drops stale readback when sample rate changes',
     expect(screen.queryByText('Applied: 5 MHz')).not.toBeInTheDocument();
 });
 
+it('keeps the readback when the receiver reports the rate a fraction of a hertz off', () => {
+    // 1999999.9925494194 is what a LimeSDR Mini reports for a request of 2000000.
+    const props = {
+        isStreaming: true,
+        localSampleRate: 2000000,
+        sdrSettings: {bandwidth: 'auto'},
+        bandwidthStatus: {
+            mode: 'auto', sample_rate: 1999999.9925494194, actual_hz: 1536000,
+            error: 'Device rejected the filter',
+        },
+    };
+    const view = render(receiver(props));
+    expect(screen.getByText(/Applied: 1.536 MHz.*covers part of the sampled span.*Device rejected the filter/))
+        .toBeInTheDocument();
+    view.rerender(receiver({...props, localSampleRate: 4000000}));
+    expect(screen.queryByText(/Applied: 1.536 MHz/)).not.toBeInTheDocument();
+});
+
+it('does not call a filter as wide as the reported rate limited', () => {
+    render(receiver({
+        isStreaming: true,
+        localSampleRate: 2000000,
+        sdrSettings: {bandwidth: 'auto'},
+        bandwidthStatus: {mode: 'auto', sample_rate: 1999999.9925494194, actual_hz: 1999999.9925494194},
+    }));
+    expect(screen.getByText('Applied: 1.999999993 MHz')).toBeInTheDocument();
+    expect(screen.queryByText(/covers part of the sampled span/)).not.toBeInTheDocument();
+});
+
 it('reports limited capture and configuration failures from the receiver', () => {
     render(receiver({
         isStreaming: true,

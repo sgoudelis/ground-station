@@ -156,3 +156,28 @@ class TestScheduledObservationsCrud:
         else:
             expected_status = {"scheduled": "running", "disabled": "scheduled"}.get(state, state)
             assert fetched["data"]["status"] == expected_status
+
+    @pytest.mark.parametrize(
+        "state", ["scheduled", "running", "completed", "cancelled", "failed", "missed", "deleted"]
+    )
+    async def test_missed_transition_cannot_overwrite_a_claimed_or_terminal_observation(
+        self, db_session, state
+    ):
+        await _add_satellite(db_session, 43006)
+        data = _observation_data(43006)
+        await add_scheduled_observation(db_session, data)
+        if state == "deleted":
+            await delete_scheduled_observations(db_session, [data["id"]])
+        elif state != "scheduled":
+            assert (await update_scheduled_observation_status(db_session, data["id"], state))[
+                "success"
+            ]
+
+        result = await update_scheduled_observation_status(db_session, data["id"], "missed")
+
+        assert result["success"] is (state == "scheduled")
+        fetched = await fetch_scheduled_observations(db_session, data["id"])
+        if state == "deleted":
+            assert fetched["data"] is None
+        else:
+            assert fetched["data"]["status"] == ("missed" if state == "scheduled" else state)
