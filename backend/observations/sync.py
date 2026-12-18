@@ -234,10 +234,18 @@ class ObservationSchedulerSync:
                     await log_execution_event(observation_id, error_msg, "error")
                     raise  # Re-raise to be caught by outer exception handler
             else:
-                logger.debug(
-                    f"Observation {observation_id} ends too soon to start late, "
-                    "not scheduling start job"
+                # Nothing will run, so there is nothing to stop. A stop job would
+                # mark the observation completed although it never started.
+                logger.info(
+                    f"Observation {observation_id} ends too soon to start late, marking as missed"
                 )
+                await update_observation_status(self.sio, observation_id, STATUS_MISSED)
+                await log_execution_event(
+                    observation_id,
+                    "Start time has passed and too little of the pass is left. Not started.",
+                    "warning",
+                )
+                return {"success": True, "action": "missed"}
 
             # 6. Schedule observation stop job
             # TODO: Split this into separate task_end (decoders/recorders) and LOS (SDR/tracking) jobs

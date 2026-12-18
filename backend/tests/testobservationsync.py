@@ -352,6 +352,7 @@ async def test_pass_about_to_end_is_not_started_late(state):
 
     result = await state.sync.sync_observation("obs-1")
 
-    assert result["success"]
-    assert state.scheduler.get_job("obs_obs-1_start") is None
-    assert state.scheduler.get_job("obs_obs-1_stop") is not None
+    assert result == {"success": True, "action": "missed"}
+    # No stop job either: it would mark a pass that never ran as completed.
+    assert state.scheduler.get_jobs() == []
+    assert state.observations["obs-1"]["status"] == "missed"
