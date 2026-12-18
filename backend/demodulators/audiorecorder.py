@@ -63,6 +63,8 @@ class AudioRecorder(threading.Thread):
         self.center_frequency = center_frequency
         self.vfo_frequency = vfo_frequency
         self.demodulator_type = demodulator_type
+        # The FM stereo demodulator puts interleaved left and right samples on the queue.
+        self.channels = 2 if str(demodulator_type).upper() == "FM_STEREO" else 1
 
         # Recording stats
         self.total_samples = 0
@@ -82,9 +84,9 @@ class AudioRecorder(threading.Thread):
         }
         self.stats_lock = threading.Lock()
 
-        # Open WAV file for writing (16-bit PCM, mono)
+        # Open WAV file for writing (16-bit PCM)
         self.wav_file = wave.open(f"{recording_path}.wav", "wb")
-        self.wav_file.setnchannels(1)  # Mono
+        self.wav_file.setnchannels(self.channels)
         self.wav_file.setsampwidth(2)  # 16-bit
         self.wav_file.setframerate(sample_rate)
 
@@ -148,7 +150,7 @@ class AudioRecorder(threading.Thread):
             "status": "recording",
             "format": "wav",
             "sample_rate": self.sample_rate,
-            "channels": 1,
+            "channels": self.channels,
             "bit_depth": 16,
             "vfo_number": self.vfo_number,
             "demodulator_type": self.demodulator_type,
@@ -178,14 +180,15 @@ class AudioRecorder(threading.Thread):
         self.wav_file.close()
 
         # Calculate duration
-        duration_seconds = self.total_samples / self.sample_rate if self.sample_rate > 0 else 0
+        frames = self.total_samples / self.channels
+        duration_seconds = frames / self.sample_rate if self.sample_rate > 0 else 0
 
         # Write final metadata
         metadata = {
             "status": "finished",
             "format": "wav",
             "sample_rate": self.sample_rate,
-            "channels": 1,
+            "channels": self.channels,
             "bit_depth": 16,
             "vfo_number": self.vfo_number,
             "demodulator_type": self.demodulator_type,

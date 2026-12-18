@@ -1,10 +1,12 @@
 import multiprocessing
+import queue
 import threading
 import time
 from types import SimpleNamespace
 
 from pipeline.managers.decodermanager import DecoderManager
 from pipeline.registries.decoderregistry import decoder_registry
+from pipeline.streaming.iqbroadcaster import IQBroadcaster
 
 
 def test_restart_preserves_decoder_output_directory(monkeypatch):
@@ -40,6 +42,50 @@ def test_restart_preserves_decoder_output_directory(monkeypatch):
 
     assert restarted is True
     assert captured_kwargs["output_dir"] == "/tmp/ISS_20260803_120000.gsobs/decoded"
+
+
+def test_restart_preserves_the_decoder_settings(needs_decoder, tmp_path):
+    """A retune restarts the decoders, and they must not go back to their defaults."""
+    needs_decoder("sstv")
+    broadcaster = IQBroadcaster(queue.Queue(), "sdr-1")
+    process_info = {
+        "data_queue": multiprocessing.Queue(),
+        "decoders": {},
+        "iq_broadcaster": broadcaster,
+    }
+    manager = DecoderManager(processes={"sdr-1": process_info}, demodulator_manager=None)
+    decoders = []
+
+    def running():
+        entry = process_info["decoders"]["session-1"][1]
+        decoders.append(entry["instance"])
+        return entry
+
+    try:
+        assert manager.start_decoder(
+            "sdr-1",
+            "session-1",
+            decoder_registry.get_decoder_class("sstv"),
+            process_info["data_queue"],
+            vfo=1,
+            output_dir=str(tmp_path),
+            transmitter={"description": "SSTV downlink"},
+            decoder_param_overrides={"sstv_mode": "robot36"},
+        )
+        first = running()["config"]
+        assert first.sstv_mode == "robot36"
+
+        # The second restart starts from what the first one stored.
+        for _ in range(2):
+            assert manager._restart_decoder("sdr-1", "session-1", 1, running())
+            assert vars(running()["config"]) == vars(first)
+        assert len(set(decoders)) == 3
+    finally:
+        broadcaster.stop()
+        for decoder in decoders:
+            if decoder.is_alive():
+                decoder.kill()
+            decoder.join(timeout=5)
 
 
 def test_force_kill_waits_for_the_decoder_to_finish_writing(monkeypatch):

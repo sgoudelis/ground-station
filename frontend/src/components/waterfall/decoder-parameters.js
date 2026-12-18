@@ -180,6 +180,8 @@ export const getFskParameters = (t = englishFallback) => ({
         default: 'ax25',
         options: [
             { value: 'ax25', label: t('decoder_parameters.ax_25_g3ruh', { defaultValue: 'AX.25 (G3RUH)' }), tooltip: t('decoder_parameters.amateur_packet_radio_standard_with_g3ruh_scrambl', { defaultValue: 'Amateur packet radio standard with G3RUH scrambler' }) },
+            // This label is shared with the transmitter form in the common namespace.
+            { value: 'ax25_plain', label: t('common:decoder_parameters.ax_25_no_scrambler', { defaultValue: 'AX.25 (no scrambler)' }), tooltip: t('common:decoder_parameters.amateur_packet_radio_standard_without_a_scramble', { defaultValue: 'Amateur packet radio standard without a scrambler' }) },
             { value: 'usp', label: t('decoder_parameters.usp_fec', { defaultValue: 'USP (FEC)' }), tooltip: t('decoder_parameters.unified_space_protocol_with_viterbi_reed_solomon', { defaultValue: 'Unified Space Protocol with Viterbi + Reed-Solomon FEC' }) },
             { value: 'geoscan', label: 'GEOSCAN', tooltip: t('decoder_parameters.geoscan_protocol_with_pn9_scrambling_and_cc11xx_', { defaultValue: 'GEOSCAN protocol with PN9 scrambling and CC11xx CRC' }) },
             { value: 'doka', label: t('decoder_parameters.doka_ccsds', { defaultValue: 'DOKA (CCSDS)' }), tooltip: t('decoder_parameters.ccsds_concatenated_frames_russian_satellites', { defaultValue: 'CCSDS concatenated frames (Russian satellites)' }) },
@@ -328,6 +330,7 @@ export const getBpskParameters = (t = englishFallback) => ({
         default: 'ax25',
         options: [
             { value: 'ax25', label: t('decoder_parameters.ax_25_g3ruh', { defaultValue: 'AX.25 (G3RUH)' }), tooltip: t('decoder_parameters.amateur_packet_radio_standard_with_g3ruh_scrambl', { defaultValue: 'Amateur packet radio standard with G3RUH scrambler' }) },
+            { value: 'ax25_plain', label: t('common:decoder_parameters.ax_25_no_scrambler', { defaultValue: 'AX.25 (no scrambler)' }), tooltip: t('common:decoder_parameters.amateur_packet_radio_standard_without_a_scramble', { defaultValue: 'Amateur packet radio standard without a scrambler' }) },
             { value: 'doka', label: t('decoder_parameters.doka_ccsds', { defaultValue: 'DOKA (CCSDS)' }), tooltip: t('decoder_parameters.ccsds_reed_solomon_frames_e_g_chomptt', { defaultValue: 'CCSDS Reed-Solomon frames (e.g., Chomptt)' }) }
         ]
     },

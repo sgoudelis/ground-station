@@ -152,6 +152,7 @@ def test_worker_reapplies_bandwidth_after_sample_rate_reset(monkeypatch, kind, p
     receiver.frequency = 1090e6
     receiver.getFrequency = lambda *_args: receiver.frequency
     receiver.getGain = lambda *_args: 48
+    receiver.listGains = lambda *_args: []
     receiver.hasDCOffsetMode = lambda *_args: False
     receiver.setupStream = Mock(return_value=object())
     receiver.readStream = read

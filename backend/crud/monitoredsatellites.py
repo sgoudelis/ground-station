@@ -363,6 +363,16 @@ async def toggle_monitored_satellite_enabled(
         return {"success": False, "error": str(e)}
 
 
+async def fetch_monitored_observation_ids(session: AsyncSession, ids: List[str]) -> List[str]:
+    """Return the IDs of the scheduled observations generated for these monitored satellites."""
+    result = await session.execute(
+        select(ScheduledObservations.id).where(
+            ScheduledObservations.monitored_satellite_id.in_(ids)
+        )
+    )
+    return list(result.scalars())
+
+
 async def delete_monitored_satellites(
     session: AsyncSession, ids: List[str], delete_observations: bool = False
 ) -> dict:

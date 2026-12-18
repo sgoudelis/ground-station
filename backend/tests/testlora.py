@@ -15,7 +15,8 @@ from telemetry.parser import TelemetryParser
 
 
 @pytest.mark.unit
-def test_config_metadata_overrides_and_legacy_tinygs_values():
+def test_config_metadata_overrides_and_legacy_tinygs_values(needs_decoder):
+    needs_decoder("lora")
     service = DecoderConfigService()
     config = service.get_config(
         "lora",

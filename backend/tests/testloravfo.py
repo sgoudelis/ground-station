@@ -56,7 +56,9 @@ class Processes:
 
 
 @pytest.fixture
-def processes(monkeypatch):
+def processes(monkeypatch, needs_decoder):
+    # The stand-in for the process manager resolves a LoRa configuration.
+    needs_decoder("lora")
     processes = Processes()
     manager = VFOManager()
     monkeypatch.setattr(manager, "_session_vfo_states", {})
