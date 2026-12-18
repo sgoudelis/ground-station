@@ -127,12 +127,7 @@ class ObservationSchedulerSync:
             status = observation.get("status", STATUS_SCHEDULED)
             status_lower = status.lower() if isinstance(status, str) else ""
             if status_lower == STATUS_RUNNING:
-                await self._remove_observation_jobs(observation_id, event_types=("start",))
-                stop_time = self._get_stop_time(observation)
-                now = datetime.now(timezone.utc)
-                # Recover observations whose stop job was lost and is already overdue.
-                await self._schedule_stop_job(observation_id, observation, max(stop_time, now))
-                return {"success": True, "action": "scheduled_stop"}
+                return await self._sync_running_observation(observation_id, observation)
 
             # 3. Rebuild jobs only for enabled, scheduled observations.
             await self._remove_observation_jobs(observation_id)
@@ -234,12 +229,29 @@ class ObservationSchedulerSync:
                     await log_execution_event(observation_id, error_msg, "error")
                     raise  # Re-raise to be caught by outer exception handler
             else:
-                # Nothing will run, so there is nothing to stop. A stop job would
-                # mark the observation completed although it never started.
+                # Claim the scheduled row atomically: a dispatched start may have
+                # reached RUNNING since the snapshot above and still needs cleanup.
+                persisted = await update_observation_status(self.sio, observation_id, STATUS_MISSED)
+                if not persisted:
+                    async with AsyncSessionLocal() as session:
+                        current = await fetch_scheduled_observations(session, observation_id)
+                    if not current["success"]:
+                        return {"success": False, "error": current.get("error")}
+                    latest = current.get("data")
+                    if not latest:
+                        return {"success": True, "action": "removed"}
+                    if latest.get("status", "").lower() == STATUS_RUNNING:
+                        return await self._sync_running_observation(observation_id, latest)
+                    if latest.get("status", "").lower() != STATUS_SCHEDULED:
+                        return {"success": True, "action": "skipped_status"}
+                    return {
+                        "success": False,
+                        "error": "Failed to persist missed observation status",
+                    }
+
                 logger.info(
                     f"Observation {observation_id} ends too soon to start late, marking as missed"
                 )
-                await update_observation_status(self.sio, observation_id, STATUS_MISSED)
                 await log_execution_event(
                     observation_id,
                     "Start time has passed and too little of the pass is left. Not started.",
@@ -309,8 +321,8 @@ class ObservationSchedulerSync:
                                 f"Marking observation {obs_id} ({observation.get('name')}) as missed "
                                 f"(task_end {task_end_time.isoformat()} is in the past)"
                             )
-                            await update_observation_status(self.sio, obs_id, STATUS_MISSED)
-                            missed_count += 1
+                            if await update_observation_status(self.sio, obs_id, STATUS_MISSED):
+                                missed_count += 1
 
             # 3. Sync each observation
             stats = {
@@ -395,6 +407,18 @@ class ObservationSchedulerSync:
     # ============================================================================
     # HELPER METHODS
     # ============================================================================
+
+    async def _sync_running_observation(
+        self, observation_id: str, observation: Dict[str, Any]
+    ) -> Dict[str, Any]:
+        """Keep cleanup scheduled when a running observation is read or wins a startup race."""
+        await self._remove_observation_jobs(observation_id, event_types=("start",))
+        stop_time = self._get_stop_time(observation)
+        # A lost stop job that is already overdue must run immediately.
+        await self._schedule_stop_job(
+            observation_id, observation, max(stop_time, datetime.now(timezone.utc))
+        )
+        return {"success": True, "action": "scheduled_stop"}
 
     def _get_stop_time(self, observation: Dict[str, Any]) -> datetime:
         """Stop at task end or LOS, whichever comes first."""
