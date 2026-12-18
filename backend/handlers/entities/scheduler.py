@@ -15,13 +15,14 @@
 
 """Scheduler handlers for scheduled observations and monitored satellites."""
 
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Union
 
 import crud.monitoredsatellites as crud_satellites
 import crud.scheduledobservations as crud_observations
 import observations.events as obs_events
 from db import AsyncSessionLocal
-from observations.constants import STATUS_FAILED
+from observations.constants import STATUS_FAILED, STATUS_MISSED, STATUS_SCHEDULED
 from observations.events import emit_scheduled_observations_changed
 from observations.generator import generate_observations_for_monitored_satellites
 from observations.timing import calculate_observation_task_times
@@ -34,6 +35,13 @@ from observations.validation import (
 # ============================================================================
 # SCHEDULED OBSERVATIONS
 # ============================================================================
+
+
+def _ends_in_future(task_end: str) -> bool:
+    """Whether a task end time is still to come once it is saved."""
+    # The database keeps the clock time and reads it back as UTC.
+    end = datetime.fromisoformat(task_end).replace(tzinfo=timezone.utc)
+    return end > datetime.now(timezone.utc)
 
 
 async def get_scheduled_observations(
@@ -176,6 +184,10 @@ async def update_scheduled_observation(
     async with AsyncSessionLocal() as dbsession:
         # Recalculate after pass or threshold changes instead of persisting old task times.
         data = {**data, **await calculate_observation_task_times(dbsession, data)}
+        # The page sends back the status it loaded. A missed observation moved to a pass
+        # that has not ended is scheduled again, because only a scheduled one gets jobs.
+        if data.get("status") == STATUS_MISSED and _ends_in_future(data["task_end"]):
+            data["status"] = STATUS_SCHEDULED
         result = await crud_observations.edit_scheduled_observation(dbsession, data)
 
         # Sync to APScheduler if successful
