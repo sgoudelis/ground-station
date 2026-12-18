@@ -1582,12 +1582,47 @@ class GNSSSdrDecoder(BaseDecoderProcess):
 
 # What the decoder registry needs to know about this decoder.
 PARAMETERS = (
-    Parameter("sample_rate", int, above=0, maximum=1_000_000_000_000, setting="gnss_sample_rate"),
-    Parameter("total_channels", int, minimum=1, maximum=128, setting="gnss_total_channels"),
-    Parameter("output_rate_ms", int, minimum=1, maximum=60000, setting="gnss_output_rate_ms"),
-    Parameter("doppler_max", int, minimum=1, maximum=100000, setting="gnss_doppler_max"),
+    Parameter(
+        "sample_rate",
+        int,
+        above=0,
+        maximum=1_000_000_000_000,
+        setting="gnss_sample_rate",
+        default=4_000_000,
+        suggestions=(2_000_000, 2_500_000, 4_000_000, 5_000_000),
+    ),
+    Parameter(
+        "total_channels",
+        int,
+        minimum=1,
+        maximum=128,
+        setting="gnss_total_channels",
+        default=24,
+        suggestions=(8, 12, 16, 24, 32, 48),
+    ),
+    Parameter(
+        "output_rate_ms",
+        int,
+        minimum=1,
+        maximum=60000,
+        setting="gnss_output_rate_ms",
+        default=500,
+        suggestions=(100, 200, 500, 1000),
+    ),
+    Parameter(
+        "doppler_max",
+        int,
+        minimum=1,
+        maximum=100000,
+        setting="gnss_doppler_max",
+        default=6000,
+        suggestions=(3000, 4000, 6000, 8000, 10000),
+    ),
+    # GPS is on by default and the other systems are off.
     *(
-        Parameter(f"enable_{system}", bool, setting=f"gnss_enable_{system}")
+        Parameter(
+            f"enable_{system}", bool, setting=f"gnss_enable_{system}", default=system == "gps"
+        )
         for system in ("gps", "galileo", "glonass", "beidou", "qzss")
     ),
 )

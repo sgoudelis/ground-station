@@ -134,6 +134,14 @@ async def update_vfo_parameters(
         logger.debug(f"Decoder parameter overrides from UI: {decoder_param_overrides}")
         # Store overrides in cache for use by handle_vfo_decoder_state and check_decoder_params_changed
         _decoder_param_overrides_cache[f"{sid}_{vfo_id}"] = decoder_param_overrides
+    elif (
+        old_vfo_state
+        and old_vfo_state.decoder != "none"
+        and data.get("decoder") not in (None, old_vfo_state.decoder)
+    ):
+        # The cached overrides are the settings of the decoder this VFO leaves. Names such as
+        # "baudrate" and "framing" are shared, so they must not reach the next decoder.
+        _decoder_param_overrides_cache.pop(f"{sid}_{vfo_id}", None)
 
     # Update VFO state
     vfomanager.update_vfo_state(
@@ -728,6 +736,8 @@ async def handle_vfo_decoder_state(vfo_state, session_id, logger, force_restart=
             decoder_registry.get_unavailable_reason(requested_decoder) or "not registered",
             ", ".join(decoder_registry.list_decoders()),
         )
+        # The VFO no longer asks for the decoder that runs on it, if any.
+        process_manager.stop_decoder(sdr_id, session_id, vfo_number)
         return
 
     # An explicit "none" request stops this VFO's current decoder.
