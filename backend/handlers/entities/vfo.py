@@ -29,6 +29,7 @@ from handlers.entities.sdr import handle_vfo_demodulator_state
 from handlers.entities.transcriptionhelpers import fetch_transmitter_and_satellite
 from handlers.routing import get_auth_context
 from pipeline.config.decoderconfigservice import decoder_config_service
+from pipeline.config.transmitterinfo import describe_transmitter
 from pipeline.orchestration.processmanager import process_manager
 from pipeline.registries.decoderregistry import decoder_registry
 from server.startup import audio_queue
@@ -621,19 +622,9 @@ async def check_decoder_params_changed(sdr_id, session_id, vfo_state, logger):
             transmitter_record = result.scalar_one_or_none()
 
             if transmitter_record:
-                transmitter_info = {
-                    "id": transmitter_record.id,
-                    "description": transmitter_record.description,
-                    "mode": transmitter_record.mode,
-                    "baud": transmitter_record.baud,
-                    "deviation": transmitter_record.deviation,
-                    "framing": transmitter_record.framing,
-                    "downlink_low": transmitter_record.downlink_low,
-                    "downlink_high": transmitter_record.downlink_high,
-                    "center_frequency": vfo_state.center_freq,
-                    "bandwidth": vfo_state.bandwidth,
-                    "norad_cat_id": transmitter_record.norad_cat_id,
-                }
+                transmitter_info = describe_transmitter(
+                    transmitter_record, vfo_state.center_freq, vfo_state.bandwidth
+                )
 
                 # Fetch satellite info
                 sat_result = await db_session.execute(
@@ -828,19 +819,9 @@ async def handle_vfo_decoder_state(vfo_state, session_id, logger, force_restart=
 
                     if transmitter_record:
                         # Convert transmitter record to dict
-                        transmitter_info = {
-                            "id": transmitter_record.id,
-                            "description": transmitter_record.description,
-                            "mode": transmitter_record.mode,
-                            "baud": transmitter_record.baud,
-                            "deviation": transmitter_record.deviation,
-                            "framing": transmitter_record.framing,
-                            "downlink_low": transmitter_record.downlink_low,
-                            "downlink_high": transmitter_record.downlink_high,
-                            "center_frequency": vfo_state.center_freq,
-                            "bandwidth": vfo_state.bandwidth,
-                            "norad_cat_id": transmitter_record.norad_cat_id,
-                        }
+                        transmitter_info = describe_transmitter(
+                            transmitter_record, vfo_state.center_freq, vfo_state.bandwidth
+                        )
                         logger.info(
                             f"{requested_decoder.upper()} decoder using locked transmitter: {transmitter_record.description} "
                             f"(baud: {transmitter_record.baud}, NORAD: {transmitter_record.norad_cat_id})"
