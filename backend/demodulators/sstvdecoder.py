@@ -147,16 +147,16 @@ class SSTVMode(Enum):
         "name": "Wraase SC2-180",
         "width": 320,
         "height": 256,
-        "sync_pulse": 0.009,
-        "sync_porch": 0.0015,
-        "sep_pulse": 0.0015,
+        "sync_pulse": 0.0055225,
+        "sync_porch": 0.0005,
+        "sep_pulse": 0.0,
         "scan_time": 0.235,
         "pixel_time": 0.235 / 320,
         "chan_count": 3,
-        "chan_sync": 2,
-        "color_mode": "GBR",
+        "chan_sync": 0,
+        "color_mode": "RGB",
         "window_factor": 3.82,
-        "line_time": 0.009 + 3 * (0.0015 + 0.235),
+        "line_time": 0.0055225 + 0.0005 + 3 * 0.235,
     }
 
     MARTIN_M2 = {
@@ -839,7 +839,7 @@ class SSTVDecoder(BaseDecoderProcess):
             logger.warning("Data queue full, dropping progress update")
 
     def _decode_image_data(self, image_start):
-        """Decode Robot scans or the existing GBR mode layout."""
+        """Decode Robot scans or three colour scans per line."""
         if self.mode is None:
             return None
         if self.mode is SSTVMode.ROBOT_36:
@@ -892,7 +892,9 @@ class SSTVDecoder(BaseDecoderProcess):
                 (y + 1.402 * cr, y - 0.344136 * cb - 0.714136 * cr, y + 1.772 * cb), axis=-1
             )
         else:
-            rgb = data[:, [2, 0, 1]].transpose(0, 2, 1)
+            # Scans are stored in the order sent, which the mode names.
+            order = [self.mode.value["color_mode"].index(colour) for colour in "RGB"]
+            rgb = data[:, order].transpose(0, 2, 1)
         return Image.fromarray(np.rint(rgb).clip(0, 255).astype(np.uint8))
 
     def _image_duration(self):
