@@ -182,14 +182,14 @@ it('prefills and saves the live overall gain and stage selections even when cach
             draft: { gains: { RFGR: 0, IFGR: 35 } }, applied: { gains: {} },
         } } },
     });
-    expect(screen.getByRole('combobox', { name: 'Gain (dB)' })).toHaveTextContent('25.4 dB');
+    expect(screen.getByRole('combobox', { name: 'Overall gain reduction (dB)' })).toHaveTextContent('25.4 dB');
     expect(screen.getByRole('combobox', { name: 'LNA attenuation state (RFGR)' })).toHaveTextContent('0');
     expect(screen.getByRole('combobox', { name: 'IF gain reduction (IFGR)' })).toHaveTextContent('35 dB');
     const live = store.getState().waterfall;
 
     fireEvent.click(screen.getByRole('button', { name: 'Create continuous observation' }));
     const dialog = within(screen.getByRole('dialog'));
-    expect(dialog.getByRole('combobox', { name: /^Gain/ })).toHaveTextContent('25.4 dB');
+    expect(dialog.getByRole('combobox', { name: /^Overall gain reduction/ })).toHaveTextContent('25.4 dB');
     expect(dialog.getByRole('combobox', { name: 'LNA attenuation state (RFGR)' })).toHaveTextContent('0');
     expect(dialog.getByRole('combobox', { name: 'IF gain reduction (IFGR)' })).toHaveTextContent('35 dB');
     fireEvent.click(dialog.getByRole('button', { name: 'Save definition' }));
@@ -292,4 +292,61 @@ it.each([true, false])('does not configure or restore an older selection when it
         .filter(([, request]) => request.cmd === 'sdr.configure-sdr')
         .map(([, request]) => request.data.selectedSDRId);
     expect(configuredIds).toEqual(['sdr-c']);
+});
+
+const rsp = { driver: 'sdrplay', ranges: {
+    IFGR: { min: 20, max: 59, step: 0 }, RFGR: { min: 0, max: 9, step: 0 },
+} };
+const usrp = { driver: 'uhd', ranges: { PGA: { min: 0, max: 76, step: 1 } } };
+
+// Select a receiver that another session uses, take it over and return what the page sends.
+async function takeOver({ driver, ranges }, config) {
+    const emit = socket.emit.getMockImplementation();
+    socket.emit.mockImplementation((event, request, callback) => {
+        if (request.cmd === 'get-sdr-parameters') {
+            callback({ success: true, data: { ...parameters('RX'), capabilities: {
+                gain_elements: { rx: Object.keys(ranges) }, gain_ranges: { rx: ranges },
+            } } });
+        } else if (request.cmd === 'sdr.inspect-sdr') {
+            callback({ success: true, data: { conflict: { sdr_id: 'sdr-b', other_session_count: 1 },
+                config: { sdr_id: 'sdr-b', gain: 30, antenna: 'RX', receiver_status: { gain_db: 25 }, ...config } } });
+        } else emit(event, request, callback);
+    });
+    const { ref, store } = receiver({ devices: ['a', 'b'].map((id) => (
+        { id: `sdr-${id}`, name: `Receiver ${id}`, type: 'soapysdrlocal', driver })) });
+
+    let selection;
+    await act(async () => { selection = ref.current.handleSDRChange('sdr-b'); });
+    await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Take Over' }));
+        await selection;
+    });
+    const configuration = socket.emit.mock.calls.find(([, request]) => request.cmd === 'sdr.configure-sdr')[1];
+    return { sent: configuration.data, store };
+}
+
+it.each([
+    ['a chosen stage', rsp, { gains: { IFGR: 40, RFGR: null } }, false, 30],
+    ['the AGC on', rsp, { gains: {} }, true, 30],
+    ['only the overall gain', rsp, { gains: {} }, false, 25],
+    // This old setting is merged into the overall gain, so the measured gain is the one to keep.
+    ['an old value for its only stage', usrp, { gains: { PGA: 25 } }, false, 25],
+])('taking over a receiver with %s keeps its gain', async (_name, device, sdr_settings, soapy_agc, gain) => {
+    const { sent } = await takeOver(device, { sdr_settings, soapy_agc });
+    expect(sent).toMatchObject({ selectedSDRId: 'sdr-b', gain, soapyAgc: soapy_agc });
+});
+
+it.each([true, false])('taking over a receiver shows its own switches and not their older copies (%s)', async (on) => {
+    const switches = { biasT: on, tunerAgc: on, rtlAgc: on, soapyAgc: on };
+    const { sent, store } = await takeOver(rsp, {
+        bias_t: on, tuner_agc: on, rtl_agc: on, soapy_agc: on,
+        sdr_settings: { biasT: !on, tunerAgc: !on, rtlAgc: !on, soapyAgc: !on, gains: {} },
+    });
+    expect(sent).toMatchObject({ ...switches, sdrSettings: switches });
+    expect(store.getState().waterfall.sdrSettingsById['sdr-b'].draft).toMatchObject(switches);
+});
+
+it('taking over a receiver that does not report its switches keeps the saved ones', async () => {
+    const { sent } = await takeOver(rsp, { sdr_settings: { soapyAgc: true, gains: {} } });
+    expect(sent.sdrSettings).toMatchObject({ soapyAgc: true, tunerAgc: false });
 });

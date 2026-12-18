@@ -1133,6 +1133,8 @@
     "data_framing_and_error_correction_protocol": "Framing- en foutcorrectieprotocol voor gegevens",
     "ax_25_g3ruh": "AX.25 (G3RUH)",
     "amateur_packet_radio_standard_with_g3ruh_scrambl": "Amateur-packetradiostandaard met G3RUH-scrambler",
+    "ax_25_no_scrambler": "AX.25 (zonder scrambler)",
+    "amateur_packet_radio_standard_without_a_scramble": "Amateur-packetradiostandaard zonder scrambler",
     "usp_fec": "USP (FEC)",
     "unified_space_protocol_with_viterbi_reed_solomon": "Unified Space Protocol met Viterbi + Reed-Solomon FEC",
     "geoscan_protocol_with_pn9_scrambling_and_cc11xx_": "GEOSCAN-protocol met PN9-scrambling en CC11xx-CRC",

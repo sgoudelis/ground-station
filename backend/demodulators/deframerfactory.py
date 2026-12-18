@@ -50,13 +50,19 @@ def create_fsk_deframer(
         deframer = ccsds_concatenated_deframer(options=options)
         return deframer, "DOKA(CCSDS)"
 
+    # The AX100 deframer reads only its own options (verbose_fec, which the decoder's
+    # options lack, and syncword_threshold, which they set for USP). Its defaults apply.
     if framing == FramingType.AX100_RS:
-        deframer = ax100_deframer(mode="RS", options=options)
+        deframer = ax100_deframer(mode="RS")
         return deframer, "AX100(RS)"
 
     if framing == FramingType.AX100_ASM:
-        deframer = ax100_deframer(mode="ASM", scrambler="CCSDS", options=options)
+        deframer = ax100_deframer(mode="ASM", scrambler="CCSDS")
         return deframer, "AX100(ASM+Golay)"
+
+    if framing == FramingType.AX25_PLAIN:
+        deframer = ax25_deframer(g3ruh_scrambler=False, options=options)
+        return deframer, "AX25"
 
     deframer = ax25_deframer(g3ruh_scrambler=True, options=options)
     return deframer, "AX25(G3RUH)"
@@ -76,6 +82,10 @@ def create_bpsk_deframer(framing: str, options: Any) -> Tuple[Any, str]:
             options=options,
         )
         return deframer, "CCSDS_RS(sz=223,dual)"
+
+    if framing == FramingType.AX25_PLAIN:
+        deframer = ax25_deframer(g3ruh_scrambler=False, options=options)
+        return deframer, "AX25"
 
     deframer = ax25_deframer(g3ruh_scrambler=True, options=options)
     return deframer, "AX25(G3RUH)"

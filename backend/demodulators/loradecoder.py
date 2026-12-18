@@ -10,7 +10,7 @@ import time
 from fractions import Fraction
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Dict
 
 import numpy as np
 import pmt
@@ -26,7 +26,13 @@ from common.meshstorage import MeshStorage  # noqa: E402
 from demodulators.basedecoderprocess import BaseDecoderProcess  # noqa: E402
 from demodulators.decoderspec import DecoderCapabilities, Parameter  # noqa: E402
 from demodulators.dsp import Mixer  # noqa: E402
-from demodulators.loraconfig import lora_bandwidth, lora_sync_symbols, normalize_lora  # noqa: E402
+from demodulators.loraconfig import (  # noqa: E402
+    lora_bandwidth,
+    lora_metadata,
+    lora_sync_symbols,
+    normalize_lora,
+)
+from pipeline.config.decoderconfig import DecoderConfig  # noqa: E402
 from telemetry.parser import TelemetryParser  # noqa: E402
 
 logger = logging.getLogger("loradecoder")
@@ -518,6 +524,22 @@ PARAMETERS = (
     Parameter("invert_iq", bool),
 )
 
+
+def lora_config(satellite: Dict, transmitter: Dict, overrides: Dict) -> DecoderConfig:
+    """The overrides over what the transmitter's metadata says, normalized."""
+    detected = lora_metadata(transmitter)
+    params = normalize_lora({**detected, **overrides})
+    source = "transmitter_metadata" if detected else "smart_default"
+    return DecoderConfig(
+        baudrate=0,
+        framing="lora",
+        config_source="manual" if overrides else source,
+        satellite=satellite or None,
+        transmitter=transmitter or None,
+        **params,
+    )
+
+
 DECODER = DecoderCapabilities(
     name="lora",
     decoder_class=LoRaDecoder,
@@ -540,5 +562,6 @@ DECODER = DecoderCapabilities(
         "invert_iq",
     ],
     parameters=PARAMETERS,
+    configure=lora_config,
     description="Streaming LoRa PHY receiver (TinyGS-compatible settings)",
 )

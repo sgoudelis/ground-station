@@ -83,7 +83,7 @@ const DecoderParamsDialog = ({
     onCenterFrequencyChange,
     onSampleRateChange,
 }) => {
-    const { t } = useTranslation('waterfall');
+    const { t } = useTranslation(['waterfall', 'common']);
     // Get satellite and transmitter data from Redux
     const activeSatelliteDetails = useSelector(state => state.targetSatTrack.satelliteData?.details || null);
     const trackerViews = useSelector(state => state.targetSatTrack?.trackerViews || {});

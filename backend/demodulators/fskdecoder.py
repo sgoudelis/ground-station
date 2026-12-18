@@ -89,9 +89,15 @@ from scipy import signal  # noqa: E402
 
 from constants import AX25_FRAMINGS, FramingType  # noqa: E402
 from demodulators.basedecoderprocess import BaseDecoderProcess  # noqa: E402
-from demodulators.decoderspec import DecoderCapabilities, Parameter  # noqa: E402
+from demodulators.decoderspec import (  # noqa: E402
+    DecoderCapabilities,
+    Parameter,
+    default_fsk_deviation,
+    fsk_bandwidth,
+)
 from demodulators.deframerfactory import create_fsk_deframer  # noqa: E402
 from demodulators.dsp import Decimator, Mixer  # noqa: E402
+from pipeline.config.packetconfig import PacketConfig  # noqa: E402
 from telemetry.parser import TelemetryParser  # noqa: E402
 
 
@@ -187,7 +193,7 @@ class FSKFlowgraph(gr.top_block):
         clk_bw=0.06,
         clk_limit=0.004,
         batch_interval=5.0,
-        framing=FramingType.AX25,  # 'ax25', 'usp', 'geoscan', 'doka', 'ax100_asm', 'ax100_rs'
+        framing=FramingType.AX25,  # See FSK_DECODER_FRAMINGS
         modulation_subtype="FSK",  # 'FSK', 'GFSK', or 'GMSK' (metadata only)
         logger=None,
         framing_params=None,
@@ -206,7 +212,8 @@ class FSKFlowgraph(gr.top_block):
             clk_bw: Clock recovery bandwidth (relative to baudrate)
             clk_limit: Clock recovery limit (relative to baudrate)
             batch_interval: Batch processing interval in seconds (default: 5.0)
-            framing: Framing protocol - 'ax25' (G3RUH), 'usp' (USP FEC), 'geoscan', 'doka'
+            framing: Framing protocol - 'ax25' (G3RUH), 'ax25_plain' (no scrambler),
+                'usp' (USP FEC), 'geoscan', 'doka'
             modulation_subtype: 'FSK', 'GFSK', or 'GMSK' (metadata only, for logging)
             logger: Logger instance to use for logging
         """
@@ -507,17 +514,8 @@ class FSKDecoder(BaseDecoderProcess):
         if config.deviation is not None:
             self.deviation = config.deviation
         else:
-            # Smart defaults based on baudrate (common FSK/GMSK practices)
-            if self.baudrate <= 1200:
-                self.deviation = 600  # Low baudrate: narrow deviation
-            elif self.baudrate <= 2400:
-                self.deviation = 1200  # 2400 baud
-            elif self.baudrate <= 4800:
-                self.deviation = 2400  # 4800 baud
-            elif self.baudrate <= 9600:
-                self.deviation = 5000  # 9600 baud (most common)
-            else:
-                self.deviation = int(self.baudrate * 0.5)  # High baudrate: ~50% of baudrate
+            # Share the Auto value with the bandwidth rule so the channel includes the tones.
+            self.deviation = default_fsk_deviation(self.baudrate)
             self.logger.warning(
                 f"Deviation not specified in config, using smart default: {self.deviation} Hz "
                 f"(baudrate={self.baudrate})"
@@ -1213,7 +1211,11 @@ class FSKDecoder(BaseDecoderProcess):
 # What the decoder registry needs to know about this decoder.
 PARAMETERS = (
     Parameter("baudrate", int, above=0, maximum=10_000_000),
-    Parameter("framing", str, options=("ax25", "usp", "geoscan", "doka", "ax100_asm", "ax100_rs")),
+    Parameter(
+        "framing",
+        str,
+        options=("ax25", "ax25_plain", "usp", "geoscan", "doka", "ax100_asm", "ax100_rs"),
+    ),
     Parameter("deviation", float, optional=True),
     Parameter("geoscan_frame_size", int, options=(66, 74), setting="framing_params"),
 )
@@ -1225,8 +1227,10 @@ DECODER = DecoderCapabilities(
     required_demodulator=None,  # No demodulator needed
     demodulator_mode=None,
     default_bandwidth=20000,  # 20 kHz typical
+    bandwidth_rule=fsk_bandwidth,
     supports_transmitter_config=True,
     restart_on_params=["baudrate", "deviation", "framing", "framing_params"],
     parameters=PARAMETERS,
+    configure=PacketConfig("fsk"),
     description="Frequency Shift Keying decoder (FSK/GFSK/GMSK)",
 )
