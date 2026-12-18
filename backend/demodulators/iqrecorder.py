@@ -24,9 +24,10 @@ from pathlib import Path
 from typing import Any, Dict
 
 import numpy as np
-from scipy.signal import resample_poly
+from scipy.signal import firwin
 
 from common.iqsamples import require_complex64
+from demodulators.dsp import Decimator
 
 logger = logging.getLogger("iq-recorder")
 
@@ -75,6 +76,16 @@ class IQRecorder(threading.Thread):
         if self.decimation_factor < 1:
             logger.warning(f"Invalid decimation factor {decimation_factor}, falling back to 1")
             self.decimation_factor = 1
+        # The filter scipy's resample_poly designs for this factor. The decimator keeps
+        # its state from one chunk to the next, so chunk boundaries leave no trace.
+        self.decimator = None
+        if self.decimation_factor > 1:
+            taps = firwin(
+                20 * self.decimation_factor + 1,
+                1.0 / self.decimation_factor,
+                window=("kaiser", 5.0),
+            )
+            self.decimator = Decimator(taps, self.decimation_factor)
         self.storage_format = str(storage_format or "cf32_le").lower()
         if self.storage_format not in SUPPORTED_STORAGE_FORMATS:
             logger.warning(
@@ -148,6 +159,7 @@ class IQRecorder(threading.Thread):
 
     def run(self):
         """Main recording loop."""
+        pending_discontinuity = False
         while self.running:
             try:
                 if self.iq_queue.empty():
@@ -175,6 +187,9 @@ class IQRecorder(threading.Thread):
                     continue
                 samples = require_complex64(samples, source="IQRecorder")
                 if len(samples) == 0:
+                    # Preserve a loss notification until there are samples to annotate
+                    # and process. An ordinary empty chunk keeps the filter state.
+                    pending_discontinuity |= bool(iq_message.get("stream_discontinuity"))
                     continue
 
                 # Update sample count
@@ -184,6 +199,7 @@ class IQRecorder(threading.Thread):
                 # Samples missing from the stream just before this chunk: None when it
                 # is continuous, 0 when the source reported a loss it could not measure.
                 missing_before = None
+                sample_backtrack = False
 
                 # Continuity instrumentation: detect dropped/reordered chunks and sample gaps.
                 if stream_chunk_id is None or stream_start_sample is None:
@@ -229,6 +245,7 @@ class IQRecorder(threading.Thread):
                                     self.stats["missing_samples"] += missing_before
                                 elif start_sample < self.last_stream_end_sample:
                                     self.stats["sample_backtracks"] += 1
+                                    sample_backtrack = True
 
                             if advertised_count is not None and advertised_count != len(samples):
                                 self.stats["sample_count_mismatch"] += 1
@@ -236,22 +253,33 @@ class IQRecorder(threading.Thread):
                         self.last_stream_chunk_id = chunk_id
                         self.last_stream_end_sample = start_sample + len(samples)
 
-                if missing_before is None and iq_message.get("stream_discontinuity"):
+                if missing_before is None and (
+                    pending_discontinuity or iq_message.get("stream_discontinuity")
+                ):
                     missing_before = 0
                     # The event is known even when its size is not. Count it before
                     # the annotation cap, without adding an invented sample count.
                     with self.stats_lock:
                         self.stats["sample_gap_events"] += 1
+                pending_discontinuity = False
                 if missing_before is not None:
                     # The samples are not replaced: the file stays what was received,
                     # and the metadata says where the stream is not continuous.
                     self._annotate_gap(missing_before, sample_rate)
 
                 # Check if parameters changed (new capture segment needed)
-                if (
+                capture_changed = (
                     self.current_center_freq != center_freq
                     or self.current_input_sample_rate != sample_rate
+                )
+                if self.decimator is not None and (
+                    missing_before is not None or sample_backtrack or capture_changed
                 ):
+                    # Independent segments must not share filter history or the
+                    # position of the next retained sample in the decimation cycle.
+                    self.decimator.reset()
+
+                if capture_changed:
                     # Calculate frequency shift if needed
                     if self.enable_frequency_shift and self.target_center_freq is not None:
                         # Shift from current center_freq to target_center_freq
@@ -310,17 +338,8 @@ class IQRecorder(threading.Thread):
                         self.phase + 2 * np.pi * self.shift_hz * len(samples) / sample_rate
                     ) % (2 * np.pi)
 
-                # Apply decimation if requested
-                if self.decimation_factor > 1:
-                    try:
-                        samples = resample_poly(samples, up=1, down=self.decimation_factor).astype(
-                            np.complex64
-                        )
-                    except Exception as e:
-                        logger.error(f"Failed to decimate IQ samples: {e}")
-                        with self.stats_lock:
-                            self.stats["errors"] += 1
-                        continue
+                if self.decimator is not None:
+                    samples = self.decimator.process(samples)
 
                 # Keep DSP in float precision and quantize only at the disk boundary.
                 # This makes ci16_le a storage choice, not a lower-precision DSP path.

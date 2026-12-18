@@ -28,6 +28,7 @@ from common.errors import format_device_error
 from common.iqsamples import require_complex64
 from hardware.receiver import read_soapy_receiver
 from hardware.soapybandwidth import apply_bandwidth, read_bandwidth
+from hardware.soapygain import activate_with_gain, apply_gain, read_gain_settings
 from hardware.soapytuning import TuningRecoveryError, restore_tuning, tune_receiver
 from workers.configuration import ConfigurationInbox, report_configuration_failure
 
@@ -61,7 +62,6 @@ def _apply_soapy_settings(
     sdr_settings: Dict[str, Any],
     bias_t: Any,
     bias_setting_keys: List[str],
-    soapy_agc: bool,
 ) -> None:
     if not isinstance(sdr_settings, dict):
         sdr_settings = {}
@@ -101,18 +101,6 @@ def _apply_soapy_settings(
             logger.info(f"Updated time source: {time_source}")
         except Exception as e:
             logger.warning(f"Failed to update time source: {e}")
-
-    # Per-element gains (RX only)
-    gains = sdr_settings.get("gains")
-    if isinstance(gains, dict) and not soapy_agc:
-        for name, value in gains.items():
-            if value is None:
-                continue
-            try:
-                sdr.setGain(SOAPY_SDR_RX, channel, name, float(value))
-                logger.info(f"Updated gain element {name}: {value} dB")
-            except Exception as e:
-                logger.debug(f"Failed to update gain element {name}: {e}")
 
 
 # Target blocks per second for constant rate streaming
@@ -289,7 +277,7 @@ def soapysdr_remote_worker_process(
         # - actual_freq: device-reported RF tune center (after offset compensation)
         logical_center_freq = center_freq
         sample_rate = config.get("sample_rate", 2.048e6)
-        gain = config.get("gain", 25.4)
+        gain_settings = read_gain_settings(config, 25.4)
         antenna = config.get("antenna", "")
         channel = config.get("channel", 0)
         offset_freq = int(config.get("offset_freq", 0))
@@ -320,16 +308,7 @@ def soapysdr_remote_worker_process(
             except Exception as e:
                 logger.warning(f"Failed to apply frequency correction: {e}")
 
-        # Set gain
-        if config.get("soapy_agc", False):
-            sdr.setGainMode(SOAPY_SDR_RX, channel, True)
-            logger.info("Automatic gain control enabled")
-
-        else:
-            sdr.setGainMode(SOAPY_SDR_RX, channel, False)
-            sdr.setGain(SOAPY_SDR_RX, channel, gain)
-            actual_gain = sdr.getGain(SOAPY_SDR_RX, channel)
-            logger.info(f"Gain set to {actual_gain} dB")
+        apply_gain(sdr, SOAPY_SDR_RX, channel, driver, gain_settings, logger)
 
         # Set antenna if specified
         if antenna:
@@ -343,7 +322,6 @@ def soapysdr_remote_worker_process(
             sdr_settings,
             bias_t,
             bias_setting_keys,
-            config.get("soapy_agc", False),
         )
 
         # Readback is sent independently from requested settings so the UI can
@@ -376,7 +354,6 @@ def soapysdr_remote_worker_process(
             "bandwidth"
         )
         update_bandwidth(bandwidth_selection)
-        report_receiver()
 
         # Enable DC offset correction for devices that support it (e.g., USRP B200/B210)
         try:
@@ -395,7 +372,9 @@ def soapysdr_remote_worker_process(
             try:
                 # Activation reports a failure as a return code, not as an exception;
                 # ignoring it left the worker reading a stream that never started.
-                code = sdr.activateStream(stream)
+                code = activate_with_gain(
+                    sdr, stream, SOAPY_SDR_RX, channel, driver, gain_settings, logger
+                )
                 if isinstance(code, int) and code != 0:
                     raise RuntimeError(
                         f"activateStream failed: {SoapySDR.errToStr(code)} (code {code})"
@@ -446,6 +425,8 @@ def soapysdr_remote_worker_process(
         stage = "setting up RX stream"
         rx_stream = open_stream()
         logger.debug("SoapySDR stream activated")
+        # Starting can change the gain, so the first readback comes after it.
+        report_receiver()
 
         try:
             mtu = sdr.getStreamMTU(rx_stream)
@@ -550,7 +531,7 @@ def soapysdr_remote_worker_process(
                         # the active request across to the independently tuned channel.
                         new_config.setdefault("sample_rate", actual_sample_rate)
                         new_config.setdefault("center_freq", center_freq)
-                        new_config.setdefault("gain", gain)
+                        new_config.setdefault("gain", gain_settings.overall)
                         new_config.setdefault("soapy_agc", False)
                         new_config.setdefault("ppm_error", ppm_error)
                         if antenna:
@@ -674,28 +655,10 @@ def soapysdr_remote_worker_process(
                             fft_overlap_depth = int(new_config["fft_overlap_depth"] or 16)
                             logger.info(f"Updated FFT overlap depth: {fft_overlap_depth}")
 
-                    if "soapy_agc" in new_config:
-                        if (
-                            channel_needs_configuration
-                            or old_config.get("soapy_agc", False) != new_config["soapy_agc"]
-                        ):
-                            if new_config["soapy_agc"]:
-                                sdr.setGainMode(SOAPY_SDR_RX, channel, True)
-                                logger.info("Enabled automatic gain control")
-                            else:
-                                sdr.setGainMode(SOAPY_SDR_RX, channel, False)
-                                if "gain" in new_config:
-                                    sdr.setGain(SOAPY_SDR_RX, channel, new_config["gain"])
-                                    logger.info(f"Set manual gain to {new_config['gain']} dB")
-
-                    if "gain" in new_config and new_config.get("soapy_agc", False) is False:
-                        if (
-                            channel_needs_configuration
-                            or old_config.get("gain", 0) != new_config["gain"]
-                        ):
-                            sdr.setGain(SOAPY_SDR_RX, channel, new_config["gain"])
-                            actual_gain = sdr.getGain(SOAPY_SDR_RX, channel)
-                            logger.info(f"Updated gain: {actual_gain} dB")
+                    next_gain_settings = read_gain_settings(new_config, gain_settings.overall)
+                    if channel_needs_configuration or next_gain_settings != gain_settings:
+                        apply_gain(sdr, SOAPY_SDR_RX, channel, driver, next_gain_settings, logger)
+                        gain_settings = next_gain_settings
 
                     if "antenna" in new_config:
                         if (
@@ -733,7 +696,6 @@ def soapysdr_remote_worker_process(
                                 new_config.get("sdr_settings", {}),
                                 new_config.get("bias_t", None),
                                 bias_setting_keys,
-                                new_config.get("soapy_agc", False),
                             )
 
                     if bandwidth_changed:

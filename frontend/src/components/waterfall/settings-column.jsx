@@ -687,8 +687,13 @@ const WaterfallSettings = forwardRef(function WaterfallSettings({ playbackRemain
             : false;
 
         const existingSettings = sdrSettingsById?.[selectedValue]?.draft || {};
+        const liveUpdates = liveConfigToUpdates(liveConfig);
+        // Each switch also has a copy in the saved settings, which is one change behind.
+        const liveSwitches = Object.fromEntries(['biasT', 'tunerAgc', 'rtlAgc', 'soapyAgc']
+            .filter((name) => liveUpdates[name] !== undefined).map((name) => [name, liveUpdates[name]]));
         let nextSdrSettings = {
             ...(liveConfig?.sdr_settings || existingSettings || {}),
+            ...liveSwitches,
             gains: {
                 ...(liveConfig?.sdr_settings?.gains || existingSettings?.gains || {}),
             },
@@ -741,8 +746,13 @@ const WaterfallSettings = forwardRef(function WaterfallSettings({ playbackRemain
             }
         }
 
+        // With the AGC on or a stage chosen, the read-back is not the overall gain
+        // that was requested. Sending it back would change the receiver's gain.
+        const separateGain = liveConfig?.soapy_agc
+            || rxGainElements.some((name) => nextSdrSettings.gains[name] != null);
+        const measuredGain = separateGain ? null : liveConfig?.receiver_status?.gain_db;
         const normalized = normalizeSdrGain(device, caps, {
-            gain: liveConfig?.receiver_status?.gain_db ?? liveConfig?.gain ?? store.getState().waterfall.gain,
+            gain: measuredGain ?? liveConfig?.gain ?? store.getState().waterfall.gain,
             sdr_settings: nextSdrSettings,
         }, !liveConfig?.receiver_status);
         nextSdrSettings = normalized.sdr_settings;
@@ -753,7 +763,7 @@ const WaterfallSettings = forwardRef(function WaterfallSettings({ playbackRemain
         dispatch(setSdrSettings({ sdrId: selectedValue, settings: nextSdrSettings }));
         dispatch(setSdrSettingsApplied({ sdrId: selectedValue, settings: nextSdrSettings }));
         return sendSDRConfigToBackend({
-            ...liveConfigToUpdates(liveConfig),
+            ...liveUpdates,
             selectedSDRId: selectedValue,
             gain: normalized.gain,
             // Pass the validated port explicitly: the render captured by the

@@ -93,10 +93,10 @@ def calculate_elevation_crossing_time(
         # Create sample times using numpy linspace (same approach as passes.py)
         t_points = t_aos + np.linspace(0, (t_los - t_aos), num_samples)
 
-        # Create corresponding datetime objects for later use
+        # The same instants as datetime objects for later use
         sample_times = [
-            aos_time + timedelta(seconds=pass_duration_seconds * i / num_samples)
-            for i in range(num_samples)
+            aos_time + timedelta(seconds=float(offset))
+            for offset in np.linspace(0, pass_duration_seconds, num_samples)
         ]
 
         # Calculate elevations at each sample point
@@ -107,6 +107,12 @@ def calculate_elevation_crossing_time(
 
         # Find peak elevation time (for reference)
         peak_idx = np.argmax(elevations)
+        if elevations[peak_idx] < target_elevation:
+            logger.warning(
+                f"Satellite never reaches {target_elevation}° elevation "
+                f"(peak elevation: {elevations[peak_idx]:.1f}°)"
+            )
+            return (None, None)
 
         # Search for target elevation crossing on the ascending portion (AOS to peak)
         ascending_time = None
@@ -133,14 +139,6 @@ def calculate_elevation_crossing_time(
                     f"({(los_time - descending_time).total_seconds():.0f}s before LOS)"
                 )
                 break
-
-        # Log warnings if elevation never reached
-        if not ascending_time and not descending_time:
-            peak_el = elevations[peak_idx]
-            logger.warning(
-                f"Satellite never reaches {target_elevation}° elevation "
-                f"(peak elevation: {peak_el:.1f}°)"
-            )
 
         return (ascending_time, descending_time)
 

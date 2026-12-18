@@ -7,6 +7,7 @@ from common import continuous
 from common.continuous import Definition
 from demodulators.decoderspec import DecoderCapabilities, Parameter
 from observations.tasks.decoderhandler import map_scheduler_decoder_parameters
+from pipeline.config.parameterrules import parameter_rule
 from pipeline.registries import decoderregistry
 from pipeline.registries.decoderregistry import decoder_registry
 
@@ -50,7 +51,7 @@ SETTINGS = {
 
 def _accepts(parameter, value):
     try:
-        TypeAdapter(continuous._rule(parameter)).validate_python(value, strict=True)
+        TypeAdapter(parameter_rule(parameter)).validate_python(value, strict=True)
     except ValidationError:
         return False
     return True
@@ -126,6 +127,44 @@ def test_a_stored_task_sets_adsb_settings_and_still_the_packet_size():
     assert map_scheduler_decoder_parameters("adsb", {"pipeline": "x"}) == {}
 
 
+def test_a_stored_task_sets_the_settings_of_a_decoder_the_code_does_not_name(monkeypatch):
+    decoder = DecoderCapabilities(
+        name="beacon",
+        decoder_class=object,
+        needs_raw_iq=True,
+        required_demodulator=None,
+        demodulator_mode=None,
+        default_bandwidth=1,
+        supports_transmitter_config=False,
+        restart_on_params=[],
+        description="",
+        parameters=(
+            Parameter("rate", int, setting="symbol_rate"),
+            Parameter("mode", str, aliases=("old_mode",)),
+        ),
+    )
+    monkeypatch.setitem(decoder_registry._decoders, "beacon", decoder)
+
+    assert map_scheduler_decoder_parameters("beacon", {"beacon_rate": 50, "beacon_mode": "a"}) == {
+        "symbol_rate": 50,
+        "mode": "a",
+    }
+    assert map_scheduler_decoder_parameters("beacon", {"beacon_old_mode": "b"}) == {"old_mode": "b"}
+
+
+def test_a_stored_lora_task_keeps_the_old_name_of_the_ldro_flag(needs_decoder):
+    needs_decoder("lora")
+
+    assert map_scheduler_decoder_parameters("lora", {"lora_fldro": True}) == {"fldro": True}
+
+
+def test_a_frame_size_saved_without_geoscan_framing_sets_nothing(needs_decoder):
+    needs_decoder("fsk")
+    parameters = {"fsk_framing": "ax25", "fsk_geoscan_frame_size": 74}
+
+    assert map_scheduler_decoder_parameters("fsk", parameters) == {"framing": "ax25"}
+
+
 def test_a_vfo_runs_no_decoder_or_a_loaded_one_that_reads_iq():
     assert set(continuous.PARAMETERS) == {"none"} | decoder_registry.get_raw_iq_decoder_names()
     assert "morse" not in continuous.PARAMETERS
@@ -150,8 +189,8 @@ def test_a_decoder_that_cannot_be_loaded_is_refused_with_the_reason(payload, mon
 
 def test_a_parameter_without_limits_is_checked_as_its_plain_type():
     # The model tells a flag from a number by this.
-    assert continuous._rule(Parameter("flag", bool)) is bool
-    assert continuous._rule(Parameter("count", int)) is int
+    assert parameter_rule(Parameter("flag", bool)) is bool
+    assert parameter_rule(Parameter("count", int)) is int
 
 
 def test_a_parameter_with_options_takes_only_those():

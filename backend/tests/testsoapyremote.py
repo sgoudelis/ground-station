@@ -168,6 +168,7 @@ def _run_remote_worker(
     receiver.getSettingInfo = lambda: []
     receiver.setGain = set_gain
     receiver.getGain = lambda _direction, channel: channel_state(channel)["gain"]
+    receiver.listGains = lambda *_args: []
     receiver.setGainMode = set_gain_mode
     receiver.getGainMode = lambda _direction, channel: channel_state(channel)["agc"]
     receiver.setAntenna = set_antenna

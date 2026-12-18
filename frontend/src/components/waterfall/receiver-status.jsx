@@ -1,14 +1,32 @@
 import React from 'react';
 import { Box, FormHelperText, Typography } from '@mui/material';
 import { useTranslation } from 'react-i18next';
-import { formatSdrRate, getSdrSetting } from '../common/sdr-parameters.js';
+import {
+    formatSdrGainElement, formatSdrRate, getSdrGainElementLabel, getSdrGainLabel, getSdrSetting,
+    isSdrplayDevice,
+} from '../common/sdr-parameters.js';
 
 export default function ReceiverStatus({ status, device, gain, sampleRate, antenna, settings }) {
     const { t } = useTranslation('waterfall');
     if (!status) return null;
     const unknown = t('sdr.readback_unavailable');
+    const stages = Object.entries(status.gains || {});
+    const chosen = settings?.gains || {};
+    // The overall read-back adds up all stages. It can only match the request
+    // while the AGC is off and no stage was chosen separately.
+    const overall = status.agc || stages.some(([name]) => chosen[name] != null) ? null : gain;
     const rows = [
-        [t('sdr.gain_db'), status.gain_db == null ? unknown : `${status.gain_db} dB`, status.gain_db, gain],
+        [getSdrGainLabel(t, device), status.gain_db == null ? unknown : `${status.gain_db} dB`, status.gain_db, overall],
+        // A single stage is the overall gain again.
+        ...(stages.length > 1 ? stages : []).map(([name, value]) => {
+            // SDRplay AGC controls IFGR only; the requested RFGR remains manual.
+            const agcControlsStage = status.agc
+                && !(isSdrplayDevice(device) && name === 'RFGR');
+            return [
+                getSdrGainElementLabel(t, device, name), formatSdrGainElement(device, name, value),
+                value, agcControlsStage ? null : chosen[name],
+            ];
+        }),
         [t('sdr.antenna'), status.antenna || unknown, status.antenna, antenna],
         [t('sdr.if_bandwidth'), status.bandwidth_hz > 0 ? formatSdrRate(status.bandwidth_hz) : unknown],
         [t('sdr.sample_rate'), status.sample_rate > 0 ? formatSdrRate(status.sample_rate) : unknown,

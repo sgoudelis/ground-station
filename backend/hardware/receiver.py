@@ -12,7 +12,8 @@ def _read(readers, logger):
     for name, read in readers.items():
         try:
             value = read()
-            if isinstance(value, float) and not math.isfinite(value):
+            numbers = value.values() if isinstance(value, dict) else [value]
+            if any(isinstance(number, float) and not math.isfinite(number) for number in numbers):
                 raise ValueError("Receiver returned a non-finite value")
             status[name] = value
         except Exception as exc:
@@ -26,6 +27,10 @@ def read_soapy_receiver(sdr, direction, channel, logger):
     return _read(
         {
             "gain_db": lambda: float(sdr.getGain(direction, channel)),
+            "gains": lambda: {
+                name: float(sdr.getGain(direction, channel, name))
+                for name in sdr.listGains(direction, channel)
+            },
             "antenna": lambda: sdr.getAntenna(direction, channel),
             "bandwidth_hz": lambda: float(sdr.getBandwidth(direction, channel)),
             "sample_rate": lambda: float(sdr.getSampleRate(direction, channel)),
