@@ -94,7 +94,12 @@ from scipy import signal  # noqa: E402
 from constants import FramingType  # noqa: E402
 from demodulators.basedecoderprocess import BaseDecoderProcess  # noqa: E402
 from demodulators.bpskdemodulator import create_bpsk_demodulator  # noqa: E402
-from demodulators.decoderspec import DecoderCapabilities, Parameter, packet_bandwidth  # noqa: E402
+from demodulators.decoderspec import (  # noqa: E402
+    PACKET_BAUDRATES,
+    DecoderCapabilities,
+    Parameter,
+    packet_bandwidth,
+)
 from demodulators.deframerfactory import create_bpsk_deframer  # noqa: E402
 from demodulators.dsp import Decimator, Mixer, OverlapPacketFilter  # noqa: E402
 from pipeline.config.packetconfig import PacketConfig  # noqa: E402
@@ -1187,13 +1192,16 @@ class BPSKDecoder(BaseDecoderProcess):
 
 # What the decoder registry needs to know about this decoder.
 PARAMETERS = (
-    Parameter("baudrate", int, above=0, maximum=10_000_000),
+    Parameter(
+        "baudrate", int, above=0, maximum=10_000_000, default=9600, suggestions=PACKET_BAUDRATES
+    ),
     Parameter(
         "framing",
         str,
         options=("ax25", "ax25_plain", "usp", "geoscan", "doka", "ax100_asm", "ax100_rs"),
+        default="ax25",
     ),
-    Parameter("differential", bool),
+    Parameter("differential", bool, default=False),
 )
 
 DECODER = DecoderCapabilities(

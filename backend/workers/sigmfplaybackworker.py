@@ -18,7 +18,7 @@ import json
 import logging
 import time
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict
+from typing import Any, BinaryIO, Dict
 
 import numpy as np
 import psutil
@@ -333,11 +333,11 @@ def sigmf_playback_worker_process(
 
             try:
                 # Read samples from file
-                bytes_to_read = num_samples * bytes_per_sample
-                data = data_file.read(bytes_to_read)
+                data = read_whole_samples(data_file, num_samples, bytes_per_sample)
 
-                # Check if we reached end of file
-                if len(data) < bytes_to_read:
+                # Nothing left to read: the block before this one ended the recording.
+                # The last block is played like the others, however short it is.
+                if not data:
                     if loop_playback:
                         logger.info("Reached end of recording, looping back to start")
                         data_file.seek(0)
@@ -345,7 +345,7 @@ def sigmf_playback_worker_process(
                         current_capture_idx = 0
                         current_freq = captures[0].get("core:frequency", 100e6)
                         # Read again from the beginning
-                        data = data_file.read(bytes_to_read)
+                        data = read_whole_samples(data_file, num_samples, bytes_per_sample)
                     else:
                         logger.info("Reached end of recording, stopping playback")
                         break
@@ -613,6 +613,17 @@ def get_bytes_per_sample(datatype: str) -> int:
     if datatype in ("ci8", "ci8_le", "cu8", "cu8_le"):
         return 2
     return 0
+
+
+def read_whole_samples(data_file: BinaryIO, num_samples: int, bytes_per_sample: int) -> bytes:
+    """
+    Read up to num_samples samples from the data file.
+
+    A recording that was cut off while it was written can end part way through a
+    sample. Those last bytes are left out, because they cannot be parsed.
+    """
+    data = data_file.read(num_samples * bytes_per_sample)
+    return data[: len(data) - len(data) % bytes_per_sample]
 
 
 def parse_iq_samples(data: bytes, datatype: str) -> np.ndarray:

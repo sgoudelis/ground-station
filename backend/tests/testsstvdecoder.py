@@ -291,6 +291,63 @@ def test_rgb_modes_preserve_channel_order_and_line_layout(mode):
     )
 
 
+def _wraase_transmission(missing_sync=None):
+    """Wraase SC2-180 as published: sync, porch, then red, green and blue with no gaps."""
+    bars = np.array(
+        [
+            (224, 144, 64),
+            (64, 224, 144),
+            (144, 64, 224),
+            (255, 255, 255),
+            (0, 0, 0),
+            (255, 0, 0),
+            (0, 255, 0),
+            (0, 0, 255),
+        ],
+        dtype=np.uint8,
+    )
+    pixels = np.tile(bars[np.arange(320) // 40], (256, 1, 1))
+    tx = _Transmission()
+    tx.tone(1900, 100)
+    tx.header(vis=55)
+    for row in range(256):
+        tx.tone(1500 if row == missing_sync else 1200, 5.5225)
+        tx.tone(1500, 0.5)
+        for channel in range(3):
+            tx.tone(1500 + pixels[row, :, channel] * (800 / 255), 235)
+    tx.tone(1900, 300)
+    return tx.audio(), pixels
+
+
+@pytest.mark.parametrize("missing_sync", [None, 100])
+def test_wraase_sc2_180_keeps_the_sent_colours_and_columns(missing_sync):
+    audio, source = _wraase_transmission(missing_sync)
+    decoder = _decoder()
+    decoder.audio_buffer = audio
+    assert decoder._consume_audio_buffer()
+    result = np.asarray(decoder.images[0]).astype(float)
+    assert result.shape == source.shape
+    inside = np.abs(np.arange(320) % 40 - 19.5) < 18
+    np.testing.assert_allclose(result[:, inside], source[:, inside], atol=5)
+    # White meets black at column 160. The level summed across that edge places it.
+    edge = 154 + result[:, 154:166].sum(axis=1) / 255
+    np.testing.assert_allclose(edge, 160, atol=0.25)
+
+
+def test_wraase_sc2_180_line_starts_where_its_sync_was_sent():
+    tx = _Transmission()
+    tx.tone(2300, 40)
+    tx.tone(1200, 5.5225)
+    tx.tone(1500, 0.5)
+    tx.tone(1900, 40)
+    decoder = _decoder()
+    decoder.mode = SSTVMode.WRAASE_SC2_180
+    decoder.audio_buffer = tx.audio()
+    start = decoder._align_sync(500)
+    assert start is not None
+    assert abs(start - 480) <= 2
+
+
 def test_robot_remains_usable_with_audio_noise():
     audio, source = _robot_transmission()
     decoder = _decoder()

@@ -18,6 +18,11 @@ export const formatSdrRate = (value) => {
     return `${Number((rate / divisor).toFixed(9))} ${divisor === 1000000 ? 'MHz' : 'kHz'}`;
 };
 
+// A receiver reports the rate its clock makes, which can be a fraction of a hertz off the
+// request: a LimeSDR Mini reports 1999999.9925 Hz for 2 MHz. Offered rates are much further apart.
+export const isSameSdrRate = (reported, requested) =>
+    Math.abs(Number(reported) - Number(requested)) <= Number(requested) * 1e-6;
+
 export const getSdrSampleRates = (parameters, fallback = []) =>
     (parameters?.sample_rate_values ?? fallback)
         .map((rate) => Number(typeof rate === 'object' ? rate?.value : rate))
