@@ -511,6 +511,16 @@ class ObservationExecutor:
                 self.sio, observation_id, STATUS_RUNNING
             )
             if running_persisted is False:
+                # Sync may have marked this pass missed after our scheduled snapshot.
+                # No resources have started yet; preserve the winning status instead
+                # of changing it to FAILED through the startup-error rollback.
+                async with AsyncSessionLocal() as session:
+                    current = await fetch_scheduled_observations(session, observation_id)
+                latest = current.get("data") if current.get("success") else None
+                if latest and str(latest.get("status") or "").lower() != STATUS_SCHEDULED:
+                    self._running_observations.discard(observation_id)
+                    self._starting_observations.discard(observation_id)
+                    return {"success": False, "error": "Observation is no longer scheduled"}
                 raise RuntimeError("Failed to persist running observation status")
             self._raise_if_stop_requested(observation_id)
 
