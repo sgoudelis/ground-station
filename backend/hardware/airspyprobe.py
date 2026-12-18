@@ -19,6 +19,9 @@ from typing import Any, Dict, Optional
 
 from hardware.airspynative import AirspyDevice, AirspyhfDevice, AirspyNativeError, parse_serial
 
+# libairspy caps the LNA gain at 14 (the mixer and VGA gains go to 15).
+LNA_GAIN_MAX = 14
+
 
 def _clip(value: Any, min_value: int, max_value: int) -> int:
     try:
@@ -127,7 +130,7 @@ def probe_native_airspy(sdr_details: Dict[str, Any]) -> Dict[str, Any]:
                 "rx": {
                     "sensitivity": {"min": 0, "max": 21, "step": 1},
                     "linearity": {"min": 0, "max": 21, "step": 1},
-                    "lna": {"min": 0, "max": 15, "step": 1},
+                    "lna": {"min": 0, "max": LNA_GAIN_MAX, "step": 1},
                     "mixer": {"min": 0, "max": 15, "step": 1},
                     "vga": {"min": 0, "max": 15, "step": 1},
                 },
@@ -211,7 +214,7 @@ def apply_native_airspy_gain(
             device.set_linearity_gain(_clip(linearity_value, 0, 21))
         lna_value = gains.get("lna")
         if _has_explicit_value(lna_value):
-            device.set_lna_gain(_clip(lna_value, 0, 15))
+            device.set_lna_gain(_clip(lna_value, 0, LNA_GAIN_MAX))
         mixer_value = gains.get("mixer")
         if _has_explicit_value(mixer_value):
             device.set_mixer_gain(_clip(mixer_value, 0, 15))
