@@ -7,7 +7,7 @@ import { useTranslation } from 'react-i18next';
 import {
     formatSdrGain, formatSdrGainElement, formatSdrRate, getSdrBandwidthOptions, getSdrGainElementLabel,
     getSdrGainEntries, getSdrGainLabel, getSdrGainOptions, getSdrSampleRates, getSdrBandwidthRanges,
-    getSdrSetting, hasSingleUhdGain, isSdrBandwidthSupported, isSdrOverallGainUnused,
+    getSdrSetting, hasSingleUhdGain, isSameSdrRate, isSdrBandwidthSupported, isSdrOverallGainUnused,
 } from './sdr-parameters.js';
 
 function ParameterSelect({ id, label, value, options, disabled, error, required, onChange, help }) {
@@ -60,7 +60,7 @@ export default function SdrParameterFields({
     const savedBandwidthSupported = isSdrBandwidthSupported(device, capabilities, value.sample_rate, bandwidth);
     const currentBandwidthStatus = isStreaming && bandwidthStatus
         && bandwidthStatus.mode === bandwidth
-        && bandwidthStatus.sample_rate === Number(value.sample_rate);
+        && isSameSdrRate(bandwidthStatus.sample_rate, value.sample_rate);
     const gainUnused = isSdrOverallGainUnused(value.gain, gainEntries, settings.gains);
     const bitpack = capabilities.settings?.find((setting) =>
         String(setting?.key || '').toLowerCase() === 'bitpack'
@@ -132,7 +132,7 @@ export default function SdrParameterFields({
                 onChange={settingChanged('bandwidth')}
                 help={currentBandwidthStatus && <>
                     {bandwidthStatus.actual_hz > 0 && t('sdr.if_bandwidth_applied', { value: formatSdrRate(bandwidthStatus.actual_hz) })}
-                    {bandwidthStatus.actual_hz > 0 && bandwidthStatus.actual_hz < value.sample_rate
+                    {bandwidthStatus.actual_hz > 0 && bandwidthStatus.actual_hz < bandwidthStatus.sample_rate
                         && ` · ${t('sdr.if_bandwidth_limited')}`}
                     {bandwidthStatus.error && ` ${bandwidthStatus.error}`}
                 </>}
