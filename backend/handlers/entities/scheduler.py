@@ -182,13 +182,29 @@ async def update_scheduled_observation(
         return {"success": False, "error": validation_result["error"]}
 
     async with AsyncSessionLocal() as dbsession:
+        current = await crud_observations.fetch_scheduled_observations(dbsession, observation_id)
+        if not current["success"]:
+            return {"success": False, "error": current.get("error")}
+        stored = current.get("data")
+        if not stored:
+            return {"success": False, "error": f"Observation not found: {observation_id}"}
+        stored_status = stored["status"]
+        # A form's status is only a snapshot, never authority to restart a terminal row.
+        if "status" in data and data["status"] != stored_status:
+            return {"success": False, "error": "Observation status changed. Reload before saving."}
+
         # Recalculate after pass or threshold changes instead of persisting old task times.
-        data = {**data, **await calculate_observation_task_times(dbsession, data)}
-        # The page sends back the status it loaded. A missed observation moved to a pass
-        # that has not ended is scheduled again, because only a scheduled one gets jobs.
-        if data.get("status") == STATUS_MISSED and _ends_in_future(data["task_end"]):
+        data = {
+            **data,
+            **await calculate_observation_task_times(dbsession, data),
+            "status": stored_status,
+        }
+        # Only an observation still stored as missed may become scheduled again.
+        if stored_status == STATUS_MISSED and _ends_in_future(data["task_end"]):
             data["status"] = STATUS_SCHEDULED
-        result = await crud_observations.edit_scheduled_observation(dbsession, data)
+        result = await crud_observations.edit_scheduled_observation(
+            dbsession, data, expected_status=stored_status
+        )
 
         # Sync to APScheduler if successful
         if result["success"]:

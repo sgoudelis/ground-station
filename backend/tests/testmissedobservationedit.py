@@ -20,6 +20,7 @@ from observations.constants import (
     STATUS_COMPLETED,
     STATUS_FAILED,
     STATUS_MISSED,
+    STATUS_RUNNING,
     STATUS_SCHEDULED,
 )
 
@@ -139,3 +140,80 @@ async def test_finished_observation_is_not_scheduled_again_by_an_edit(station, s
     assert reply["success"] is True
     assert (await _load())["status"] == status
     assert _job_ids(station) == []
+
+
+async def _change_status(station, status):
+    async with station.sessions() as session:
+        if status == STATUS_RUNNING:
+            # Another client can first reschedule the missed observation, then startup
+            # claims it. The original form still carries its MISSED snapshot.
+            await scheduledobservations.update_scheduled_observation_status(
+                session, OBSERVATION_ID, STATUS_SCHEDULED
+            )
+        reply = await scheduledobservations.update_scheduled_observation_status(
+            session, OBSERVATION_ID, status
+        )
+        assert reply["success"], reply
+    await station.sync.sync_observation(OBSERVATION_ID)
+
+
+@pytest.mark.parametrize(
+    "status", [STATUS_COMPLETED, STATUS_FAILED, STATUS_CANCELLED, STATUS_RUNNING]
+)
+@pytest.mark.parametrize("during_save", [False, True])
+async def test_stale_missed_edit_cannot_overwrite_a_lifecycle_transition(
+    station, monkeypatch, status, during_save
+):
+    stale = await _missed_observation(station)
+    saved = {}
+
+    async def change_status():
+        await _change_status(station, status)
+        saved["observation"] = await _load()
+        saved["jobs"] = station.jobs.get_jobs()
+
+    if during_save:
+        original_edit = scheduledobservations.edit_scheduled_observation
+
+        async def change_before_update(session, data, **kwargs):
+            # The handler already read MISSED. A second connection changes it at
+            # the write boundary, so an earlier status check alone is insufficient.
+            await change_status()
+            return await original_edit(session, data, **kwargs)
+
+        monkeypatch.setattr(
+            scheduledobservations, "edit_scheduled_observation", change_before_update
+        )
+    else:
+        # A form opened before another client cancelled/completed the observation.
+        await change_status()
+
+    reply = await scheduler.update_scheduled_observation(
+        None, {**stale, "name": "Stale edit", "pass": _pass(30)}, Mock(), "stale-client"
+    )
+
+    assert reply["success"] is False
+    assert "Reload before saving" in reply["error"]
+    stored = await _load()
+    assert stored["status"] == status
+    assert stored["name"] == saved["observation"]["name"]
+    assert stored["pass"] == saved["observation"]["pass"]
+    # In particular, rejecting an edit must retain a running observation's stop job.
+    assert station.jobs.get_jobs() == saved["jobs"]
+    if status == STATUS_RUNNING:
+        assert _job_ids(station) == [f"obs_{OBSERVATION_ID}_stop"]
+    else:
+        assert _job_ids(station) == []
+
+
+async def test_missed_observation_uses_stored_status_when_form_omits_it(station):
+    observation = await _missed_observation(station)
+    observation.pop("status")
+
+    reply = await scheduler.update_scheduled_observation(
+        None, {**observation, "pass": _pass(30)}, Mock(), "client"
+    )
+
+    assert reply["success"] is True
+    assert (await _load())["status"] == STATUS_SCHEDULED
+    assert _job_ids(station) == [f"obs_{OBSERVATION_ID}_start", f"obs_{OBSERVATION_ID}_stop"]
