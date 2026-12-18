@@ -511,17 +511,38 @@ class LoRaDecoder(BaseDecoderProcess):
 
 # What the decoder registry needs to know about this decoder.
 PARAMETERS = (
-    Parameter("sf", int),
-    Parameter("bw", int),
-    Parameter("cr", int),
-    Parameter("sync_word", list, minimum=0, maximum=4095, longest=2),
-    Parameter("preamble_len", int),
+    Parameter("sf", int, default=7, suggestions=(7, 8, 9, 10, 11, 12)),
+    Parameter(
+        "bw",
+        int,
+        default=125000,
+        suggestions=(7800, 10400, 15600, 20800, 31250, 41700, 62500, 125000, 250000, 500000),
+    ),
+    Parameter("cr", int, default=1, suggestions=(1, 2, 3, 4)),
+    Parameter(
+        "sync_word",
+        list,
+        minimum=0,
+        maximum=4095,
+        longest=2,
+        default=[0x12],
+        # Any sync word, the legacy symbol pair of 0x12, then each network byte.
+        suggestions=([0, 0], [8, 16], *([value] for value in range(256))),
+    ),
+    Parameter("preamble_len", int, default=8),
     # A saved client configuration may still send the forced-LDRO flag by its old name.
-    Parameter("ldro_mode", int, aliases=("fldro",)),
-    Parameter("implicit_header", bool),
-    Parameter("payload_length", int),
-    Parameter("has_crc", bool),
-    Parameter("invert_iq", bool),
+    # 2 is automatic, 0 off and 1 forced on.
+    Parameter("ldro_mode", int, aliases=("fldro",), default=2, suggestions=(2, 0, 1)),
+    Parameter("implicit_header", bool, default=False),
+    Parameter(
+        "payload_length",
+        int,
+        default=255,
+        suggestions=tuple(range(1, 256)),
+        shown_when=("implicit_header", True),
+    ),
+    Parameter("has_crc", bool, default=True, shown_when=("implicit_header", True)),
+    Parameter("invert_iq", bool, default=False),
 )
 
 
