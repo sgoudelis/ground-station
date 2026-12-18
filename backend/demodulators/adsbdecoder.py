@@ -494,8 +494,10 @@ class AdsbDecoder(BaseDecoderProcess):
 
 # What the decoder registry needs to know about this decoder.
 PARAMETERS = (
-    Parameter("save_interval", int, minimum=0, maximum=3600, setting="adsb_save_interval"),
-    Parameter("capture_messages", bool, setting="adsb_capture_messages"),
+    Parameter(
+        "save_interval", int, minimum=0, maximum=3600, setting="adsb_save_interval", default=5
+    ),
+    Parameter("capture_messages", bool, setting="adsb_capture_messages", default=False),
 )
 
 

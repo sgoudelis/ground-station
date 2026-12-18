@@ -670,9 +670,20 @@ __all__ = ["DecoderStatus", "APRSMessageHandler", "APRSFlowgraph", "APRSDecoder"
 
 # What the decoder registry needs to know about this decoder.
 PARAMETERS = (
-    Parameter("baudrate", int, above=0, maximum=10_000_000),
-    Parameter("af_carrier", float, above=0, maximum=1_000_000_000),
-    Parameter("deviation", float, above=0, maximum=1_000_000_000),
+    Parameter(
+        "baudrate", int, above=0, maximum=10_000_000, default=1200, suggestions=(1143, 1200, 1240)
+    ),
+    Parameter(
+        "af_carrier", float, above=0, maximum=1_000_000_000, default=1700, suggestions=(1700, 1810)
+    ),
+    Parameter(
+        "deviation",
+        float,
+        above=0,
+        maximum=1_000_000_000,
+        default=500,
+        suggestions=(500, 565, 600),
+    ),
 )
 
 DECODER = DecoderCapabilities(

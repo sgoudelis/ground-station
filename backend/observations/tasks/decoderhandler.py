@@ -26,6 +26,7 @@ from db import AsyncSessionLocal
 from db.models import Satellites, Transmitters
 from demodulators.decoderspec import DecoderCapabilities
 from pipeline.config.decoderconfigservice import decoder_config_service
+from pipeline.config.transmitterinfo import describe_transmitter
 from pipeline.registries.decoderregistry import decoder_registry
 from vfos.state import VFOManager
 
@@ -297,19 +298,7 @@ class DecoderHandler:
 
                 center_freq = task_config.get("frequency", transmitter_record.downlink_low)
 
-                transmitter_info = {
-                    "id": transmitter_record.id,
-                    "description": transmitter_record.description,
-                    "mode": transmitter_record.mode,
-                    "baud": transmitter_record.baud,
-                    "deviation": transmitter_record.deviation,
-                    "framing": transmitter_record.framing,
-                    "downlink_low": transmitter_record.downlink_low,
-                    "downlink_high": transmitter_record.downlink_high,
-                    "center_frequency": center_freq,
-                    "bandwidth": bandwidth,
-                    "norad_cat_id": transmitter_record.norad_cat_id,
-                }
+                transmitter_info = describe_transmitter(transmitter_record, center_freq, bandwidth)
 
                 # Fetch satellite info
                 sat_result = await db_session.execute(

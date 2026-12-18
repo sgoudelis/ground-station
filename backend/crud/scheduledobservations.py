@@ -24,7 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from common.common import logger, serialize_object
 from common.events import public_events
 from db.models import ScheduledObservations
-from observations.constants import STATUS_RUNNING, STATUS_SCHEDULED
+from observations.constants import STATUS_MISSED, STATUS_RUNNING, STATUS_SCHEDULED
 
 
 def _transform_to_db_format(data: dict) -> dict:
@@ -282,7 +282,9 @@ async def add_scheduled_observation(session: AsyncSession, data: dict) -> dict:
         return {"success": False, "error": str(e)}
 
 
-async def edit_scheduled_observation(session: AsyncSession, data: dict) -> dict:
+async def edit_scheduled_observation(
+    session: AsyncSession, data: dict, *, expected_status: Optional[str] = None
+) -> dict:
     """
     Edit an existing scheduled observation record.
     """
@@ -303,11 +305,20 @@ async def edit_scheduled_observation(session: AsyncSession, data: dict) -> dict:
             .values(**db_data)
             .returning(ScheduledObservations)
         )
+        if expected_status is not None:
+            # A lifecycle transition can commit while the editor recalculates timing.
+            # Reject the entire edit rather than overwrite that transition or its config.
+            stmt = stmt.where(ScheduledObservations.status == expected_status)
         result = await session.execute(stmt)
         await session.commit()
 
         updated_observation = result.scalar_one_or_none()
         if not updated_observation:
+            if expected_status is not None:
+                return {
+                    "success": False,
+                    "error": "Observation changed or no longer exists. Reload before saving.",
+                }
             return {"success": False, "error": f"Observation not found: {observation_id}"}
         public_events.observations_changed(observation_id)
 
@@ -388,13 +399,13 @@ async def update_scheduled_observation_status(
             .where(ScheduledObservations.id == observation_id)
             .values(**update_data)
         )
+        if status in (STATUS_RUNNING, STATUS_MISSED):
+            # Startup and a missed-pass decision compete for the same scheduled row.
+            # Neither may overwrite a lifecycle transition committed while it awaited I/O.
+            stmt = stmt.where(ScheduledObservations.status == STATUS_SCHEDULED)
         if status == STATUS_RUNNING:
-            # The configuration may have been cancelled, disabled, or deleted
-            # after the executor loaded it. Claim startup at the write boundary.
-            stmt = stmt.where(
-                ScheduledObservations.status == STATUS_SCHEDULED,
-                ScheduledObservations.enabled.is_(True),
-            )
+            # A disabled observation must not claim runtime resources either.
+            stmt = stmt.where(ScheduledObservations.enabled.is_(True))
         result = await session.execute(stmt)
         await session.commit()
         if result.rowcount != 1:
