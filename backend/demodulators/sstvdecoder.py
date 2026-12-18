@@ -1432,6 +1432,7 @@ PARAMETERS = (
             "wraase_sc2_180",
         ),
         setting="sstv_mode",
+        default="auto",
     ),
 )
 

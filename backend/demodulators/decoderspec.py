@@ -22,6 +22,17 @@ class Parameter:
     longest: Optional[int] = None  # the most items of a list. The limits are for each item.
     setting: Optional[str] = None  # its key in the decoder's configuration, when not the key
     aliases: Tuple[str, ...] = ()  # older configuration keys that are still accepted
+    # For the settings form. They are left out of comparisons, as a list's default is a list.
+    default: Any = field(default=None, compare=False)  # the value a new setting starts with
+    # Values the form offers when others are allowed too. Without them it offers the options.
+    suggestions: Tuple[Any, ...] = field(default=(), compare=False)
+    # Show the parameter only when another parameter of the decoder has this value.
+    shown_when: Optional[Tuple[str, Any]] = field(default=None, compare=False)
+
+
+# Baud rates the packet decoders offer in the settings form.
+PACKET_BAUDRATES: Tuple[int, ...] = (50, 75, 110, 150, 200, 300, 600, 1200, 1250, 2400)
+PACKET_BAUDRATES += (2500, 4800, 5000, 9600, 12500, 19200, 38400, 57600, 115200)
 
 
 def default_fsk_deviation(baudrate: int) -> int:
