@@ -354,7 +354,16 @@ def rtlsdr_worker_process(
         # configuration update look like a rate change.
         requested_rate = config.get("sample_rate", 2.048e6)
         sdr.sample_rate = requested_rate
-        sdr.gain = config.get("gain", 25.4)
+        # Later updates only send the switches that change, so they are all set
+        # here. rtl_tcp keeps them from the previous connection, so a switch that
+        # is off is sent as well.
+        tuner_agc = bool(config.get("tuner_agc", False))
+        if not tuner_agc:
+            sdr.gain = config.get("gain", 25.4)
+        # Setting a gain turns the tuner AGC off, so the gain mode comes after it.
+        sdr.set_manual_gain_enabled(not tuner_agc)
+        sdr.set_agc_mode(bool(config.get("rtl_agc", False)))
+        sdr.set_bias_tee(bool(config.get("bias_t", False)))
 
         logger.info(
             "RTL-SDR configured: "

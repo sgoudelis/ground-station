@@ -1188,6 +1188,8 @@
     "data_framing_and_error_correction_protocol": "数据帧格式与纠错协议",
     "ax_25_g3ruh": "AX.25 (G3RUH)",
     "amateur_packet_radio_standard_with_g3ruh_scrambl": "采用 G3RUH 扰频器的业余无线电分组标准",
+    "ax_25_no_scrambler": "AX.25（无扰频器）",
+    "amateur_packet_radio_standard_without_a_scramble": "不使用扰频器的业余无线电分组标准",
     "doka_ccsds": "DOKA (CCSDS)",
     "ccsds_concatenated_frames_russian_satellites": "CCSDS 级联帧（俄罗斯卫星）",
     "ax100_asm_golay": "AX100 (ASM+Golay)",

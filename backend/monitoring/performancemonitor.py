@@ -1158,7 +1158,7 @@ class PerformanceMonitor(threading.Thread):
     def _poll_audio_streamers(self, time_delta):
         """
         Poll audio streamers (WebAudioStreamer that streams to web clients).
-        Creates one streamer entry per active session.
+        Creates one streamer entry per audio source, with its browser recipients.
 
         Args:
             time_delta: Time since last poll
@@ -1182,10 +1182,11 @@ class PerformanceMonitor(threading.Thread):
 
             # Get session IP addresses and user agents from Socket.IO
             session_info = {}
-            connected_sessions = None
+            connected_sessions = set()
             try:
-                connected_sessions = set(SESSIONS.keys())
-                for sid, environ in SESSIONS.items():
+                connected_environs = SESSIONS.copy()
+                connected_sessions = set(connected_environs)
+                for sid, environ in connected_environs.items():
                     # Check for real IP behind reverse proxy
                     real_ip = (
                         environ.get("HTTP_X_FORWARDED_FOR", "").split(",")[0].strip()
@@ -1200,14 +1201,42 @@ class PerformanceMonitor(threading.Thread):
             except Exception as e:
                 logger.debug(f"Could not get session info: {e}")
 
-            # If we have connected sessions but no audio stats yet (no audio flowing),
-            # create entries with zero stats for all connected sessions
-            sessions_to_show = set(session_stats_snapshot.keys())
-            if connected_sessions:
-                sessions_to_show = connected_sessions
+            # Workers and audio stats use receiving IDs, which survive browser
+            # disconnects. Include live sources even before their first audio chunk.
+            source_sessions: set[str] = set()
+            for process_info in list(self.process_manager.processes.values()):
+                source_sessions.update(
+                    sid for sid, demods in process_info.get("demodulators", {}).items() if demods
+                )
+                source_sessions.update(
+                    sid
+                    for sid, decoders in process_info.get("decoders", {}).items()
+                    if any(
+                        entry.get("audio_broadcaster") is not None for entry in decoders.values()
+                    )
+                )
 
-            # Create a streamer entry for each session
-            for session_id in sessions_to_show:
+            # Audio is emitted to the source's room. Room membership also covers
+            # adopted observations and streams with multiple browser listeners.
+            session_recipients = {}
+            for session_id in sorted(source_sessions | set(session_stats_snapshot)):
+                recipients = sorted(
+                    sid
+                    for sid, _ in audio_consumer.sio.manager.get_participants("/", session_id)
+                    if sid in connected_sessions
+                )
+                if session_id in source_sessions or recipients:
+                    session_recipients[session_id] = recipients
+
+            # Retain idle browser entries without adding a second, empty streamer
+            # for browsers already receiving audio under an independent source ID.
+            streaming_browsers = {
+                sid for recipients in session_recipients.values() for sid in recipients
+            }
+            for sid in sorted(connected_sessions - streaming_browsers):
+                session_recipients[sid] = [sid]
+
+            for session_id, recipients in session_recipients.items():
                 # Get existing stats or create empty stats
                 session_stats = session_stats_snapshot.get(
                     session_id,
@@ -1220,10 +1249,6 @@ class PerformanceMonitor(threading.Thread):
                         "last_activity": None,
                     },
                 )
-                # Skip if session is not connected (defensive check)
-                if connected_sessions is not None and session_id not in connected_sessions:
-                    logger.debug(f"Skipping metrics for disconnected session: {session_id}")
-                    continue
                 # Calculate rates
                 prev_key = f"audio_consumer_web_{session_id}"
                 prev_snapshot = self.previous_snapshots.get(prev_key, {})
@@ -1249,11 +1274,14 @@ class PerformanceMonitor(threading.Thread):
                 # Store current snapshot
                 self.previous_snapshots[prev_key] = session_stats.copy()
 
-                session_data = session_info.get(session_id, {})
+                session_data = session_info.get(recipients[0], {}) if recipients else {}
                 streamers[f"web_audio_{session_id}"] = {
                     "type": "WebAudioStreamer",
                     "streamer_id": f"web_audio_{session_id}",
                     "session_id": session_id,
+                    "connections": [
+                        {"target_type": "browser", "target_id": sid} for sid in recipients
+                    ],
                     "client_ip": session_data.get("ip", "unknown"),
                     "user_agent": session_data.get("user_agent", "unknown"),
                     "input_queue_size": input_queue_size,  # Shared queue

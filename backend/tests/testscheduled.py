@@ -25,7 +25,7 @@ from crud.scheduledobservations import (
     update_scheduled_observation_status,
 )
 from db.models import Satellites
-from observations.constants import STATUS_COMPLETED, STATUS_FAILED
+from observations.constants import STATUS_COMPLETED, STATUS_FAILED, STATUS_RUNNING
 
 
 async def _add_satellite(db_session, norad_id):
@@ -132,3 +132,27 @@ class TestScheduledObservationsCrud:
         assert missing_status["error"] == "Observation ID is required"
         assert deleted["data"]["deleted"] == 1
         assert fetched["data"] is None
+
+    @pytest.mark.parametrize("state", ["scheduled", "cancelled", "disabled", "deleted", "running"])
+    async def test_start_requires_an_existing_enabled_scheduled_observation(
+        self, db_session, state
+    ):
+        await _add_satellite(db_session, 43005)
+        data = _observation_data(43005)
+        await add_scheduled_observation(db_session, data)
+        if state == "disabled":
+            await toggle_scheduled_observation_enabled(db_session, data["id"], False)
+        elif state == "deleted":
+            await delete_scheduled_observations(db_session, [data["id"]])
+        elif state != "scheduled":
+            await update_scheduled_observation_status(db_session, data["id"], state)
+
+        result = await update_scheduled_observation_status(db_session, data["id"], STATUS_RUNNING)
+
+        assert result["success"] is (state == "scheduled")
+        fetched = await fetch_scheduled_observations(db_session, data["id"])
+        if state == "deleted":
+            assert fetched["data"] is None
+        else:
+            expected_status = {"scheduled": "running", "disabled": "scheduled"}.get(state, state)
+            assert fetched["data"]["status"] == expected_status

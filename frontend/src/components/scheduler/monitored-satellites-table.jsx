@@ -20,6 +20,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import CapsButton from '../common/capsbutton.jsx';
 import { useDispatch, useSelector } from 'react-redux';
+import { formatSdrGain } from '../common/sdr-parameters.js';
 import { useTranslation } from 'react-i18next';
 import { DataGrid } from '@mui/x-data-grid';
 import {
@@ -80,6 +81,7 @@ const MonitoredSatellitesTable = () => {
     const monitoredSatellites = useSelector((state) => state.scheduler?.monitoredSatellites || []);
     const loading = useSelector((state) => state.scheduler?.monitoredSatellitesLoading || false);
     const rotators = useSelector((state) => state.rotators?.rotators || []);
+    const sdrDevices = useSelector((state) => state.sdrs?.sdrs || []);
     const rowSelectionModel = useMemo(() => toRowSelectionModel(selectedIds), [selectedIds]);
     const rotatorNameById = useMemo(() => {
         const mapping = {};
@@ -273,8 +275,9 @@ const MonitoredSatellitesTable = () => {
                 const formatSdr = (sdr) => {
                     const freqMHz = sdr.center_frequency ? (sdr.center_frequency / 1000000).toFixed(2) : '?';
                     const gain = (sdr.gain !== undefined && sdr.gain !== null && sdr.gain !== '') ? sdr.gain : '?';
+                    const device = sdrDevices.find((candidate) => candidate.id === sdr.id);
                     const antenna = sdr.antenna_port || '?';
-                    return `${sdr.name || t('scheduler_tables.shared.sdr_default_name')} • ${freqMHz}MHz • ${gain}dB • ${antenna}`;
+                    return `${sdr.name || t('scheduler_tables.shared.sdr_default_name')} • ${freqMHz}MHz • ${formatSdrGain(device, gain, '')} • ${antenna}`;
                 };
 
                 if (sdrs.length === 1) {
