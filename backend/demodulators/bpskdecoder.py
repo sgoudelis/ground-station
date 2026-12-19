@@ -32,7 +32,8 @@
 #
 # 2. BATCHED PROCESSING WITH FRESH FLOWGRAPHS:
 #    - Processes samples in batches of 5 s of new samples by default (batch_interval parameter)
-#    - Each batch starts with the end of the previous one, and packets decoded in both are sent once
+#    - Each batch starts with the end of the previous one, and a frame in those shared samples
+#      is forwarded once. To tell it from the same packet sent again, they are decoded on their own
 #    - Creates a NEW gr.top_block for each batch to avoid GNU Radio 3.10 reconnection issues
 #    - Hierarchical blocks (bpsk_demodulator, ax25_deframer) cannot be reconnected
 #    - Aggressive cleanup in finally block prevents shared memory exhaustion
@@ -101,7 +102,7 @@ from demodulators.decoderspec import (  # noqa: E402
     packet_bandwidth,
 )
 from demodulators.deframerfactory import create_bpsk_deframer  # noqa: E402
-from demodulators.dsp import Decimator, Mixer, OverlapPacketFilter  # noqa: E402
+from demodulators.dsp import Decimator, Mixer, OverlapRepeats  # noqa: E402
 from pipeline.config.packetconfig import PacketConfig  # noqa: E402
 from telemetry.parser import TelemetryParser  # noqa: E402
 
@@ -277,9 +278,7 @@ class BPSKFlowgraph(gr.top_block):
         # Samples at the start of the buffer that the previous batch processed already
         self.kept_samples = 0
         self.overlap_samples = int(sample_rate * BATCH_OVERLAP_SYMBOLS / baudrate)
-        self.packet_filter = OverlapPacketFilter(
-            overlap=self.overlap_samples, step=int(sample_rate * batch_interval)
-        )
+        self.repeats = OverlapRepeats()
         self.sample_lock = multiprocessing.Lock()
         self.current_mode = "decoding"  # Track current mode
 
@@ -342,12 +341,13 @@ class BPSKFlowgraph(gr.top_block):
             if len(self.sample_buffer) == 0:
                 return
             samples_to_process = self.sample_buffer.copy()
+            # The previous batch ended with these samples, and decoded the frames in them.
+            shared_samples = samples_to_process[: self.kept_samples]
             # Keep the overlap for the next batch, or the whole batch while it is shorter.
             tail_samples = self.overlap_samples if keep_tail else 0
             first_kept = max(0, len(self.sample_buffer) - tail_samples)
             self.sample_buffer = self.sample_buffer[first_kept:]
             self.kept_samples = len(self.sample_buffer)
-        self.packet_filter.start_batch()
 
         # Calculate flow rate (samples per second)
         current_time = time.time()
@@ -359,6 +359,33 @@ class BPSKFlowgraph(gr.top_block):
         self.last_batch_time = current_time
         self.last_batch_samples = samples_count
 
+        packets, completed = self._decode(
+            samples_to_process,
+            f"Batch: {samples_count} samp ({time_elapsed:.1f}s, {flow_rate_sps/1e3:.1f}kS/s)",
+        )
+        if not completed:
+            # Clear buffer on error to avoid repeated failures
+            with self.sample_lock:
+                self.sample_buffer = np.array([], dtype=np.complex64)
+                self.kept_samples = 0
+        new_packets = self.repeats.new_packets(packets, shared_samples, self._decode_shared)
+        for payload, callsigns in new_packets:
+            self._on_packet_decoded(payload, callsigns)
+
+    def _decode_shared(self, samples):
+        """Decode the samples a batch shares with the previous one, to tell its repeats"""
+        packets, completed = self._decode(samples, f"Overlap: {len(samples)} samp")
+        # A run that failed tells nothing, and then every packet of the batch is forwarded.
+        return packets if completed else []
+
+    def _decode(self, samples_to_process, label):
+        """Run samples through a new flowgraph
+
+        Returns:
+            The packets decoded, each as (payload, callsigns), and whether the run completed
+        """
+        packets = []
+        completed = False
         tb = None
         try:
             # Create a NEW flowgraph for each batch to avoid connection conflicts
@@ -398,14 +425,14 @@ class BPSKFlowgraph(gr.top_block):
             deframer, frame_info = create_bpsk_deframer(self.framing, options)
 
             logger.info(
-                f"Batch: {len(samples_to_process)} samp ({time_elapsed:.1f}s, {flow_rate_sps/1e3:.1f}kS/s) | "
+                f"{label} | "
                 f"BPSK: {self.baudrate}bd, {self.sample_rate:.0f}sps, diff={self.differential} | "
                 f"Frame: {frame_info} | VFO: {self.batch_vfo_center:.0f}Hz, BW={self.batch_vfo_bandwidth:.0f}Hz"
             )
 
             # Create message handler for this batch (pass framing and logger)
             msg_handler = BPSKMessageHandler(
-                self._on_packet_decoded,
+                lambda payload, callsigns: packets.append((payload, callsigns)),
                 logger=logging.getLogger("bpskdecoder"),
                 framing=self.framing,
             )
@@ -423,14 +450,11 @@ class BPSKFlowgraph(gr.top_block):
                 tb.stop()
             except Exception:
                 pass
+            completed = True
 
         except Exception as e:
             logger.error(f"Error processing buffer: {e}")
             traceback.print_exc()
-            # Clear buffer on error to avoid repeated failures
-            with self.sample_lock:
-                self.sample_buffer = np.array([], dtype=np.complex64)
-                self.kept_samples = 0
         finally:
             # Explicit cleanup to prevent shared memory leaks
             if "tb" in locals() and tb is not None:
@@ -466,6 +490,7 @@ class BPSKFlowgraph(gr.top_block):
                 # Longer delay to allow system to clean up shared memory
                 # GNU Radio 3.10+ has issues with rapid flowgraph creation/destruction
                 time.sleep(0.1)
+        return packets, completed
 
     def flush_buffer(self):
         """Process any remaining samples in the buffer"""
@@ -493,8 +518,8 @@ class BPSKFlowgraph(gr.top_block):
         return hasattr(self, "framing") and self.framing == FramingType.DOKA
 
     def _on_packet_decoded(self, payload, callsigns=None):
-        """Called when a BPSK packet is decoded, forwards it unless an earlier batch had it"""
-        if self.packet_filter.accept(payload) and self.callback:
+        """Called when a BPSK packet is successfully decoded"""
+        if self.callback:
             self.callback(payload, callsigns)
 
 

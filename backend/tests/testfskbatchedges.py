@@ -239,7 +239,11 @@ def test_a_flush_with_no_new_samples_runs_no_batch_and_keeps_the_tail(monkeypatc
     flowgraph.process_samples(samples[step:], 0, 0)
     flowgraph.flush_buffer()
 
-    assert len(batches) == 2
+    # The second batch starts with the tail. It decodes frames the first batch decoded, so
+    # the tail is then decoded on its own to tell which of them lie in it.
+    assert len(batches) == 3
+    assert np.array_equal(batches[1][0], samples[step - OVERLAP :])
+    assert np.array_equal(batches[2][0], samples[step - OVERLAP : step])
     assert decoded == [_flagged(frame) for frame in frames]
 
 
@@ -273,32 +277,230 @@ def test_a_failed_batch_leaves_no_tail_and_the_next_batch_starts_afresh(monkeypa
     assert np.array_equal(batches[3][0], samples[ends[2] - OVERLAP :])
 
 
+RATE = SAMPLES_PER_SYMBOL * 1200
+LEAD = 100 * 8 * SAMPLES_PER_SYMBOL  # each transmission opens with 100 flags
+(FRAME,) = _frames(1, 48)
+
+
+def _sent_at(starts, seconds=12):
+    """Return quiet noise in which the same frame is sent at each of the start times.
+
+    With 0.13 s chunks the 5 s batches end after 5.07 s and 10.14 s, and each starts 4 s
+    before the previous one ends: the second batch is 1.07 s to 10.14 s.
+    """
+    burst = _fsk(_line_bits([FRAME], 2), 1200, 600)
+    samples = 0.05 * _noise(int(seconds * RATE))
+    for start in starts:
+        first = int(start * RATE) - LEAD
+        samples[first : first + len(burst)] = burst
+    return samples
+
+
+def _forwarded(monkeypatch, samples):
+    """Decode at 1200 baud in 5 s batches, then flush.
+
+    Returns what was forwarded and the samples of each flowgraph that ran.
+    """
+    flowgraph, decoded = _flowgraph(1200, 600)
+    batches = _record_batches(monkeypatch, flowgraph)
+    _feed(flowgraph, samples)
+    flowgraph.flush_buffer()
+    return decoded, [batch for batch, _ in batches]
+
+
 @pytest.mark.integration
-def test_a_packet_is_not_forwarded_again_while_a_batch_overlapping_this_one_forwarded_it():
-    # A 4 s overlap at 1200 baud with 1.5 s steps: each batch overlaps the three before it.
+def test_the_same_frame_sent_in_the_next_batch_is_forwarded_again(monkeypatch):
+    # The first is over before the second batch starts. The second lies after the samples
+    # the two batches share.
+    samples = _sent_at([0.7, 5.3])
+
+    decoded, runs = _forwarded(monkeypatch, samples)
+
+    assert decoded == [_flagged(FRAME)] * 2
+    # Three batches, and after the second the samples it shares with the first.
+    first_end = len(runs[0])
+    assert len(runs) == 4
+    assert np.array_equal(runs[2], samples[first_end - OVERLAP : first_end])
+
+
+@pytest.mark.integration
+def test_the_same_frame_sent_again_right_after_the_shared_samples_is_forwarded_again(
+    monkeypatch,
+):
+    # The first lies in the samples the second batch shares with the first batch, so the
+    # second batch decodes both and forwards one.
+    decoded, runs = _forwarded(monkeypatch, _sent_at([3.0, 5.3]))
+
+    assert decoded == [_flagged(FRAME)] * 2
+    assert len(runs) == 4
+
+
+@pytest.mark.integration
+def test_a_frame_in_the_shared_samples_is_forwarded_once(monkeypatch):
+    decoded, runs = _forwarded(monkeypatch, _sent_at([3.0]))
+
+    assert decoded == [_flagged(FRAME)]
+    assert len(runs) == 4
+
+
+@pytest.mark.integration
+def test_a_frame_cut_by_the_end_of_a_batch_is_forwarded_once(monkeypatch):
+    # The first batch ends inside the frame, and the second decodes it whole.
+    decoded, runs = _forwarded(monkeypatch, _sent_at([4.9]))
+
+    assert decoded == [_flagged(FRAME)]
+    # Nothing the first batch decoded comes again, so no samples are decoded a second time.
+    assert len(runs) == 3
+
+
+@pytest.mark.integration
+def test_the_same_frame_sent_back_to_back_is_forwarded_each_time(monkeypatch):
+    samples = _fsk(_line_bits([FRAME] * 90, 2), 1200, 600)
+
+    decoded, _ = _forwarded(monkeypatch, samples)
+
+    assert decoded == [_flagged(FRAME)] * 90
+
+
+@pytest.mark.integration
+def test_samples_without_a_packet_are_decoded_once(monkeypatch):
+    decoded, runs = _forwarded(monkeypatch, _sent_at([]))
+
+    assert decoded == []
+    assert len(runs) == 3
+
+
+def _script(monkeypatch, plan, frame):
+    """Make flowgraph run n do what plan[n] says, on the real flowgraph.
+
+    "decodes" hands the real message handler the frame, as the deframer would. "fails early"
+    raises before the deframer is built, "fails late" after it, and "decodes, then fails"
+    after the frame was handed over. Returns the list of what each run so far did.
+    """
+    pdu = gr.pmt.cons(gr.pmt.PMT_NIL, gr.pmt.init_u8vector(len(frame), list(frame)))
+    runs = []
+    demodulator = fskdecoder.fsk_demodulator
+
+    def scripted_demodulator(*args, **kwargs):
+        runs.append(plan[len(runs)] if len(runs) < len(plan) else "not planned")
+        if runs[-1] == "fails early":
+            raise RuntimeError("demodulator failed")
+        return demodulator(*args, **kwargs)
+
+    class ScriptedHandler(FSKMessageHandler):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            if runs[-1].startswith("decodes"):
+                self.handle_msg(pdu)
+            if runs[-1].endswith(("fails late", "then fails")):
+                raise RuntimeError("flowgraph failed")
+
+    monkeypatch.setattr(fskdecoder, "fsk_demodulator", scripted_demodulator)
+    monkeypatch.setattr(fskdecoder, "FSKMessageHandler", ScriptedHandler)
+    return runs
+
+
+def _scripted_flowgraph(monkeypatch, plan, batch_interval=5.0):
+    """Return a 1200 baud flowgraph that follows the plan, what it forwards, and one batch
+    interval of noise to feed it."""
+    runs = _script(monkeypatch, plan, FRAME)
     forwarded = []
     flowgraph = FSKFlowgraph(
-        sample_rate=SAMPLES_PER_SYMBOL * 1200,
+        sample_rate=RATE,
         callback=lambda payload, callsigns: forwarded.append((payload, callsigns)),
         baudrate=1200,
         deviation=600,
-        batch_interval=1.5,
+        batch_interval=batch_interval,
         framing="ax25",
     )
-    handler = FSKMessageHandler(flowgraph._forward_packet, framing="ax25")
-    (frame,) = _frames(1, 48)
-    callsigns = {"from": "N0CALL-0", "to": "TEST-0"}
+    noise = _noise(int(batch_interval * flowgraph.sample_rate))
+    packet = (_flagged(FRAME), {"from": "N0CALL-0", "to": "TEST-0"})
+    return flowgraph, forwarded, noise, packet, runs
 
-    def batch(*frames):
-        flowgraph.packet_filter.start_batch()
-        for each in frames:
-            vector = gr.pmt.init_u8vector(len(each), list(each))
-            handler.handle_msg(gr.pmt.cons(gr.pmt.PMT_NIL, vector))
 
-    batch(frame)
-    batch()
-    batch()
-    batch(frame)  # dropped: the first batch, three back, forwarded it
-    batch(frame)  # forwarded: the first batch is four back, and a dropped copy is not kept
+@pytest.mark.integration
+@pytest.mark.parametrize("failure", ["fails early", "fails late", "decodes, then fails"])
+def test_a_packet_is_forwarded_when_the_decode_of_the_shared_samples_fails(monkeypatch, failure):
+    # The second batch decodes the packet the first one forwarded. The run that would tell
+    # whether it lies in the samples they share fails, so it counts as sent again.
+    plan = ["decodes", "decodes", failure]
+    flowgraph, forwarded, noise, packet, runs = _scripted_flowgraph(monkeypatch, plan)
 
-    assert forwarded == [(_flagged(frame), callsigns), (_flagged(frame), callsigns)]
+    for _ in range(2):
+        flowgraph.process_samples(noise, 0, 0)
+
+    assert runs == plan
+    assert forwarded == [packet, packet]
+    # Only a batch that fails drops the samples kept for the next one.
+    assert flowgraph.kept_samples == OVERLAP
+
+
+@pytest.mark.integration
+def test_a_packet_decoded_before_its_batch_failed_is_forwarded(monkeypatch):
+    plan = ["decodes, then fails"]
+    flowgraph, forwarded, noise, packet, runs = _scripted_flowgraph(monkeypatch, plan)
+
+    flowgraph.process_samples(noise, 0, 0)
+
+    assert runs == plan
+    assert forwarded == [packet]
+    assert flowgraph.kept_samples == 0
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    "plan",
+    [
+        ["decodes", "fails early", "decodes"],
+        ["decodes", "fails late", "decodes"],
+        # The failed batch decoded the packet, so the samples it shares with the first are
+        # decoded on their own and yield it as well.
+        ["decodes", "decodes, then fails", "decodes", "decodes"],
+    ],
+)
+def test_a_packet_sent_again_after_a_failed_batch_is_forwarded(monkeypatch, plan):
+    # The failed batch drops the samples kept so far, so the batch after it shares none with
+    # an earlier one and its packet is a new transmission.
+    flowgraph, forwarded, noise, packet, runs = _scripted_flowgraph(monkeypatch, plan)
+
+    for _ in range(3):
+        flowgraph.process_samples(noise, 0, 0)
+
+    assert runs == plan
+    assert forwarded == [packet, packet]
+
+
+@pytest.mark.integration
+def test_a_packet_sent_again_after_a_flush_is_forwarded(monkeypatch):
+    # The flush decodes the kept tail once more with the new samples, and then the tail on
+    # its own, which yields the packet too.
+    plan = ["decodes", "decodes", "decodes", "decodes"]
+    flowgraph, forwarded, noise, packet, runs = _scripted_flowgraph(monkeypatch, plan)
+
+    flowgraph.process_samples(noise, 0, 0)
+    flowgraph.process_samples(noise[:100], 0, 0)
+    flowgraph.flush_buffer()
+
+    assert runs == plan[:3]
+    assert forwarded == [packet]
+
+    # The flush kept nothing, so the next batch shares no samples with it.
+    flowgraph.process_samples(noise, 0, 0)
+
+    assert runs == plan
+    assert forwarded == [packet, packet]
+
+
+@pytest.mark.integration
+def test_a_batch_interval_of_zero_runs_a_batch_for_every_chunk(monkeypatch):
+    # The second batch decodes the packet again, and so do the samples it shares with the first.
+    plan = ["decodes", "decodes", "decodes", "idle"]
+    flowgraph, forwarded, _, packet, runs = _scripted_flowgraph(monkeypatch, plan, 0)
+    chunk = _noise(1000)
+
+    for _ in range(3):
+        flowgraph.process_samples(chunk, 0, 0)
+
+    assert runs == plan
+    assert forwarded == [packet]
+    assert flowgraph.kept_samples == 3000

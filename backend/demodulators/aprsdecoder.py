@@ -34,7 +34,7 @@ from satellites.components.demodulators.afsk_demodulator import afsk_demodulator
 from constants import FramingType  # noqa: E402
 from demodulators.basedecoderprocess import BaseDecoderProcess  # noqa: E402
 from demodulators.decoderspec import DecoderCapabilities, Parameter  # noqa: E402
-from demodulators.dsp import Decimator, Mixer, OverlapPacketFilter  # noqa: E402
+from demodulators.dsp import Decimator, Mixer, OverlapRepeats  # noqa: E402
 from pipeline.config.packetconfig import PacketConfig  # noqa: E402
 from telemetry.parser import TelemetryParser  # noqa: E402
 
@@ -140,11 +140,10 @@ class APRSFlowgraph(gr.top_block):
 
         self.sample_buffer = np.array([], dtype=np.complex64)
         self.sample_lock = multiprocessing.Lock()
-        # Each batch starts with the last OVERLAP_SECONDS of the one before, so a frame
-        # can be decoded in several batches in a row.
-        overlap_samples = int(self.sample_rate * self.OVERLAP_SECONDS)
-        batch_samples = int(self.sample_rate * self.batch_interval)
-        self._packet_filter = OverlapPacketFilter(overlap_samples, batch_samples - overlap_samples)
+        # A batch longer than OVERLAP_SECONDS leaves that much as the start of the next one,
+        # so a frame can be decoded in several batches in a row.
+        self._kept_samples = 0
+        self._repeats = OverlapRepeats()
 
     def process_samples(self, samples, vfo_center=0, vfo_bandwidth=0):
         """Accumulate complex IQ and process a batch once the interval is full."""
@@ -168,14 +167,38 @@ class APRSFlowgraph(gr.top_block):
             if not len(self.sample_buffer):
                 return
             samples_to_process = self.sample_buffer.copy()
+            # The previous batch ended with these samples, and decoded the frames in them.
+            shared_samples = samples_to_process[: self._kept_samples]
             overlap_samples = int(self.sample_rate * self.OVERLAP_SECONDS)
             if retain_overlap and len(self.sample_buffer) > overlap_samples:
                 self.sample_buffer = self.sample_buffer[-overlap_samples:].copy()
             else:
                 self.sample_buffer = np.array([], dtype=np.complex64)
+            self._kept_samples = len(self.sample_buffer)
 
+        packets, _ = self._decode(samples_to_process, "batch", vfo_center, vfo_bandwidth)
+        new_packets = self._repeats.new_packets(
+            packets,
+            shared_samples,
+            lambda samples: self._decode_shared(samples, vfo_center, vfo_bandwidth),
+        )
+        for packet, callsigns in new_packets:
+            self.callback(packet, callsigns)
+
+    def _decode_shared(self, samples, vfo_center, vfo_bandwidth):
+        """Decode the samples a batch shares with the previous one, to tell its repeats."""
+        packets, completed = self._decode(samples, "overlap", vfo_center, vfo_bandwidth)
+        # A run that failed tells nothing, and then every packet of the batch is forwarded.
+        return packets if completed else []
+
+    def _decode(self, samples_to_process, label, vfo_center, vfo_bandwidth):
+        """Run samples through a fresh GNU Radio graph.
+
+        Returns the packets decoded, each as (packet, callsigns), and whether the run completed.
+        """
+        packets = []
+        completed = False
         top_block = None
-        self._packet_filter.start_batch()
         try:
             top_block = gr.top_block("APRS Batch Processor")
             source = blocks.vector_source_c(samples_to_process.tolist(), repeat=False)
@@ -198,14 +221,17 @@ class APRSFlowgraph(gr.top_block):
             )
             # Bell 202 APRS uses NRZI AX.25 without the G3RUH scrambler.
             deframer = ax25_deframer(g3ruh_scrambler=False, options=options)
-            message_handler = APRSMessageHandler(self._on_packet)
+            message_handler = APRSMessageHandler(
+                lambda packet, callsigns: packets.append((packet, callsigns))
+            )
 
             top_block.connect(source, demodulator, deframer)
             top_block.msg_connect((deframer, "out"), (message_handler, "in"))
 
             logger.info(
-                "APRS batch: %d samples | %.0f sps | %d baud | tones=%d±%d Hz | "
+                "APRS %s: %d samples | %.0f sps | %d baud | tones=%d±%d Hz | "
                 "FM deviation=%d Hz | VFO=%.0f Hz BW=%.0f Hz",
+                label,
                 len(samples_to_process),
                 self.sample_rate,
                 self.baudrate,
@@ -217,6 +243,7 @@ class APRSFlowgraph(gr.top_block):
             )
             top_block.start()
             top_block.wait()
+            completed = True
         except Exception as error:
             logger.error("Error processing APRS IQ batch: %s", error)
             traceback.print_exc()
@@ -232,13 +259,7 @@ class APRSFlowgraph(gr.top_block):
                 del top_block
             gc.collect()
             time.sleep(0.1)
-
-    def _on_packet(self, packet: bytes, callsigns: Optional[Dict[str, str]]) -> None:
-        """Forward a packet unless an earlier batch sharing these samples forwarded it."""
-        if not self._packet_filter.accept(packet):
-            logger.debug("Suppressed duplicate APRS packet from batch overlap")
-            return
-        self.callback(packet, callsigns)
+        return packets, completed
 
     def flush_buffer(self, vfo_center=0, vfo_bandwidth=0):
         """Decode remaining IQ without retaining another overlap tail."""

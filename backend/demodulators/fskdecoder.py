@@ -37,7 +37,8 @@
 #    - Processes samples in configurable batches (default 5.0 seconds via batch_interval parameter)
 #    - Each batch starts with the last BATCH_OVERLAP_SYMBOLS symbols of the previous one, so a
 #      frame cut by a batch boundary still decodes whole in one batch
-#    - A packet that an earlier batch sharing samples with this one decoded is not forwarded again
+#    - A frame in those shared symbols decodes in both batches and is forwarded once. To tell
+#      it from the same packet sent again, the shared symbols are decoded on their own
 #    - Creates a NEW gr.top_block for each batch to avoid GNU Radio 3.10 reconnection issues
 #    - Aggressive cleanup in finally block prevents shared memory exhaustion
 #
@@ -100,7 +101,7 @@ from demodulators.decoderspec import (  # noqa: E402
     fsk_bandwidth,
 )
 from demodulators.deframerfactory import create_fsk_deframer  # noqa: E402
-from demodulators.dsp import Decimator, Mixer, OverlapPacketFilter  # noqa: E402
+from demodulators.dsp import Decimator, Mixer, OverlapRepeats  # noqa: E402
 from pipeline.config.packetconfig import PacketConfig  # noqa: E402
 from telemetry.parser import TelemetryParser  # noqa: E402
 
@@ -255,9 +256,7 @@ class FSKFlowgraph(gr.top_block):
         self.batch_samples = int(sample_rate * batch_interval)
         self.overlap_samples = int(BATCH_OVERLAP_SYMBOLS * sample_rate / baudrate)
         self.kept_samples = 0
-        self.packet_filter = OverlapPacketFilter(
-            overlap=self.overlap_samples, step=self.batch_samples
-        )
+        self.repeats = OverlapRepeats()
 
         # Flow rate tracking
         self.last_batch_time = time.time()
@@ -321,8 +320,10 @@ class FSKFlowgraph(gr.top_block):
             samples_to_process = self.sample_buffer.copy()
             batch_size = len(samples_to_process)
             samples_count = batch_size - self.kept_samples
+            # The previous batch ended with these samples, and decoded the frames in them.
+            shared_samples = samples_to_process[: self.kept_samples]
             # Keep the end of this batch as the start of the next one, so that a frame cut by
-            # the boundary decodes whole there. The packet filter drops the repeats.
+            # the boundary decodes whole there.
             self.kept_samples = min(self.overlap_samples, batch_size) if keep_tail else 0
             self.sample_buffer = samples_to_process[batch_size - self.kept_samples :]
 
@@ -335,6 +336,33 @@ class FSKFlowgraph(gr.top_block):
         self.last_batch_time = current_time
         self.last_batch_samples = samples_count
 
+        packets, completed = self._decode(
+            samples_to_process,
+            f"Batch: {batch_size} samp ({time_elapsed:.1f}s, {flow_rate_sps/1e3:.1f}kS/s)",
+        )
+        if not completed:
+            # Clear buffer on error to avoid repeated failures
+            with self.sample_lock:
+                self.sample_buffer = np.array([], dtype=np.complex64)
+                self.kept_samples = 0
+        new_packets = self.repeats.new_packets(packets, shared_samples, self._decode_shared)
+        for payload, callsigns in new_packets:
+            self.callback(payload, callsigns)
+
+    def _decode_shared(self, samples):
+        """Decode the samples a batch shares with the previous one, to tell its repeats"""
+        packets, completed = self._decode(samples, f"Overlap: {len(samples)} samp")
+        # A run that failed tells nothing, and then every packet of the batch is forwarded.
+        return packets if completed else []
+
+    def _decode(self, samples_to_process, label):
+        """Run samples through a new flowgraph
+
+        Returns:
+            The packets decoded, each as (payload, callsigns), and whether the run completed
+        """
+        packets = []
+        completed = False
         tb = None
         try:
             # Create a NEW flowgraph for each batch to avoid connection conflicts
@@ -377,14 +405,15 @@ class FSKFlowgraph(gr.top_block):
             )
 
             self.logger.info(
-                f"Batch: {len(samples_to_process)} samp ({time_elapsed:.1f}s, {flow_rate_sps/1e3:.1f}kS/s) | "
+                f"{label} | "
                 f"FSK: {self.baudrate}bd, {self.sample_rate:.0f}sps, dev={self.deviation} | "
                 f"Frame: {frame_info} | VFO: {self.batch_vfo_center:.0f}Hz, BW={self.batch_vfo_bandwidth:.0f}Hz"
             )
             # Create message handler for this batch
-            self.packet_filter.start_batch()
             msg_handler = FSKMessageHandler(
-                self._forward_packet, logger=self.logger, framing=self.framing
+                lambda payload, callsigns: packets.append((payload, callsigns)),
+                logger=self.logger,
+                framing=self.framing,
             )
 
             # Build flowgraph
@@ -400,14 +429,11 @@ class FSKFlowgraph(gr.top_block):
                 tb.stop()
             except Exception:
                 pass
+            completed = True
 
         except Exception as e:
             self.logger.error(f"Error processing buffer: {e}")
             traceback.print_exc()
-            # Clear buffer on error to avoid repeated failures
-            with self.sample_lock:
-                self.sample_buffer = np.array([], dtype=np.complex64)
-                self.kept_samples = 0
         finally:
             # Explicit cleanup to prevent shared memory leaks
             if "tb" in locals() and tb is not None:
@@ -444,11 +470,7 @@ class FSKFlowgraph(gr.top_block):
                 # GNU Radio 3.10+ has issues with rapid flowgraph creation/destruction
                 # Reduced from 0.1s to 0.02s for better throughput
                 time.sleep(0.02)
-
-    def _forward_packet(self, payload, callsigns):
-        """Forward a packet unless an earlier batch sharing samples with this one forwarded it"""
-        if self.packet_filter.accept(payload):
-            self.callback(payload, callsigns)
+        return packets, completed
 
     def flush_buffer(self):
         """Process the samples that arrived after the last batch, then keep no tail"""
