@@ -44,6 +44,7 @@ import updateCheckReducer from "../dashboard/update-slice.jsx";
 import fileBrowserReducer, { fileBrowserPersistVersion, reconcileFileBrowserPersistedState } from '../filebrowser/filebrowser-slice.jsx';
 import packetMapReducer from '../packetmap/packet-map-slice.jsx';
 import decodersReducer from '../decoders/decoders-slice.jsx';
+import decoderCatalogReducer from '../waterfall/decoder-catalog-slice.js';
 import libraryVersionsReducer from '../settings/library-versions-slice.jsx';
 import performanceReducer from '../performance/performance-slice.jsx';
 import systemInfoReducer from '../settings/system-info-slice.jsx';
@@ -487,6 +488,7 @@ export const store = configureStore({
         filebrowser: persistedFileBrowserReducer,
         packetMap: persistedPacketMapReducer,
         decoders: persistedDecodersReducer,
+        decoderCatalog: decoderCatalogReducer,
         libraryVersions: persistedLibraryVersionsReducer,
         performance: persistedPerformanceReducer,
         systemInfo: persistedSystemInfoReducer,

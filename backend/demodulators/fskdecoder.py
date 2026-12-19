@@ -90,9 +90,11 @@ from scipy import signal  # noqa: E402
 from constants import AX25_FRAMINGS, FramingType  # noqa: E402
 from demodulators.basedecoderprocess import BaseDecoderProcess  # noqa: E402
 from demodulators.decoderspec import (  # noqa: E402
+    PACKET_BAUDRATE_LABELS,
     PACKET_BAUDRATES,
     DecoderCapabilities,
     Parameter,
+    ValueLabel,
     default_fsk_deviation,
     fsk_bandwidth,
 )
@@ -1209,23 +1211,95 @@ class FSKDecoder(BaseDecoderProcess):
             pass
 
 
-# Deviations in Hz the settings form offers next to Auto (None).
-FSK_DEVIATIONS: Tuple[float, ...] = (125, 300, 312.5, 500, 560, 562.5, 565, 575, 600, 625, 750)
-FSK_DEVIATIONS += (800, 1200, 1250, 1600, 1800, 2000, 2400, 2600, 2700, 3000, 3125, 3200)
-FSK_DEVIATIONS += (3500, 4000, 4800, 5000, 5400, 7500, 10000, 15000, 19200)
+# Deviations in Hz the settings form offers next to Auto (None), and how it shows each.
+DEVIATION_LABELS = (
+    ValueLabel(125, "125 Hz"),
+    ValueLabel(300, "300 Hz"),
+    ValueLabel(312.5, "312.5 Hz"),
+    ValueLabel(500, "500 Hz"),
+    ValueLabel(560, "560 Hz"),
+    ValueLabel(562.5, "562.5 Hz"),
+    ValueLabel(565, "565 Hz"),
+    ValueLabel(575, "575 Hz"),
+    ValueLabel(600, "600 Hz"),
+    ValueLabel(625, "625 Hz"),
+    ValueLabel(750, "750 Hz"),
+    ValueLabel(800, "800 Hz"),
+    ValueLabel(1200, "1.2 kHz"),
+    ValueLabel(1250, "1.2 kHz"),
+    ValueLabel(1600, "1.6 kHz"),
+    ValueLabel(1800, "1.8 kHz"),
+    ValueLabel(2000, "2 kHz"),
+    ValueLabel(2400, "2.4 kHz"),
+    ValueLabel(2600, "2.6 kHz"),
+    ValueLabel(2700, "2.7 kHz"),
+    ValueLabel(3000, "3 kHz"),
+    ValueLabel(3125, "3.1 kHz"),
+    ValueLabel(3200, "3.2 kHz"),
+    ValueLabel(3500, "3.5 kHz"),
+    ValueLabel(4000, "4 kHz"),
+    ValueLabel(4800, "4.8 kHz"),
+    ValueLabel(5000, "5 kHz"),
+    ValueLabel(5400, "5.4 kHz"),
+    ValueLabel(7500, "7.5 kHz"),
+    ValueLabel(10000, "10 kHz"),
+    ValueLabel(15000, "15 kHz"),
+    ValueLabel(19200, "19.2 kHz"),
+)
+FSK_DEVIATIONS: Tuple[float, ...] = tuple(entry.value for entry in DEVIATION_LABELS)
 
 # What the decoder registry needs to know about this decoder.
 PARAMETERS = (
     Parameter(
-        "baudrate", int, above=0, maximum=10_000_000, default=9600, suggestions=PACKET_BAUDRATES
+        "baudrate",
+        int,
+        above=0,
+        maximum=10_000_000,
+        default=9600,
+        suggestions=PACKET_BAUDRATES,
+        label="Baud Rate",
+        help_text="Symbol rate in symbols/second",
+        value_labels=PACKET_BAUDRATE_LABELS,
     ),
     Parameter(
         "framing",
         str,
         options=("ax25", "ax25_plain", "usp", "geoscan", "doka", "ax100_asm", "ax100_rs"),
         default="ax25",
+        label="Framing Protocol",
+        help_text="Data framing and error correction protocol",
+        value_labels=(
+            ValueLabel(
+                "ax25", "AX.25 (G3RUH)", "Amateur packet radio standard with G3RUH scrambler"
+            ),
+            ValueLabel(
+                "ax25_plain",
+                "AX.25 (no scrambler)",
+                "Amateur packet radio standard without a scrambler",
+            ),
+            ValueLabel(
+                "usp", "USP (FEC)", "Unified Space Protocol with Viterbi + Reed-Solomon FEC"
+            ),
+            ValueLabel("geoscan", "GEOSCAN", "GEOSCAN protocol with PN9 scrambling and CC11xx CRC"),
+            ValueLabel("doka", "DOKA (CCSDS)", "CCSDS concatenated frames (Russian satellites)"),
+            ValueLabel(
+                "ax100_asm", "AX100 (ASM+Golay)", "GomSpace AX100 with ASM sync and Golay FEC"
+            ),
+            ValueLabel("ax100_rs", "AX100 (Reed-Solomon)", "GomSpace AX100 with Reed-Solomon FEC"),
+        ),
     ),
-    Parameter("deviation", float, optional=True, suggestions=(None, *FSK_DEVIATIONS)),
+    Parameter(
+        "deviation",
+        float,
+        optional=True,
+        suggestions=(None, *FSK_DEVIATIONS),
+        label="Frequency Deviation",
+        help_text="Auto-calculated based on baud rate if not specified",
+        value_labels=(
+            ValueLabel(None, "Auto (recommended)", "Automatically calculated: ~50% of baud rate"),
+            *DEVIATION_LABELS,
+        ),
+    ),
     Parameter(
         "geoscan_frame_size",
         int,
@@ -1233,11 +1307,18 @@ PARAMETERS = (
         setting="framing_params",
         default=66,
         shown_when=("framing", "geoscan"),
+        label="GEOSCAN Frame Size",
+        help_text="Frame size in bytes (satellite-specific)",
+        value_labels=(
+            ValueLabel(66, "66 bytes", "Most common (e.g., GEOSCAN-Edelveis)"),
+            ValueLabel(74, "74 bytes", "Alternative frame size"),
+        ),
     ),
 )
 
 DECODER = DecoderCapabilities(
     name="fsk",
+    label="FSK",
     decoder_class=FSKDecoder,
     needs_raw_iq=True,  # Works on raw IQ samples
     required_demodulator=None,  # No demodulator needed

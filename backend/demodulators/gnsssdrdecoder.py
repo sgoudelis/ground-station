@@ -27,7 +27,7 @@ except Exception:  # pragma: no cover - optional runtime dependency
     zmq = None
 
 from demodulators.basedecoderprocess import BaseDecoderProcess
-from demodulators.decoderspec import DecoderCapabilities, Parameter
+from demodulators.decoderspec import DecoderCapabilities, Parameter, ValueLabel
 from demodulators.dsp import Decimator
 from demodulators.gnssmonitorudp import GnssUdpMonitorReceiver
 from pipeline.config.decoderconfig import DecoderConfig
@@ -1590,6 +1590,18 @@ PARAMETERS = (
         setting="gnss_sample_rate",
         default=4_000_000,
         suggestions=(2_000_000, 2_500_000, 4_000_000, 5_000_000),
+        label="GNSS Processing Rate",
+        help_text=(
+            "Target rate fed to GNSS-SDR. If SDR rate is higher, IQ is integer-downsampled "
+            "after filtering (e.g., 4.0 -> 2.0 MS/s = /2). If SDR rate is lower, no upsampling "
+            "is applied."
+        ),
+        value_labels=(
+            ValueLabel(2_000_000, "2.0 MS/s"),
+            ValueLabel(2_500_000, "2.5 MS/s"),
+            ValueLabel(4_000_000, "4.0 MS/s"),
+            ValueLabel(5_000_000, "5.0 MS/s"),
+        ),
     ),
     Parameter(
         "total_channels",
@@ -1599,6 +1611,8 @@ PARAMETERS = (
         setting="gnss_total_channels",
         default=24,
         suggestions=(8, 12, 16, 24, 32, 48),
+        label="Total Channels",
+        help_text="Total acquisition/tracking channels shared across enabled constellations",
     ),
     Parameter(
         "output_rate_ms",
@@ -1608,6 +1622,14 @@ PARAMETERS = (
         setting="gnss_output_rate_ms",
         default=500,
         suggestions=(100, 200, 500, 1000),
+        label="PVT Update Rate",
+        help_text="Navigation/PVT output interval",
+        value_labels=(
+            ValueLabel(100, "100 ms"),
+            ValueLabel(200, "200 ms"),
+            ValueLabel(500, "500 ms"),
+            ValueLabel(1000, "1000 ms"),
+        ),
     ),
     Parameter(
         "doppler_max",
@@ -1617,13 +1639,32 @@ PARAMETERS = (
         setting="gnss_doppler_max",
         default=6000,
         suggestions=(3000, 4000, 6000, 8000, 10000),
+        label="Max Doppler Search",
+        help_text="Acquisition Doppler search window in Hz",
+        value_labels=(
+            ValueLabel(3000, "3 kHz"),
+            ValueLabel(4000, "4 kHz"),
+            ValueLabel(6000, "6 kHz"),
+            ValueLabel(8000, "8 kHz"),
+            ValueLabel(10000, "10 kHz"),
+        ),
     ),
     # GPS is on by default and the other systems are off.
     *(
         Parameter(
-            f"enable_{system}", bool, setting=f"gnss_enable_{system}", default=system == "gps"
+            f"enable_{system}",
+            bool,
+            setting=f"gnss_enable_{system}",
+            default=system == "gps",
+            label=label,
         )
-        for system in ("gps", "galileo", "glonass", "beidou", "qzss")
+        for system, label in (
+            ("gps", "GPS (L1 C/A)"),
+            ("galileo", "Galileo (E1B)"),
+            ("glonass", "GLONASS (L1 C/A)"),
+            ("beidou", "BeiDou (B1I)"),
+            ("qzss", "QZSS (L1 C/A)"),
+        )
     ),
 )
 
@@ -1655,6 +1696,7 @@ def gnss_config(satellite: Dict, transmitter: Dict, overrides: Dict) -> DecoderC
 
 DECODER = DecoderCapabilities(
     name="gnss",
+    label="GNSS",
     decoder_class=GNSSSdrDecoder,
     needs_raw_iq=True,  # Works on raw IQ samples
     required_demodulator=None,  # No demodulator needed
