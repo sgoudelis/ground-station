@@ -15,6 +15,7 @@
 
 import json
 import logging
+import os
 from pathlib import Path
 from typing import Any, Dict
 
@@ -48,7 +49,40 @@ DEFAULT_APP_CONFIG: Dict[str, Any] = {
     "celestial_periodic_sync_enabled": True,
     "celestial_periodic_sync_interval_minutes": 60,
     "celestial_sync_past_hours": 1,
+    # Optional sign-in through one OpenID Connect provider. Off by default.
+    "oidc_enabled": False,
+    "oidc_issuer_url": "",
+    "oidc_client_id": "",
+    "oidc_client_secret": "",
+    "oidc_admin_group": "",
+    "oidc_operator_group": "",
+    # Public address of this app, only needed when it cannot be derived from requests.
+    "oidc_redirect_base_url": "",
 }
+
+# Sign-in provider settings, read from the file only (no command-line flags).
+OIDC_CONFIG_KEYS = (
+    "oidc_enabled",
+    "oidc_issuer_url",
+    "oidc_client_id",
+    "oidc_client_secret",
+    "oidc_admin_group",
+    "oidc_operator_group",
+    "oidc_redirect_base_url",
+)
+
+
+def write_private_json(path: Path, data: Dict[str, Any]) -> None:
+    """Write a new JSON file that only the account running the app can read.
+
+    The app config can hold the sign-in provider's client secret. The mode applies only when
+    the file is created, so remove any leftover first and refuse to write through a link.
+    """
+    path.unlink(missing_ok=True)
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as file:
+        json.dump(data, file, indent=2)
+        file.write("\n")
 
 
 def load_app_config(config_path: Path) -> Dict[str, Any]:
@@ -69,8 +103,7 @@ def load_app_config(config_path: Path) -> Dict[str, Any]:
             return dict(DEFAULT_APP_CONFIG)
 
         config_path.parent.mkdir(parents=True, exist_ok=True)
-        with config_path.open("w") as f:
-            json.dump(DEFAULT_APP_CONFIG, f, indent=2)
+        write_private_json(config_path, DEFAULT_APP_CONFIG)
         logger.info("Wrote default app config to %s", config_path)
         return dict(DEFAULT_APP_CONFIG)
     except Exception as e:

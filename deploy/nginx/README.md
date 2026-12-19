@@ -39,6 +39,29 @@ Why these headers matter:
 - Socket.IO requires websocket upgrade forwarding.
 - Authenticated static data routes (`/recordings`, `/decoded`, `/audio`, `/transcriptions`) rely on session cookies reaching the backend.
 
+## Trusted proxies
+
+Ground Station limits sign-in attempts per client address, so it needs each browser's own
+address. The container believes `X-Forwarded-For` only from a proxy on the same host
+(`127.0.0.1` or `::1`). If yours connects from any other address, name it in `docker run`:
+
+```sh
+-e GS_TRUSTED_PROXIES="192.0.2.10"
+```
+
+Separate several IP addresses or CIDR ranges with commas. Host names are not accepted, and the
+container refuses to start on an invalid value. Use the address the container sees: the access
+log shows it as the client address while the proxy is not trusted. With bridge networking, a
+proxy on the Docker host usually appears as the bridge gateway, for example `172.17.0.1`.
+
+List only proxies you control, and make sure people cannot reach the container around them. A
+trusted address can claim any client address, which would defeat the limits.
+
+This setting belongs to the Docker image. In a source install, run the reverse proxy on the
+same host as Ground Station.
+
+## Backend connections
+
 The container proxy deliberately opens a fresh backend connection for each ordinary
 HTTP request. Keep its non-upgrade `Connection` value set to `close`, and do not add
 an upstream `keepalive` pool. Forked workers previously retained idle backend sockets

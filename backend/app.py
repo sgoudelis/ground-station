@@ -8,6 +8,7 @@ sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 
 import uvicorn  # noqa: E402
 
+from common.appsettings import describe_arguments  # noqa: E402
 from common.arguments import arguments  # noqa: E402
 from common.logger import get_logger_config, logger  # noqa: E402
 from handlers.socket import register_socketio_handlers  # noqa: E402
@@ -89,7 +90,7 @@ def main() -> None:
 
     # Note: Static files and API routes are already configured in startup.py
 
-    logger.info(f"Starting Ground Station server with parameters {arguments}")
+    logger.info(f"Starting Ground Station server with parameters {describe_arguments(arguments)}")
     try:
         config = uvicorn.Config(
             socket_app,

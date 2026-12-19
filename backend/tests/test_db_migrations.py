@@ -7,9 +7,12 @@ import uuid
 from pathlib import Path
 
 import pytest
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import Session
 
 from alembic import command
 from db import migrations
+from db.models import UserIdentities
 
 
 def test_stop_capability_migration_defaults_existing_rotators_to_supported(monkeypatch, tmp_path):
@@ -437,3 +440,89 @@ def test_target_key_migration_aborts_before_schema_changes_on_collision(monkeypa
 
     assert "target_key" not in monitored_columns
     assert target_ids == {"mission:Voyager 1", "mission:voyager_1"}
+
+
+def test_user_identities_migration_adds_table_and_leaves_users_unchanged(monkeypatch, tmp_path):
+    db_path = tmp_path / "user-identities.db"
+    monkeypatch.setenv("GS_DB", str(db_path))
+    monkeypatch.setenv("ALEMBIC_CONTEXT", "1")
+    config = migrations.get_alembic_config()
+    command.upgrade(config, "e5b9c3d7f1a2")
+
+    def users_schema(connection):
+        # Column definitions and indexes together describe the table's shape.
+        columns = connection.execute("PRAGMA table_info(users)").fetchall()
+        indexes = connection.execute("PRAGMA index_list(users)").fetchall()
+        return columns, sorted(row[1] for row in indexes)
+
+    def tables(connection):
+        return {
+            row[0]
+            for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+        }
+
+    with sqlite3.connect(db_path) as connection:
+        users_before = users_schema(connection)
+        assert "user_identities" not in tables(connection)
+
+    command.upgrade(config, "f3c8a1d6b2e4")
+    with sqlite3.connect(db_path) as connection:
+        assert users_schema(connection) == users_before
+        assert "user_identities" in tables(connection)
+        assert {row[1] for row in connection.execute("PRAGMA table_info(user_identities)")} == {
+            "id",
+            "user_id",
+            "issuer",
+            "subject",
+            "last_login_at",
+            "created_at",
+            "updated_at",
+        }
+
+    command.downgrade(config, "e5b9c3d7f1a2")
+    with sqlite3.connect(db_path) as connection:
+        assert "user_identities" not in tables(connection)
+        assert users_schema(connection) == users_before
+
+
+def test_user_identities_keep_all_digit_ids_on_sqlite(monkeypatch, tmp_path):
+    db_path = tmp_path / "digit-ids.db"
+    monkeypatch.setenv("GS_DB", str(db_path))
+    monkeypatch.setenv("ALEMBIC_CONTEXT", "1")
+    command.upgrade(migrations.get_alembic_config(), "head")
+
+    # A native UUID column would store these as floats, and reading them back would fail.
+    identity_id = uuid.UUID("12345678-1234-4123-8123-123456789012")
+    user_id = uuid.UUID("98765432-1234-4123-8123-123456789012")
+    engine = create_engine(f"sqlite:///{db_path}")
+    try:
+        with Session(engine) as session:
+            session.add(
+                UserIdentities(
+                    id=identity_id, user_id=user_id, issuer="https://idp.example/", subject="s"
+                )
+            )
+            session.commit()
+        with Session(engine) as session:
+            row = session.execute(select(UserIdentities)).scalar_one()
+            assert (row.id, row.user_id) == (identity_id, user_id)
+    finally:
+        engine.dispose()
+
+
+def test_session_reauth_migration_adds_and_removes_one_column(monkeypatch, tmp_path):
+    db_path = tmp_path / "session-reauth.db"
+    monkeypatch.setenv("GS_DB", str(db_path))
+    monkeypatch.setenv("ALEMBIC_CONTEXT", "1")
+    config = migrations.get_alembic_config()
+
+    def columns():
+        with sqlite3.connect(db_path) as connection:
+            return {row[1] for row in connection.execute("PRAGMA table_info(auth_sessions)")}
+
+    command.upgrade(config, "f3c8a1d6b2e4")
+    before = columns()
+    command.upgrade(config, "a4d9b2e7c1f6")
+    assert columns() - before == {"reauthenticated_at"}
+    command.downgrade(config, "f3c8a1d6b2e4")
+    assert columns() == before
