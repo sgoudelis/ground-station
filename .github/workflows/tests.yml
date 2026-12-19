@@ -2,9 +2,9 @@ name: Tests
 
 on:
   push:
-    branches: [ main, develop ]
+    branches: [ main, develop, demod-framework ]
   pull_request:
-    branches: [ main, develop ]
+    branches: [ main, develop, demod-framework ]
 
 jobs:
   backend-tests:
