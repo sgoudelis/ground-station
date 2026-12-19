@@ -94,9 +94,11 @@ from constants import FramingType  # noqa: E402
 from demodulators.basedecoderprocess import BaseDecoderProcess  # noqa: E402
 from demodulators.bpskdemodulator import create_bpsk_demodulator  # noqa: E402
 from demodulators.decoderspec import (  # noqa: E402
+    PACKET_BAUDRATE_LABELS,
     PACKET_BAUDRATES,
     DecoderCapabilities,
     Parameter,
+    ValueLabel,
     packet_bandwidth,
 )
 from demodulators.deframerfactory import create_bpsk_deframer  # noqa: E402
@@ -1182,19 +1184,48 @@ class BPSKDecoder(BaseDecoderProcess):
 # What the decoder registry needs to know about this decoder.
 PARAMETERS = (
     Parameter(
-        "baudrate", int, above=0, maximum=10_000_000, default=9600, suggestions=PACKET_BAUDRATES
+        "baudrate",
+        int,
+        above=0,
+        maximum=10_000_000,
+        default=9600,
+        suggestions=PACKET_BAUDRATES,
+        label="Baud Rate",
+        help_text="Symbol rate in symbols/second",
+        value_labels=PACKET_BAUDRATE_LABELS,
     ),
     Parameter(
         "framing",
         str,
         options=("ax25", "ax25_plain", "usp", "geoscan", "doka", "ax100_asm", "ax100_rs"),
         default="ax25",
+        label="Framing Protocol",
+        help_text="Data framing and error correction protocol",
+        # The form offers these three.
+        value_labels=(
+            ValueLabel(
+                "ax25", "AX.25 (G3RUH)", "Amateur packet radio standard with G3RUH scrambler"
+            ),
+            ValueLabel(
+                "ax25_plain",
+                "AX.25 (no scrambler)",
+                "Amateur packet radio standard without a scrambler",
+            ),
+            ValueLabel("doka", "DOKA (CCSDS)", "CCSDS Reed-Solomon frames (e.g., Chomptt)"),
+        ),
     ),
-    Parameter("differential", bool, default=False),
+    Parameter(
+        "differential",
+        bool,
+        default=False,
+        label="Differential Mode (DBPSK)",
+        help_text="Enable for non-coherent differential BPSK decoding",
+    ),
 )
 
 DECODER = DecoderCapabilities(
     name="bpsk",
+    label="BPSK",
     decoder_class=BPSKDecoder,
     needs_raw_iq=True,  # Works on raw IQ samples
     required_demodulator=None,  # No demodulator needed

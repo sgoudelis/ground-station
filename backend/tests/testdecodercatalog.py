@@ -12,15 +12,16 @@ import socketio
 import uvicorn
 
 from common import auth
-from demodulators.decoderspec import DecoderCapabilities, Parameter
+from demodulators.decoderspec import DecoderCapabilities, Parameter, ValueLabel
 from handlers.socket import register_socketio_handlers
 from pipeline.registries import decoderregistry
 from pipeline.registries.decoderregistry import decoder_registry, load_decoders
 
 
-def _decoder(*parameters, name="beacon"):
+def _decoder(*parameters, name="beacon", label=""):
     return DecoderCapabilities(
         name=name,
+        label=label,
         decoder_class=object,
         needs_raw_iq=True,
         required_demodulator=None,
@@ -53,8 +54,21 @@ def test_a_decoder_is_described_by_its_declaration():
             aliases=("speed",),
             suggestions=(None, 312.5),
             shown_when=("mode", "fast"),
+            label="Beacon Rate",
+            help_text="Symbols per second",
+            value_labels=(ValueLabel(None, "Auto", "From the mode"), ValueLabel(312.5, "312.5 Bd")),
         ),
-        Parameter("word", list, minimum=0, maximum=255, longest=2, default=[18]),
+        Parameter(
+            "word",
+            list,
+            minimum=0,
+            maximum=255,
+            longest=2,
+            default=[18],
+            suggestions=([18], [1, 2]),
+            value_labels=(ValueLabel([1, 2], "Pair"),),
+        ),
+        label="Beacon",
     )
 
     nothing = {
@@ -66,10 +80,14 @@ def test_a_decoder_is_described_by_its_declaration():
         "optional": False,
         "longest": None,
         "shown_when": None,
+        "label": "",
+        "help_text": "",
+        "value_labels": [],
     }
     # The names are the saved ones. The decoder's own setting names stay in the backend.
     assert decoder.describe() == {
         "name": "beacon",
+        "label": "Beacon",
         "description": "A beacon decoder",
         "default_bandwidth": 12500,
         "needs_raw_iq": True,
@@ -91,15 +109,23 @@ def test_a_decoder_is_described_by_its_declaration():
                 "maximum": 9600,
                 "optional": True,
                 "shown_when": {"key": "beacon_mode", "value": "fast"},
+                "label": "Beacon Rate",
+                "help_text": "Symbols per second",
+                "value_labels": [
+                    {"value": None, "label": "Auto", "help_text": "From the mode"},
+                    {"value": 312.5, "label": "312.5 Bd", "help_text": ""},
+                ],
             },
             {
                 **nothing,
                 "key": "beacon_word",
                 "kind": "list",
                 "default": [18],
+                "suggestions": [[18], [1, 2]],
                 "minimum": 0,
                 "maximum": 255,
                 "longest": 2,
+                "value_labels": [{"value": [1, 2], "label": "Pair", "help_text": ""}],
             },
         ],
     }
@@ -246,3 +272,8 @@ def test_each_registered_decoder_keeps_its_declared_values(name, needs_decoder):
         assert sent["options"] == list(parameter.options)
         assert sent["suggestions"] == list(parameter.suggestions)
         assert sent["shown_when"] is None or sent["shown_when"]["key"] in keys
+        assert (sent["label"], sent["help_text"]) == (parameter.label, parameter.help_text)
+        assert [tuple(entry.values()) for entry in sent["value_labels"]] == [
+            tuple(entry) for entry in parameter.value_labels
+        ]
+    assert described["label"] == capabilities.label

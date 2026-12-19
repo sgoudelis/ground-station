@@ -90,6 +90,7 @@ __all__ = [
 # What the decoder registry needs to know about this decoder.
 DECODER = DecoderCapabilities(
     name="gmsk",
+    label="GMSK",
     decoder_class=GMSKDecoder,  # Alias to FSKDecoder
     needs_raw_iq=True,  # Works on raw IQ samples
     required_demodulator=None,  # No demodulator needed
