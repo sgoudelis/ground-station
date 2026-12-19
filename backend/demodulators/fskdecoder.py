@@ -381,7 +381,7 @@ class FSKFlowgraph(gr.top_block):
                 deviation=self.deviation,
                 use_agc=self.use_agc,
                 disable_dc_block=not self.dc_block,
-                syncword_threshold=13,  # For USP deframer
+                syncword_threshold=4,  # For DOKA (CCSDS default), USP and Geoscan set their own
             )
 
             # Create FSK demodulator (GMSK is a type of FSK with Gaussian pulse shaping)
