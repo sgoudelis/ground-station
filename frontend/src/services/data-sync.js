@@ -27,6 +27,7 @@ import { fetchSDRs } from '../components/hardware/sdr-slice.jsx';
 import { fetchSatelliteGroups } from '../components/satellites/groups-slice.jsx';
 import { getTrackingStateFromBackend, getTargetMapSettings } from '../components/target/target-slice.jsx';
 import { fetchTrackerInstances } from '../components/target/tracker-instances-slice.jsx';
+import { fetchDecoderCatalog } from '../components/waterfall/decoder-catalog-slice.js';
 import { getEarthViewMapSettings } from '../components/earthview/earthview-slice.jsx';
 import { fetchScheduledObservations, fetchMonitoredSatellites } from '../components/scheduler/scheduler-slice.jsx';
 import {
@@ -69,6 +70,7 @@ export async function initializeAppData(socket) {
         { name: 'rigs', run: () => store.dispatch(fetchRigs({ socket })) },
         { name: 'rotators', run: () => store.dispatch(fetchRotators({ socket })) },
         { name: 'sdrs', run: () => store.dispatch(fetchSDRs({ socket })) },
+        { name: 'decoder_catalog', run: () => store.dispatch(fetchDecoderCatalog({ socket })) },
         { name: 'satellite_groups', run: () => store.dispatch(fetchSatelliteGroups({ socket })) },
         {
             name: 'tracker_instances',

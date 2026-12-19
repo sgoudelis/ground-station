@@ -1,7 +1,8 @@
 """What a decoder declares about itself, for the decoder registry."""
 
+import json
 from dataclasses import dataclass, field
-from typing import Any, Callable, List, Optional, Set, Tuple, Type
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple, Type
 
 
 @dataclass(frozen=True)
@@ -28,6 +29,26 @@ class Parameter:
     suggestions: Tuple[Any, ...] = field(default=(), compare=False)
     # Show the parameter only when another parameter of the decoder has this value.
     shown_when: Optional[Tuple[str, Any]] = field(default=None, compare=False)
+
+    def describe(self, decoder: str) -> Dict[str, Any]:
+        """What the frontend is told about the parameter, under the names it is saved by."""
+        shown_when = None
+        if self.shown_when:
+            key, value = self.shown_when
+            shown_when = {"key": f"{decoder}_{key}", "value": value}
+        return {
+            "key": f"{decoder}_{self.key}",
+            "kind": self.kind.__name__,
+            "default": self.default,
+            "options": self.options,
+            "suggestions": self.suggestions,
+            "above": self.above,
+            "minimum": self.minimum,
+            "maximum": self.maximum,
+            "optional": self.optional,
+            "longest": self.longest,
+            "shown_when": shown_when,
+        }
 
 
 # Baud rates the packet decoders offer in the settings form.
@@ -102,6 +123,25 @@ class DecoderCapabilities:
             keys.add(parameter.setting or parameter.key)
             keys.update(parameter.aliases)
         return keys
+
+    def describe(self) -> Dict[str, Any]:
+        """What the frontend is told about the decoder, as plain JSON values.
+
+        Raises TypeError or ValueError for a declared value that JSON cannot hold.
+        """
+        description: Dict[str, Any] = json.loads(
+            json.dumps(
+                {
+                    "name": self.name,
+                    "description": self.description,
+                    "default_bandwidth": self.default_bandwidth,
+                    "needs_raw_iq": self.needs_raw_iq,
+                    "parameters": [parameter.describe(self.name) for parameter in self.parameters],
+                },
+                allow_nan=False,
+            )
+        )
+        return description
 
     @property
     def needs_internal_demod(self) -> bool:

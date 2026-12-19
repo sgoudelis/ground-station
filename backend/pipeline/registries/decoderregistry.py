@@ -16,12 +16,16 @@
 
 import importlib
 import logging
-from typing import Dict, List, Optional, Set, Tuple, Type
+import re
+from typing import Any, Dict, List, Optional, Set, Tuple, Type
 
 from demodulators.decoderspec import DecoderCapabilities, Parameter
 
 logger = logging.getLogger("decoder-registry")
 unavailable_decoder_reasons: Dict[str, str] = {}
+
+# The directories in front of a file name, as in "(/app/backend/common/auth.py)".
+_DIRECTORIES = re.compile(r"(?<![\w./-])/(?:[^\s/:'\"()]+/)+")
 
 # The module that declares each decoder as DECODER, next to the decoder's class.
 DECODER_MODULES: Dict[str, str] = {
@@ -42,15 +46,20 @@ def load_decoders(modules: Dict[str, str]) -> Dict[str, DecoderCapabilities]:
     """Import each decoder's module and collect what it declares.
 
     A decoder whose module fails to import is left out, and the reason is kept for the
-    UI, so a missing dependency disables that decoder instead of breaking startup.
+    UI, so a missing dependency disables that decoder instead of breaking startup. So is
+    one whose declaration cannot be sent to the frontend. The log has the full error, and
+    the reason names a file without its directories.
     """
     decoders = {}
     for name, module_name in modules.items():
         try:
-            decoders[name] = importlib.import_module(module_name).DECODER
+            decoder = importlib.import_module(module_name).DECODER
+            decoder.describe()
+            decoders[name] = decoder
         except Exception as error:
             logger.warning("The %s decoder is unavailable: %s", name, error)
-            unavailable_decoder_reasons[name] = f"{type(error).__name__}: {error}"
+            reason = _DIRECTORIES.sub("", str(error))
+            unavailable_decoder_reasons[name] = f"{type(error).__name__}: {reason}"
     return decoders
 
 
@@ -124,6 +133,16 @@ class DecoderRegistry:
     def list_decoders(self) -> List[str]:
         """List all available decoder names"""
         return list(self._decoders.keys())
+
+    def describe_decoders(self) -> Dict[str, List[Dict[str, Any]]]:
+        """What the frontend is told: the loaded decoders, and why the others are missing."""
+        return {
+            "decoders": [caps.describe() for caps in self._decoders.values()],
+            "unavailable": [
+                {"name": name, "reason": reason}
+                for name, reason in unavailable_decoder_reasons.items()
+            ],
+        }
 
     def get_raw_iq_decoder_names(self) -> set:
         """Get set of decoder names that work on raw IQ"""
