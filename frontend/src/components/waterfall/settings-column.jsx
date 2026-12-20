@@ -720,10 +720,11 @@ const WaterfallSettings = forwardRef(function WaterfallSettings({ playbackRemain
             nextSdrSettings.bitpack = Boolean(bitpackSetting?.value);
         }
 
-        if (nextSdrSettings.biasT == null && caps?.bias_t?.supported) {
-            nextSdrSettings.biasT = Boolean(caps?.bias_t?.value);
+        // Bias-T puts a voltage on the antenna port, so only the user switches it on. Some
+        // drivers report it as on although nobody has.
+        if (nextSdrSettings.biasT == null) {
+            nextSdrSettings.biasT = false;
         }
-
         if (nextSdrSettings.tunerAgc == null) {
             nextSdrSettings.tunerAgc = false;
         }

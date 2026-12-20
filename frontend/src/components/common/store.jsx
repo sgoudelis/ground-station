@@ -21,7 +21,7 @@
 
 import {combineReducers, configureStore} from '@reduxjs/toolkit';
 import hardwareControlReducer from '../hardware/control-slice.js';
-import { createTransform, persistStore, persistReducer } from "redux-persist";
+import { createMigrate, createTransform, persistStore, persistReducer } from "redux-persist";
 import storageEngine from "redux-persist/lib/storage";
 import rigsReducer from '../hardware/rig-slice.jsx';
 import rotatorsReducer from '../hardware/rotator-slice.jsx';
@@ -61,9 +61,22 @@ import backendSyncMiddleware from '../waterfall/vfo-marker/vfo-middleware.jsx';
 const storage = storageEngine?.default ?? storageEngine;
 
 
+// Bias-T used to be saved as on when a SoapySDR driver reported it so, although nobody had
+// switched it on. Switch it off once. Receivers without gain stages never had that problem,
+// so an RTL-SDR that powers an amplifier keeps its setting.
+const switchOffReportedBiasT = (state) => ({
+    ...state,
+    sdrSettingsById: Object.fromEntries(Object.entries(state.sdrSettingsById ?? {}).map(([id, saved]) => {
+        const hasGainStages = Object.keys(saved.draft.gains ?? {}).length > 0;
+        return [id, hasGainStages ? { ...saved, draft: { ...saved.draft, biasT: false } } : saved];
+    })),
+});
+
 // Persist the browser's FFT target preference alongside other waterfall settings.
 const waterfallPersistConfig = {
     key: 'waterfall',
+    version: 1,
+    migrate: createMigrate({ 1: switchOffReportedBiasT }),
     storage,
     whitelist: ['centerFrequency', 'colorMap', 'dbRange', 'gain', 'sampleRate', 'showRightSideWaterFallAccessories',
         'showLeftSideWaterFallAccessories', 'selectedAntenna', 'selectedSDRId', 'selectedOffsetMode',
