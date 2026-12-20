@@ -358,10 +358,11 @@ def rtlsdr_worker_process(
         # here. rtl_tcp keeps them from the previous connection, so a switch that
         # is off is sent as well.
         tuner_agc = bool(config.get("tuner_agc", False))
+        # On the usual R820T and R828D tuners, librtlsdr sets the gain to 0 dB when it
+        # switches to manual gain. So the gain comes after the gain mode.
+        sdr.set_manual_gain_enabled(not tuner_agc)
         if not tuner_agc:
             sdr.gain = config.get("gain", 25.4)
-        # Setting a gain turns the tuner AGC off, so the gain mode comes after it.
-        sdr.set_manual_gain_enabled(not tuner_agc)
         sdr.set_agc_mode(bool(config.get("rtl_agc", False)))
         sdr.set_bias_tee(bool(config.get("bias_t", False)))
 
