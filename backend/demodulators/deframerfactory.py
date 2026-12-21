@@ -68,6 +68,16 @@ def create_fsk_deframer(
     return deframer, "AX25(G3RUH)"
 
 
+def bpsk_sign_matters(framing: str) -> bool:
+    """Tell whether the BPSK deframer of a framing reads a bit from the sign of its symbol.
+
+    The carrier loop of a BPSK receiver locks at one of two phases half a cycle apart, and
+    at the second one every symbol comes out inverted. AX.25 is sent NRZI, where a bit is a
+    change of level or none, so it reads the same either way. The CCSDS sync marker does not.
+    """
+    return framing == FramingType.DOKA
+
+
 def create_bpsk_deframer(framing: str, options: Any) -> Tuple[Any, str]:
     """Create BPSK deframer block and human-readable frame info."""
     if framing == FramingType.DOKA:
