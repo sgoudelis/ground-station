@@ -35,6 +35,7 @@ from constants import FramingType  # noqa: E402
 from demodulators.basedecoderprocess import BaseDecoderProcess  # noqa: E402
 from demodulators.decoderspec import DecoderCapabilities, Parameter  # noqa: E402
 from demodulators.dsp import Decimator, Mixer, OverlapRepeats  # noqa: E402
+from demodulators.hierblocks import recorded_message_edges, release_hier_blocks  # noqa: E402
 from pipeline.config.packetconfig import PacketConfig  # noqa: E402
 from telemetry.parser import TelemetryParser  # noqa: E402
 
@@ -198,6 +199,7 @@ class APRSFlowgraph(gr.top_block):
         """
         packets = []
         completed = False
+        message_edges: list = []
         top_block = None
         try:
             top_block = gr.top_block("APRS Batch Processor")
@@ -220,7 +222,8 @@ class APRSFlowgraph(gr.top_block):
                 options=options,
             )
             # Bell 202 APRS uses NRZI AX.25 without the G3RUH scrambler.
-            deframer = ax25_deframer(g3ruh_scrambler=False, options=options)
+            with recorded_message_edges(message_edges):
+                deframer = ax25_deframer(g3ruh_scrambler=False, options=options)
             message_handler = APRSMessageHandler(
                 lambda packet, callsigns: packets.append((packet, callsigns))
             )
@@ -253,6 +256,7 @@ class APRSFlowgraph(gr.top_block):
                     top_block.stop()
                     top_block.wait()
                     top_block.disconnect_all()
+                    release_hier_blocks(message_edges)
                 except Exception:
                     pass
             if top_block is not None:

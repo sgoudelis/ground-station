@@ -103,6 +103,7 @@ from demodulators.decoderspec import (  # noqa: E402
 )
 from demodulators.deframerfactory import create_bpsk_deframer  # noqa: E402
 from demodulators.dsp import Decimator, Mixer, OverlapRepeats  # noqa: E402
+from demodulators.hierblocks import recorded_message_edges, release_hier_blocks  # noqa: E402
 from pipeline.config.packetconfig import PacketConfig  # noqa: E402
 from telemetry.parser import TelemetryParser  # noqa: E402
 
@@ -386,6 +387,7 @@ class BPSKFlowgraph(gr.top_block):
         """
         packets = []
         completed = False
+        message_edges: list = []
         tb = None
         try:
             # Create a NEW flowgraph for each batch to avoid connection conflicts
@@ -422,7 +424,8 @@ class BPSKFlowgraph(gr.top_block):
                 options=options,
             )
 
-            deframer, frame_info = create_bpsk_deframer(self.framing, options)
+            with recorded_message_edges(message_edges):
+                deframer, frame_info = create_bpsk_deframer(self.framing, options)
 
             logger.info(
                 f"{label} | "
@@ -468,6 +471,7 @@ class BPSKFlowgraph(gr.top_block):
                 # Disconnect all blocks
                 try:
                     tb.disconnect_all()
+                    release_hier_blocks(message_edges)
                 except Exception:
                     pass
 
