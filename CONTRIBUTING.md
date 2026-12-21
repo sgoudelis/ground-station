@@ -13,6 +13,15 @@ Thank you for your interest in contributing to Ground Station! We welcome all co
 *   **Python:** We use the [PEP 8](https://www.python.org/dev/peps/pep-0008/) coding style for Python code.
 *   **JavaScript:** We use the [Prettier](https://prettier.io/) code formatter for JavaScript code.
 
+## GitHub Actions workflows
+
+The actions used in `.github/workflows/` are locked in `.github/workflows/actions.lock`, GitHub's [workflow dependency lockfile](https://docs.github.com/en/actions/concepts/security/workflow-dependency-lockfiles). After adding a workflow or changing a `uses:` line, regenerate it at the repository root with the [`gh actions-lock` extension](https://docs.github.com/en/actions/how-tos/secure-your-work/lock-workflow-dependencies) of the GitHub CLI and commit it with the change. `--no-narrow` keeps the commit pins in the workflow files as written:
+
+```bash
+gh extension install github/gh-actions-lock   # once
+gh actions-lock --no-narrow
+```
+
 ## Contributor License Agreement (CLA)
 
 All code contributions must be covered by this repository's CLA:
