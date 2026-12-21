@@ -17,9 +17,12 @@ jobs:
       packages: read
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
+          # The later steps only read the local history and tags, and the release
+          # action takes its token as an input, so git config does not keep it.
+          persist-credentials: false
 
       - name: Extract version information
         id: version
@@ -66,7 +69,7 @@ jobs:
           fi
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v1
+        uses: softprops/action-gh-release@de2c0eb89ae2a093876385947365aca7b0e5f844 # v1
         with:
           generate_release_notes: true
           body: |

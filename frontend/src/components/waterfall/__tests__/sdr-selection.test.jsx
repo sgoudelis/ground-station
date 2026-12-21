@@ -258,6 +258,24 @@ it('sends an unset antenna when switching devices and offers only the new SDR po
     expect(screen.queryByRole('option', { name: 'ANT-A' })).not.toBeInTheDocument();
 });
 
+it('leaves Bias-T off for a receiver whose driver reports it as on', async () => {
+    const emit = socket.emit.getMockImplementation();
+    socket.emit.mockImplementation((event, request, callback) => {
+        if (request.cmd !== 'get-sdr-parameters') return emit(event, request, callback);
+        return callback({ success: true, data: { ...parameters('TX/RX'), has_bias_t: true, capabilities: {
+            bias_t: { supported: true, keys: ['bias_tx'], value: true },
+        } } });
+    });
+    const { store, ref } = receiver();
+    await act(async () => { await ref.current.handleSDRChange('sdr-b'); });
+
+    expect(screen.getByRole('switch', { name: 'Enable Bias T' })).not.toBeChecked();
+    // Starting the stream sends this draft.
+    expect(store.getState().waterfall.sdrSettingsById['sdr-b'].draft.biasT).toBe(false);
+    const configuration = socket.emit.mock.calls.find(([, request]) => request.cmd === 'sdr.configure-sdr')[1];
+    expect(configuration.data).toMatchObject({ biasT: false, sdrSettings: { biasT: false } });
+});
+
 it('preserves a supported antenna when reloading parameters for the selected SDR', async () => {
     const { store } = receiver();
     await act(async () => {
