@@ -68,6 +68,23 @@ it('shows actual gain mismatches and unavailable AGC without replacing requested
     expect(reducer(measured, updateSDRConfig({ sdr_id: 'radio', receiver_status: null })).sdrReceiverById.radio).toBeNull();
 });
 
+describe('sample rate in the hardware readback', () => {
+    const lime = { type: 'soapysdrlocal', driver: 'lime' };
+    const row = (reported, requested) => {
+        render(<ReceiverStatus status={{ sample_rate: reported }} device={lime} sampleRate={requested} settings={{}} />);
+        return within(screen.getByLabelText('Hardware readback')).getByText('Sample Rate').nextSibling.textContent;
+    };
+
+    it('does not warn about a rate a fraction of a hertz off the request', () => {
+        // What a LimeSDR Mini reports for a request of 2000000.
+        expect(row(1999999.9925494194, 2000000)).toBe('1.999999993 MHz');
+    });
+
+    it('still warns about a rate the receiver could not make', () => {
+        expect(row(7692307.692307692, 8000000)).toBe('7.692307692 MHz (requested: 8000000)');
+    });
+});
+
 describe('gain stages in the hardware readback', () => {
     const rsp = { type: 'soapysdrlocal', driver: 'sdrplay' };
     const measured = { gain_db: 25, gains: { IFGR: 40, RFGR: 5 }, agc: false };

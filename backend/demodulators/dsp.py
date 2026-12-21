@@ -19,12 +19,57 @@ This module imports only the standard library, numpy and scipy, nothing else fro
 backend, so a decoder kept outside this repository can use it as well.
 """
 
+from collections import Counter
 from fractions import Fraction
 
 import numpy as np
 from scipy import signal
 
 TWO_PI = 2.0 * np.pi
+
+
+class OverlapRepeats:
+    """Tell the packets a batch decoded again from the samples it shares with the last one.
+
+    A decoder that starts each batch with the end of the previous one decodes a frame in
+    those shared samples in both batches. The bytes alone cannot tell that frame from one
+    the transmitter sent again, so the samples decide. A packet is a repeat only if the
+    previous batch decoded the same bytes and the shared samples, decoded on their own,
+    yield them too. Each packet the shared samples yield accounts for one repeat, and never
+    for more of them than the previous batch decoded.
+
+    The shared samples are decoded only for a batch that has a packet the previous batch
+    decoded as well. A packet that this second decode does not yield is kept.
+    """
+
+    def __init__(self):
+        self._previous: Counter = Counter()
+
+    def new_packets(self, packets, shared_samples, decode):
+        """Return the packets of a batch that are not repeats, in the order they were decoded.
+
+        Args:
+            packets: The packets the batch decoded, in order, each a tuple that starts with
+                the payload.
+            shared_samples: The samples at the start of the batch that the previous batch
+                ended with.
+            decode: Called with ``shared_samples`` when one of the payloads was in the
+                previous batch too. Returns the packets those samples yield.
+        """
+        payloads = [bytes(packet[0]) for packet in packets]
+        repeats: Counter = Counter()
+        if len(shared_samples) and any(payload in self._previous for payload in payloads):
+            shared = Counter(bytes(packet[0]) for packet in decode(shared_samples))
+            repeats = shared & self._previous
+        # A repeat counts as decoded here too, for the batch after this one may hold it again.
+        self._previous = Counter(payloads)
+        new = []
+        for packet, payload in zip(packets, payloads):
+            if repeats[payload]:
+                repeats[payload] -= 1
+            else:
+                new.append(packet)
+        return new
 
 
 class Mixer:

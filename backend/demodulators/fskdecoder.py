@@ -35,6 +35,10 @@
 #
 # 2. BATCHED PROCESSING WITH FRESH FLOWGRAPHS (same as BPSK decoder):
 #    - Processes samples in configurable batches (default 5.0 seconds via batch_interval parameter)
+#    - Each batch starts with the last BATCH_OVERLAP_SYMBOLS symbols of the previous one, so a
+#      frame cut by a batch boundary still decodes whole in one batch
+#    - A frame in those shared symbols decodes in both batches and is forwarded once. To tell
+#      it from the same packet sent again, the shared symbols are decoded on their own
 #    - Creates a NEW gr.top_block for each batch to avoid GNU Radio 3.10 reconnection issues
 #    - Aggressive cleanup in finally block prevents shared memory exhaustion
 #
@@ -99,9 +103,15 @@ from demodulators.decoderspec import (  # noqa: E402
     fsk_bandwidth,
 )
 from demodulators.deframerfactory import create_fsk_deframer  # noqa: E402
-from demodulators.dsp import Decimator, Mixer  # noqa: E402
+from demodulators.dsp import Decimator, Mixer, OverlapRepeats  # noqa: E402
 from pipeline.config.packetconfig import PacketConfig  # noqa: E402
 from telemetry.parser import TelemetryParser  # noqa: E402
+
+# Symbols each batch shares with the one before it, so that a frame cut by a batch boundary
+# decodes whole in the next batch. It covers the longest frame (a USP frame is 4208 symbols
+# with its sync word) plus the settling the demodulator needs: about 120 symbols before the
+# frame and about 85 after it. 4800 symbols are 0.5 s at 9600 baud and 4 s at 1200 baud.
+BATCH_OVERLAP_SYMBOLS = 4800
 
 
 class DecoderStatus(Enum):
@@ -243,6 +253,13 @@ class FSKFlowgraph(gr.top_block):
         self.sample_lock = multiprocessing.Lock()
         self.current_mode = "decoding"  # Track current mode
 
+        # A batch runs once batch_interval seconds of new samples follow the tail kept from the
+        # previous batch, and keeps the last overlap_samples as the start of the next one.
+        self.batch_samples = int(sample_rate * batch_interval)
+        self.overlap_samples = int(BATCH_OVERLAP_SYMBOLS * sample_rate / baudrate)
+        self.kept_samples = 0
+        self.repeats = OverlapRepeats()
+
         # Flow rate tracking
         self.last_batch_time = time.time()
         self.last_batch_samples = 0
@@ -273,10 +290,8 @@ class FSKFlowgraph(gr.top_block):
             self.batch_vfo_center = vfo_center
             self.batch_vfo_bandwidth = vfo_bandwidth
 
-            # Process when we have enough samples (batch_interval seconds worth)
-            min_process_samples = int(self.sample_rate * self.batch_interval)
-
-            if buffer_size >= min_process_samples:
+            # Process when batch_interval seconds of samples follow the kept tail
+            if buffer_size - self.kept_samples >= self.batch_samples:
                 should_process = True
             elif self.current_mode != "decoding":
                 # Transition back to decoding mode (accumulating samples)
@@ -294,26 +309,62 @@ class FSKFlowgraph(gr.top_block):
 
             self._process_buffer()
 
-    def _process_buffer(self):
-        """Process accumulated samples through the flowgraph"""
+    def _process_buffer(self, keep_tail=True):
+        """Process accumulated samples through the flowgraph
+
+        Args:
+            keep_tail: Keep the last overlap_samples as the start of the next batch
+        """
         # Copy buffer outside the lock to allow incoming samples to continue
         with self.sample_lock:
             if len(self.sample_buffer) == 0:
                 return
             samples_to_process = self.sample_buffer.copy()
-            # Clear the buffer completely - no tail overlap to avoid duplicate decodes
-            self.sample_buffer = np.array([], dtype=np.complex64)
+            batch_size = len(samples_to_process)
+            samples_count = batch_size - self.kept_samples
+            # The previous batch ended with these samples, and decoded the frames in them.
+            shared_samples = samples_to_process[: self.kept_samples]
+            # Keep the end of this batch as the start of the next one, so that a frame cut by
+            # the boundary decodes whole there.
+            self.kept_samples = min(self.overlap_samples, batch_size) if keep_tail else 0
+            self.sample_buffer = samples_to_process[batch_size - self.kept_samples :]
 
         # Calculate flow rate (samples per second)
         current_time = time.time()
         time_elapsed = current_time - self.last_batch_time
-        samples_count = len(samples_to_process)
         flow_rate_sps = samples_count / time_elapsed if time_elapsed > 0 else 0
 
         # Update tracking variables for next batch
         self.last_batch_time = current_time
         self.last_batch_samples = samples_count
 
+        packets, completed = self._decode(
+            samples_to_process,
+            f"Batch: {batch_size} samp ({time_elapsed:.1f}s, {flow_rate_sps/1e3:.1f}kS/s)",
+        )
+        if not completed:
+            # Clear buffer on error to avoid repeated failures
+            with self.sample_lock:
+                self.sample_buffer = np.array([], dtype=np.complex64)
+                self.kept_samples = 0
+        new_packets = self.repeats.new_packets(packets, shared_samples, self._decode_shared)
+        for payload, callsigns in new_packets:
+            self.callback(payload, callsigns)
+
+    def _decode_shared(self, samples):
+        """Decode the samples a batch shares with the previous one, to tell its repeats"""
+        packets, completed = self._decode(samples, f"Overlap: {len(samples)} samp")
+        # A run that failed tells nothing, and then every packet of the batch is forwarded.
+        return packets if completed else []
+
+    def _decode(self, samples_to_process, label):
+        """Run samples through a new flowgraph
+
+        Returns:
+            The packets decoded, each as (payload, callsigns), and whether the run completed
+        """
+        packets = []
+        completed = False
         tb = None
         try:
             # Create a NEW flowgraph for each batch to avoid connection conflicts
@@ -332,7 +383,7 @@ class FSKFlowgraph(gr.top_block):
                 deviation=self.deviation,
                 use_agc=self.use_agc,
                 disable_dc_block=not self.dc_block,
-                syncword_threshold=13,  # For USP deframer
+                syncword_threshold=4,  # For DOKA (CCSDS default), USP and Geoscan set their own
             )
 
             # Create FSK demodulator (GMSK is a type of FSK with Gaussian pulse shaping)
@@ -356,12 +407,16 @@ class FSKFlowgraph(gr.top_block):
             )
 
             self.logger.info(
-                f"Batch: {len(samples_to_process)} samp ({time_elapsed:.1f}s, {flow_rate_sps/1e3:.1f}kS/s) | "
+                f"{label} | "
                 f"FSK: {self.baudrate}bd, {self.sample_rate:.0f}sps, dev={self.deviation} | "
                 f"Frame: {frame_info} | VFO: {self.batch_vfo_center:.0f}Hz, BW={self.batch_vfo_bandwidth:.0f}Hz"
             )
             # Create message handler for this batch
-            msg_handler = FSKMessageHandler(self.callback, logger=self.logger, framing=self.framing)
+            msg_handler = FSKMessageHandler(
+                lambda payload, callsigns: packets.append((payload, callsigns)),
+                logger=self.logger,
+                framing=self.framing,
+            )
 
             # Build flowgraph
             tb.connect(source, demod, deframer)
@@ -376,13 +431,11 @@ class FSKFlowgraph(gr.top_block):
                 tb.stop()
             except Exception:
                 pass
+            completed = True
 
         except Exception as e:
             self.logger.error(f"Error processing buffer: {e}")
             traceback.print_exc()
-            # Clear buffer on error to avoid repeated failures
-            with self.sample_lock:
-                self.sample_buffer = np.array([], dtype=np.complex64)
         finally:
             # Explicit cleanup to prevent shared memory leaks
             if "tb" in locals() and tb is not None:
@@ -419,14 +472,15 @@ class FSKFlowgraph(gr.top_block):
                 # GNU Radio 3.10+ has issues with rapid flowgraph creation/destruction
                 # Reduced from 0.1s to 0.02s for better throughput
                 time.sleep(0.02)
+        return packets, completed
 
     def flush_buffer(self):
-        """Process any remaining samples in the buffer"""
+        """Process the samples that arrived after the last batch, then keep no tail"""
         should_process = False
         buffer_size = 0
         with self.sample_lock:
-            if len(self.sample_buffer) > 0:
-                buffer_size = len(self.sample_buffer)
+            if len(self.sample_buffer) > self.kept_samples:
+                buffer_size = len(self.sample_buffer) - self.kept_samples
                 should_process = True
         # CRITICAL: Call _process_buffer() OUTSIDE the lock to avoid blocking the entire app.
         # _process_buffer() runs GNU Radio flowgraph synchronously (tb.wait()) and sleeps 100ms,
@@ -435,7 +489,7 @@ class FSKFlowgraph(gr.top_block):
             self.logger.info(
                 f"Flushing {buffer_size} remaining samples from FSK flowgraph ({self.modulation_subtype})"
             )
-            self._process_buffer()
+            self._process_buffer(keep_tail=False)
 
 
 class FSKDecoder(BaseDecoderProcess):
