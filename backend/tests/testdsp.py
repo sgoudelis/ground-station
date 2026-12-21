@@ -17,7 +17,14 @@ import pytest
 from scipy import signal
 
 import demodulators.dsp
-from demodulators.dsp import Decimator, IIRDecimator, Mixer, anti_alias_taps
+from demodulators.dsp import (
+    Decimator,
+    FilterBank,
+    IIRDecimator,
+    Mixer,
+    StreamResampler,
+    anti_alias_taps,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -260,6 +267,25 @@ def test_every_product_is_a_small_real_matrix_product(monkeypatch, tap_count, fa
         assert rows * width * columns <= max(Decimator.PRODUCT_TERMS, 4 * factor)
 
 
+@pytest.mark.parametrize(
+    "input_rate, output_rate",
+    [(20_000_000, 2_400_000), (12_500_000, 2_400_000), (20_000_000, 48_000), (65_000, 32_000)],
+)
+def test_resampling_uses_small_real_matrix_products_too(monkeypatch, input_rate, output_rate):
+    resampler = StreamResampler(input_rate, output_rate)
+    samples = noise(300_000)
+    recorded = record_products(monkeypatch)
+
+    resampler.process(samples)
+    resampler.process(samples[:1])
+
+    assert recorded
+    for rows, width, columns, _ in recorded:
+        assert width == resampler.down
+        assert rows >= 2 and columns >= 2
+        assert rows * width * columns <= FilterBank.PRODUCT_TERMS
+
+
 def test_the_input_rows_left_over_get_one_more_product(monkeypatch):
     # 101 taps at a factor of 5 are 21 matrix rows, multiplied by 624 input rows at a time.
     decimator = Decimator(signal.firwin(101, 0.1), 5)
@@ -284,6 +310,50 @@ def test_a_block_is_bounded_by_its_input_and_by_its_products(
     block = getattr(Decimator, bound) // per_kept_sample
 
     assert Decimator(np.ones(tap_count), factor)._block == block
+
+
+@pytest.mark.parametrize("limits", [{}, {"BLOCK_SAMPLES": 1000}, {"PRODUCT_TERMS": 600}])
+@pytest.mark.parametrize("filters, tap_count, factor", [(1, 40, 7), (3, 167, 25), (5, 30, 64)])
+def test_a_bank_gives_the_outputs_of_all_its_filters(
+    monkeypatch, limits, filters, tap_count, factor
+):
+    for name, value in limits.items():
+        monkeypatch.setattr(FilterBank, name, value)
+    taps = np.random.default_rng(5).standard_normal((filters, tap_count))
+    samples = noise(9000)
+    count = len(samples) // factor + 12
+    bank = FilterBank(taps, factor)
+    # New memory is often zero by chance. Here it never is.
+    monkeypatch.setattr(np, "empty", lambda shape, dtype: np.full(shape, 1e6, dtype))
+
+    # From the first sample to some blocks after the last one.
+    outputs = bank.filter(samples, 0, count)
+
+    assert outputs.shape == (count, filters)
+    assert outputs.dtype == np.complex64
+    followed = np.concatenate((samples, np.zeros(count * factor - len(samples))))
+    expected = np.stack([signal.lfilter(row, 1, followed)[::factor] for row in taps], axis=1)
+    np.testing.assert_allclose(outputs, expected, rtol=0, atol=1e-5 * np.max(np.abs(expected)))
+
+
+@pytest.mark.parametrize("limits", [{}, {"BLOCK_SAMPLES": 100}])
+@pytest.mark.parametrize("first", [-100_000, -400, -3, 2990, 100_000])
+def test_samples_before_and_after_the_data_count_as_zero(monkeypatch, limits, first):
+    for name, value in limits.items():
+        monkeypatch.setattr(FilterBank, name, value)
+    taps = np.random.default_rng(5).standard_normal((2, 40))
+    samples = noise(3000)
+    bank = FilterBank(taps, 7)
+    monkeypatch.setattr(np, "empty", lambda shape, dtype: np.full(shape, 1e6, dtype))
+
+    outputs = bank.filter(samples, first, 50)
+
+    # The same stream with 100,000 zeros on each side of it.
+    padded = np.concatenate((np.zeros(100_000), samples, np.zeros(101_000)))
+    expected = np.stack(
+        [signal.lfilter(row, 1, padded)[100_000 + first :: 7][:50] for row in taps], axis=1
+    )
+    np.testing.assert_allclose(outputs, expected, rtol=0, atol=1e-5)
 
 
 def test_a_block_holds_at_least_one_kept_sample(monkeypatch):
