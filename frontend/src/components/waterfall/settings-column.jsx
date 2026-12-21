@@ -720,10 +720,11 @@ const WaterfallSettings = forwardRef(function WaterfallSettings({ playbackRemain
             nextSdrSettings.bitpack = Boolean(bitpackSetting?.value);
         }
 
-        if (nextSdrSettings.biasT == null && caps?.bias_t?.supported) {
-            nextSdrSettings.biasT = Boolean(caps?.bias_t?.value);
+        // Bias-T puts a voltage on the antenna port, so only the user switches it on. Some
+        // drivers report it as on although nobody has.
+        if (nextSdrSettings.biasT == null) {
+            nextSdrSettings.biasT = false;
         }
-
         if (nextSdrSettings.tunerAgc == null) {
             nextSdrSettings.tunerAgc = false;
         }
@@ -1226,12 +1227,17 @@ const WaterfallSettings = forwardRef(function WaterfallSettings({ playbackRemain
 
     const handleVFOActiveChange = useCallback((vfoNumber, isActive) => {
         if (isActive) {
+            // Opening a tab selects its VFO. The tab that is open when the page loads was
+            // never opened, so the VFO activated from it would stay unselected.
+            if (store.getState().vfo.selectedVFO !== vfoNumber) {
+                dispatch(setSelectedVFO(vfoNumber));
+            }
             dispatch(setVfoActive(vfoNumber));
             warnGnssSetup(vfoNumber);
         } else {
             dispatch(setVfoInactive(vfoNumber));
         }
-    }, [dispatch, warnGnssSetup]);
+    }, [dispatch, store, warnGnssSetup]);
 
     const wasStreamingForGnssRef = useRef(isStreaming);
     useEffect(() => {
