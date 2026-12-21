@@ -3,7 +3,7 @@ import { Box, FormHelperText, Typography } from '@mui/material';
 import { useTranslation } from 'react-i18next';
 import {
     formatSdrGainElement, formatSdrRate, getSdrGainElementLabel, getSdrGainLabel, getSdrSetting,
-    isSdrplayDevice,
+    isSameSdrRate, isSdrplayDevice,
 } from '../common/sdr-parameters.js';
 
 export default function ReceiverStatus({ status, device, gain, sampleRate, antenna, settings }) {
@@ -30,7 +30,7 @@ export default function ReceiverStatus({ status, device, gain, sampleRate, anten
         [t('sdr.antenna'), status.antenna || unknown, status.antenna, antenna],
         [t('sdr.if_bandwidth'), status.bandwidth_hz > 0 ? formatSdrRate(status.bandwidth_hz) : unknown],
         [t('sdr.sample_rate'), status.sample_rate > 0 ? formatSdrRate(status.sample_rate) : unknown,
-            status.sample_rate, sampleRate],
+            status.sample_rate, isSameSdrRate(status.sample_rate, sampleRate) ? null : sampleRate],
         [t('sdr.gain_control'), status.agc == null ? unknown
             : t(status.agc ? 'sdr.gain_automatic' : 'sdr.gain_manual')],
         [t('settings_sdr.clock_source'), status.clock_source || unknown, status.clock_source,

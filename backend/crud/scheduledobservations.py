@@ -282,7 +282,9 @@ async def add_scheduled_observation(session: AsyncSession, data: dict) -> dict:
         return {"success": False, "error": str(e)}
 
 
-async def edit_scheduled_observation(session: AsyncSession, data: dict) -> dict:
+async def edit_scheduled_observation(
+    session: AsyncSession, data: dict, *, expected_status: Optional[str] = None
+) -> dict:
     """
     Edit an existing scheduled observation record.
     """
@@ -303,11 +305,20 @@ async def edit_scheduled_observation(session: AsyncSession, data: dict) -> dict:
             .values(**db_data)
             .returning(ScheduledObservations)
         )
+        if expected_status is not None:
+            # A lifecycle transition can commit while the editor recalculates timing.
+            # Reject the entire edit rather than overwrite that transition or its config.
+            stmt = stmt.where(ScheduledObservations.status == expected_status)
         result = await session.execute(stmt)
         await session.commit()
 
         updated_observation = result.scalar_one_or_none()
         if not updated_observation:
+            if expected_status is not None:
+                return {
+                    "success": False,
+                    "error": "Observation changed or no longer exists. Reload before saving.",
+                }
             return {"success": False, "error": f"Observation not found: {observation_id}"}
         public_events.observations_changed(observation_id)
 

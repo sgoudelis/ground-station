@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
     formatSdrGain, getSdrBandwidthOptions, getSdrCaptureBandwidth, getSdrSetting,
-    isSdrBandwidthUnavailable, normalizeSdrGain, setSdrSetting,
+    isSameSdrRate, isSdrBandwidthUnavailable, normalizeSdrGain, setSdrSetting,
 } from './sdr-parameters.js';
 
 const capabilities = {
@@ -63,5 +63,33 @@ describe('formatSdrGain', () => {
         [undefined, 8, '', '8dB'],
     ])('formats %j gain %j', (device, gain, space, text) => {
         expect(formatSdrGain(device, gain, space)).toBe(text);
+    });
+});
+
+describe('isSameSdrRate', () => {
+    // The first five were read back from a LimeSDR Mini after requesting the second value.
+    it.each([
+        [99999.99874516537, 100000],
+        [499999.9858831104, 500000],
+        [1999999.9925494194, 2000000],
+        [16999999.68210856, 17000000],
+        [30719999.73720974, 30720000],
+        [2500000, 2500000],
+        [2000000.5, '2000000'],
+    ])('takes %j as the requested %j', (reported, requested) => {
+        expect(isSameSdrRate(reported, requested)).toBe(true);
+    });
+
+    it.each([
+        [4000000, 2000000],
+        [2000000, 4000000],
+        [2000003, 2000000],
+        [1999997, 2000000],
+        [null, 2000000],
+        [undefined, 2000000],
+        [2000000, 'none'],
+        [2000000, undefined],
+    ])('tells %j from the requested %j', (reported, requested) => {
+        expect(isSameSdrRate(reported, requested)).toBe(false);
     });
 });
