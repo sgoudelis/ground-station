@@ -3,6 +3,9 @@
 # Docs: https://gh.io/actions-lockfile
 version: 'v0.0.3'
 workflows:
+    '.github/workflows/actions-lock.yml':
+        - 'actions/checkout@11d5960a326750d5838078e36cf38b85af677262'
+        - 'github/gh-actions-lock@5fa07d19c267d19e29f4341f10fdf7f516375038'
     '.github/workflows/cla.yml':
         - 'contributor-assistant/github-action@ca4a40a7d1004f18d9960b404b97e5f30a505a08'
     '.github/workflows/release-from-images.yml':
@@ -51,6 +54,11 @@ dependencies:
         commit: 'sha1-8d2750c68a42422c14e847fe6c8ac0403b4cbd6f'
         owner_id: 5429470
         repo_id: 288485773
+    'github/gh-actions-lock@5fa07d19c267d19e29f4341f10fdf7f516375038':
+        ref: 'verify/v0.5.1'
+        commit: 'sha1-5fa07d19c267d19e29f4341f10fdf7f516375038'
+        owner_id: 9919
+        repo_id: 1217640442
     'softprops/action-gh-release@de2c0eb89ae2a093876385947365aca7b0e5f844':
         ref: 'v0.1.15'
         commit: 'sha1-de2c0eb89ae2a093876385947365aca7b0e5f844'
