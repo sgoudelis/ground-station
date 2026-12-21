@@ -726,12 +726,13 @@ def test_worker_reads_rtl_tcp_without_the_usb_reader(monkeypatch):
 @pytest.mark.parametrize(
     "switches, expected",
     [
-        # pyrtlsdr turns the tuner AGC off before it sets a gain.
-        ({}, [("gain mode", 1), ("gain", 254), ("gain mode", 1), ("rtl agc", 0), ("bias tee", 0)]),
+        # Switching to manual gain sets the gain to 0 dB, so the chosen gain has to come last.
+        # pyrtlsdr switches once more by itself before it sets a gain.
+        ({}, [("gain mode", 1), ("gain mode", 1), ("gain", 254), ("rtl agc", 0), ("bias tee", 0)]),
         ({"tuner_agc": True}, [("gain mode", 0), ("rtl agc", 0), ("bias tee", 0)]),
         (
             {"rtl_agc": True, "bias_t": True},
-            [("gain mode", 1), ("gain", 254), ("gain mode", 1), ("rtl agc", 1), ("bias tee", 1)],
+            [("gain mode", 1), ("gain mode", 1), ("gain", 254), ("rtl agc", 1), ("bias tee", 1)],
         ),
     ],
 )
@@ -777,8 +778,9 @@ def test_usb_worker_starts_with_the_chosen_switches(monkeypatch, switches, expec
 @pytest.mark.parametrize(
     "switches, expected",
     [
-        # rtl_tcp keeps every switch from the previous connection, so all are sent.
-        ({}, [(0x04, 254), (0x03, 1), (0x08, 0), (0x0E, 0)]),
+        # rtl_tcp keeps every switch from the previous connection, so all are sent. Switching to
+        # manual gain sets the gain to 0 dB there as well.
+        ({}, [(0x03, 1), (0x04, 254), (0x08, 0), (0x0E, 0)]),
         ({"tuner_agc": True, "rtl_agc": True, "bias_t": True}, [(0x03, 0), (0x08, 1), (0x0E, 1)]),
     ],
 )
