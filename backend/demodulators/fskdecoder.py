@@ -137,6 +137,17 @@ class FSKMessageHandler(gr.basic_block):
         self.set_msg_handler(gr.pmt.intern("in"), self.handle_msg)
         self.packets_decoded = 0
 
+    def handle_remaining(self):
+        """Handle the messages that came in after the handler had stopped
+
+        The handler stops when the first chain of the deframer that feeds it is done. The
+        CCSDS concatenated deframer has two, and a frame the second one was still decoding
+        arrives after that. Call this once the flowgraph has finished.
+        """
+        port = gr.pmt.intern("in")
+        while (msg := self.to_basic_block().delete_head_nowait(port)) is not None:
+            self.handle_msg(msg)
+
     def handle_msg(self, msg):
         """Handle incoming PDU messages from HDLC deframer"""
         try:
@@ -426,6 +437,7 @@ class FSKFlowgraph(gr.top_block):
             # Run the flowgraph
             tb.start()
             tb.wait()
+            msg_handler.handle_remaining()
 
             # Explicitly stop
             try:
