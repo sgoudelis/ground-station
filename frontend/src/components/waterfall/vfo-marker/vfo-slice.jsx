@@ -210,7 +210,6 @@ export const vfoSlice = createSlice({
                     duration: Math.floor(observation.audio_recording_durations?.[number] || 0),
                 };
                 if (vfo.selected) state.selectedVFO = number;
-                if (vfo.active) state.streamingVFOs.push(number);
             }
             state.selectedVFOTab = Math.max(0, (state.selectedVFO || 1) - 1);
         },
