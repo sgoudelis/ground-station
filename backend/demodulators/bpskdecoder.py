@@ -101,7 +101,7 @@ from demodulators.decoderspec import (  # noqa: E402
     Parameter,
     packet_bandwidth,
 )
-from demodulators.deframerfactory import create_bpsk_deframer  # noqa: E402
+from demodulators.deframerfactory import bpsk_sign_matters, create_bpsk_deframer  # noqa: E402
 from demodulators.dsp import Decimator, Mixer, OverlapRepeats  # noqa: E402
 from demodulators.hierblocks import recorded_message_edges, release_hier_blocks  # noqa: E402
 from pipeline.config.packetconfig import PacketConfig  # noqa: E402
@@ -443,6 +443,20 @@ class BPSKFlowgraph(gr.top_block):
             # Build flowgraph
             tb.connect(source, demod, deframer)
             tb.msg_connect((deframer, "out"), (msg_handler, "in"))
+            if bpsk_sign_matters(self.framing):
+                # The carrier loop may have locked half a cycle off, and then every symbol
+                # is inverted. A second deframer reads the symbols with their sign turned.
+                turned = blocks.multiply_const_ff(-1)
+                with recorded_message_edges(message_edges):
+                    turned_deframer, _ = create_bpsk_deframer(self.framing, options)
+                # It gets a handler of its own. A handler stops as soon as one deframer
+                # that feeds it is done, and would drop a frame the other still decodes.
+                turned_handler = BPSKMessageHandler(
+                    lambda payload, callsigns: packets.append((payload, callsigns)),
+                    framing=self.framing,
+                )
+                tb.connect(demod, turned, turned_deframer)
+                tb.msg_connect((turned_deframer, "out"), (turned_handler, "in"))
 
             # Run the flowgraph
             tb.start()
