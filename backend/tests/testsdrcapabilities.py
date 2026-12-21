@@ -185,6 +185,24 @@ async def test_ui_uses_running_worker_snapshot_after_sdr_edit(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("sdr_type", ["rtlsdrusbv3", "rtlsdrtcpv3", "rtlsdrusbv4", "rtlsdrtcpv4"])
+async def test_every_gain_step_of_an_rtl_sdr_is_offered(monkeypatch, sdr_type):
+    """The R820T and R828D tuners have 29 steps, up to 49.6 dB."""
+    monkeypatch.setattr(parameters, "sdr_parameters_cache", {})
+    monkeypatch.setattr(
+        parameters.crud.hardware,
+        "fetch_sdr",
+        AsyncMock(return_value={"data": {"id": "sdr-a", "type": sdr_type}}),
+    )
+
+    reply = await parameters.probe_sdr_parameters(None, "sdr-a")
+
+    gains = reply["data"]["gain_values"]
+    assert len(gains) == 29
+    assert gains[-1] == 49.6
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("operation", ["edit", "delete"])
 async def test_sdr_change_waits_for_probe_then_invalidates_its_result(monkeypatch, operation):
     monkeypatch.setattr(parameters, "sdr_parameters_cache", {})

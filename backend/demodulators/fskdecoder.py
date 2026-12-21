@@ -102,6 +102,7 @@ from demodulators.decoderspec import (  # noqa: E402
 )
 from demodulators.deframerfactory import create_fsk_deframer  # noqa: E402
 from demodulators.dsp import Decimator, Mixer, OverlapRepeats  # noqa: E402
+from demodulators.hierblocks import recorded_message_edges, release_hier_blocks  # noqa: E402
 from pipeline.config.packetconfig import PacketConfig  # noqa: E402
 from telemetry.parser import TelemetryParser  # noqa: E402
 
@@ -135,6 +136,17 @@ class FSKMessageHandler(gr.basic_block):
         self.message_port_register_in(gr.pmt.intern("in"))
         self.set_msg_handler(gr.pmt.intern("in"), self.handle_msg)
         self.packets_decoded = 0
+
+    def handle_remaining(self):
+        """Handle the messages that came in after the handler had stopped
+
+        The handler stops when the first chain of the deframer that feeds it is done. The
+        CCSDS concatenated deframer has two, and a frame the second one was still decoding
+        arrives after that. Call this once the flowgraph has finished.
+        """
+        port = gr.pmt.intern("in")
+        while (msg := self.to_basic_block().delete_head_nowait(port)) is not None:
+            self.handle_msg(msg)
 
     def handle_msg(self, msg):
         """Handle incoming PDU messages from HDLC deframer"""
@@ -363,6 +375,7 @@ class FSKFlowgraph(gr.top_block):
         """
         packets = []
         completed = False
+        message_edges: list = []
         tb = None
         try:
             # Create a NEW flowgraph for each batch to avoid connection conflicts
@@ -398,11 +411,12 @@ class FSKFlowgraph(gr.top_block):
             )
 
             # Build deframer from centralized factory.
-            deframer, frame_info = create_fsk_deframer(
-                framing=self.framing,
-                options=options,
-                framing_params=self.framing_params,
-            )
+            with recorded_message_edges(message_edges):
+                deframer, frame_info = create_fsk_deframer(
+                    framing=self.framing,
+                    options=options,
+                    framing_params=self.framing_params,
+                )
 
             self.logger.info(
                 f"{label} | "
@@ -423,6 +437,7 @@ class FSKFlowgraph(gr.top_block):
             # Run the flowgraph
             tb.start()
             tb.wait()
+            msg_handler.handle_remaining()
 
             # Explicitly stop
             try:
@@ -447,6 +462,7 @@ class FSKFlowgraph(gr.top_block):
                 # Disconnect all blocks
                 try:
                     tb.disconnect_all()
+                    release_hier_blocks(message_edges)
                 except Exception:
                     pass
 

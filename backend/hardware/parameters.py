@@ -287,6 +287,7 @@ async def probe_sdr_parameters(dbsession, sdr_id, timeout=30.0, recording_path=N
                 43.9,
                 44.5,
                 48.0,
+                49.6,
             ]
 
             # Common RTL-SDR sample rates in Hz

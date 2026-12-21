@@ -8,7 +8,7 @@ import satellites
 from gnuradio import gr
 
 from constants import FramingType
-from demodulators.fskdecoder import FSKFlowgraph
+from demodulators.fskdecoder import FSKFlowgraph, FSKMessageHandler
 from tests.testax100deframer import _ccsds_sequence
 from tests.testfskbatchedges import SAMPLES_PER_SYMBOL, _feed, _fsk
 
@@ -81,3 +81,47 @@ def test_every_doka_frame_decodes_and_nothing_else():
     flowgraph.flush_buffer()
 
     assert decoded == payloads
+
+
+def _frame_bits(payload):
+    """The bits of one DOKA frame before the convolutional code."""
+    frame = SYNCWORD + bytes(a ^ b for a, b in zip(_codewords([payload])[0], _ccsds_sequence(255)))
+    return np.unpackbits(np.frombuffer(frame, dtype=np.uint8))
+
+
+def test_a_doka_frame_that_ends_just_before_the_samples_do_is_decoded():
+    rng = np.random.default_rng(6)
+    payload = rng.bytes(PAYLOAD_LENGTH)
+    # 600 symbols follow the frame. The deframer has two decoders that feed one output, and
+    # the one that finds no frame is done before the other has delivered this one.
+    bits = [rng.integers(0, 2, 400), _frame_bits(payload), rng.integers(0, 2, 300)]
+    samples = _fsk(_convolved(np.concatenate(bits)), BAUDRATE, 5000)
+
+    for _ in range(8):
+        decoded = []
+        flowgraph = FSKFlowgraph(
+            sample_rate=SAMPLES_PER_SYMBOL * BAUDRATE,
+            callback=lambda payload, callsigns: decoded.append(payload),
+            baudrate=BAUDRATE,
+            deviation=5000,
+            framing=FramingType.DOKA,
+        )
+        _feed(flowgraph, samples)
+        flowgraph.flush_buffer()
+        assert decoded == [payload]
+
+
+def test_messages_that_arrive_after_the_handler_stopped_are_handled_in_order():
+    handled = []
+    handler = FSKMessageHandler(
+        lambda payload, callsigns: handled.append(payload), framing=FramingType.DOKA
+    )
+    for payload in (b"first", b"second"):
+        message = pmt.cons(pmt.PMT_NIL, pmt.init_u8vector(len(payload), list(payload)))
+        handler.to_basic_block()._post(pmt.intern("in"), message)
+
+    handler.handle_remaining()
+    assert handled == [b"first", b"second"]
+
+    handler.handle_remaining()
+    assert handled == [b"first", b"second"]
