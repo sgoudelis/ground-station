@@ -65,3 +65,23 @@ it('sends the overrides while they are on', async () => {
     expect(off.parametersEnabled).toBe(false);
     expect(LORA_SETTINGS.filter((key) => key in off)).toEqual([]);
 });
+
+it('keeps the bandwidth that comes with a decoder, in the store and in later updates', async () => {
+    // A locked 19200 baud transmitter needs three times its rate.
+    const picked = await change({ frequency: 436_100_000, decoder: 'gmsk', mode: 'none', bandwidth: 57_600 });
+    expect(picked).toMatchObject({ decoder: 'gmsk', bandwidth: 57_600 });
+    expect(store.getState().vfo.vfoMarkers[1].bandwidth).toBe(57_600);
+
+    // Doppler tracking moves the frequency and sends the whole VFO with it.
+    expect(await change({ frequency: 436_099_000 })).toMatchObject({ frequency: 436_099_000, bandwidth: 57_600 });
+});
+
+it('starts with the default bandwidth when none comes with the decoder or the mode', async () => {
+    await change({ frequency: 436_100_000, decoder: 'gmsk', mode: 'none', bandwidth: 57_600 });
+
+    await change({ decoder: 'sstv' });
+    expect(store.getState().vfo.vfoMarkers[1].bandwidth).toBe(12_500);
+
+    await change({ mode: 'USB', decoder: 'none' });
+    expect(store.getState().vfo.vfoMarkers[1].bandwidth).toBe(3000);
+});
