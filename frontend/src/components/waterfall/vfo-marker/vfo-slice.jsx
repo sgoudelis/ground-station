@@ -248,11 +248,12 @@ export const vfoSlice = createSlice({
                     vfo[property] = value;
                 });
 
-                // If mode or decoder was changed, update bandwidth to default
+                // A new mode or decoder starts with its default bandwidth, unless the update
+                // brings one, such as the width for a locked transmitter's baud rate.
                 const modeChanged = updates.hasOwnProperty('mode');
                 const decoderChanged = updates.hasOwnProperty('decoder');
 
-                if (modeChanged || decoderChanged) {
+                if ((modeChanged || decoderChanged) && updates.bandwidth === undefined) {
                     // Use the VFO's configured mode directly
                     const demodConfig = getDemodulatorConfig(vfo.mode);
 
