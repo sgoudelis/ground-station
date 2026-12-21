@@ -1227,12 +1227,17 @@ const WaterfallSettings = forwardRef(function WaterfallSettings({ playbackRemain
 
     const handleVFOActiveChange = useCallback((vfoNumber, isActive) => {
         if (isActive) {
+            // Opening a tab selects its VFO. The tab that is open when the page loads was
+            // never opened, so the VFO activated from it would stay unselected.
+            if (store.getState().vfo.selectedVFO !== vfoNumber) {
+                dispatch(setSelectedVFO(vfoNumber));
+            }
             dispatch(setVfoActive(vfoNumber));
             warnGnssSetup(vfoNumber);
         } else {
             dispatch(setVfoInactive(vfoNumber));
         }
-    }, [dispatch, warnGnssSetup]);
+    }, [dispatch, store, warnGnssSetup]);
 
     const wasStreamingForGnssRef = useRef(isStreaming);
     useEffect(() => {
