@@ -25,7 +25,8 @@ export default defineConfig(({ mode }) => {
     server: {
       port: 5173,
       strictPort: true,
-      host: true, // Listen on all addresses
+      // Keep development local unless LAN access is explicitly requested with --host.
+      host: 'localhost',
 
       // Add proxy configuration
       proxy: {
