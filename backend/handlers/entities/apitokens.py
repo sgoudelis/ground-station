@@ -6,6 +6,11 @@ from common import apitokens
 from handlers.routing import get_auth_context
 
 
+def _session_id() -> str:
+    context = get_auth_context() or {}
+    return str(context.get("session_id") or "")
+
+
 def _owner_id() -> str:
     # Ownership always comes from the revalidated socket session, never the payload.
     context = get_auth_context() or {}
@@ -52,6 +57,8 @@ async def create_token(sio: Any, data: Any, logger: Any, sid: str) -> dict[str, 
     del sio, logger, sid
     try:
         payload = _payload(data)
+        # Accounts without a password send an empty string; the service decides what
+        # proves identity for them.
         if not isinstance(payload.get("password"), str):
             raise ValueError("Password is required.")
         expiry = payload.get("expires_in_days", 365)
@@ -63,9 +70,13 @@ async def create_token(sio: Any, data: Any, logger: Any, sid: str) -> dict[str, 
             name=payload.get("name", ""),
             scopes=payload.get("scopes", []),
             expires_in_days=expiry,
+            session_id=_session_id(),
         )
         # The raw secret is returned only in this direct acknowledgement.
         return {"success": True, "data": result}
+    except apitokens.ReauthRequired as exc:
+        # The browser answers this code by starting a provider sign-in with intent "reauth".
+        return {"success": False, "error": str(exc), "error_code": exc.error_code}
     except ValueError as exc:
         return {"success": False, "error": str(exc)}
 

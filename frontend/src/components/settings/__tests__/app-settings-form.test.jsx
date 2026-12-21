@@ -255,4 +255,109 @@ describe('app-settings-form', () => {
         // Missing from the locale bundle -> falls back to the backend text, not a raw key.
         expect(screen.getByText('TCP port used by the backend web server.')).toBeInTheDocument();
     });
+
+    describe('provider sign-in settings', () => {
+        const SECRET_KEY = 'oidc_client_secret';
+
+        // The backend never sends a stored secret back: its value is empty and `secret_set`
+        // says whether one exists.
+        function buildOidcPayload({ secretSet = true } = {}) {
+            const field = (key, valueType = 'string', extra = {}) => ({
+                key, value_type: valueType, default: valueType === 'boolean' ? false : '',
+                description: `${key} description`, apply_mode: 'hot', minimum: null, maximum: null,
+                choices: null, sensitive: false, cli_flag: null, ...extra,
+            });
+            const keys = ['oidc_issuer_url', 'oidc_client_id', SECRET_KEY, 'oidc_admin_group'];
+            return {
+                config_path: '/tmp/app_config.json',
+                fields: [
+                    field('oidc_enabled', 'boolean'),
+                    ...keys.map((key) => field(key, 'string', { sensitive: key === SECRET_KEY })),
+                ],
+                values: {
+                    oidc_enabled: true,
+                    oidc_issuer_url: 'https://idp.example/application/o/gs/',
+                    oidc_client_id: 'ground-station',
+                    [SECRET_KEY]: '',
+                    oidc_admin_group: 'gs-admins',
+                },
+                secret_set: { [SECRET_KEY]: secretSet },
+                source: {}, locked: {}, defined_in_file: {}, overridden_by_cli: [],
+            };
+        }
+
+        function renderWithSocket(payload) {
+            socketValue = {
+                emit: vi.fn((event, request, callback) => {
+                    if (request?.cmd === 'get-app-config') callback({ success: true, data: payload });
+                    if (request?.cmd === 'update-app-config') {
+                        callback({ success: true, data: { ...payload, changed_keys: [SECRET_KEY] } });
+                    }
+                }),
+            };
+            render(<AppSettingsForm />);
+        }
+
+        const submitted = () => socketValue.emit.mock.calls
+            .find((call) => call[1]?.cmd === 'update-app-config')?.[1];
+
+        it('shows the fields in their own group with readable labels', async () => {
+            renderWithSocket(buildOidcPayload());
+
+            expect(await screen.findByLabelText('OIDC Client ID')).toHaveValue('ground-station');
+            expect(screen.getByRole('heading', { name: 'Sign-in Provider (OpenID Connect)' })).toBeInTheDocument();
+            expect(screen.getByLabelText('OIDC Client Secret')).toHaveValue('');
+            expect(screen.getByText(/A secret is stored\./)).toBeInTheDocument();
+        });
+
+        it('keeps the stored secret when other settings are saved', async () => {
+            renderWithSocket(buildOidcPayload());
+
+            fireEvent.change(await screen.findByLabelText('OIDC Admin Group'), { target: { value: 'ops' } });
+            fireEvent.click(screen.getByRole('button', { name: 'Save Settings' }));
+
+            await waitFor(() => expect(submitted()).toBeTruthy());
+            expect(submitted().data).toEqual({ values: { oidc_admin_group: 'ops' } });
+        });
+
+        it('replaces the secret when a new one is typed', async () => {
+            renderWithSocket(buildOidcPayload());
+            const replacement = ['new', 'value'].join('-');
+
+            fireEvent.change(await screen.findByLabelText('OIDC Client Secret'), { target: { value: replacement } });
+            fireEvent.click(screen.getByRole('button', { name: 'Save Settings' }));
+
+            await waitFor(() => expect(submitted()).toBeTruthy());
+            expect(submitted().data).toEqual({ values: { [SECRET_KEY]: replacement } });
+        });
+
+        it('clears the stored secret only through the explicit clear action', async () => {
+            renderWithSocket(buildOidcPayload());
+
+            fireEvent.click(await screen.findByRole('button', { name: 'Clear stored secret' }));
+            expect(screen.getByText('The stored secret will be removed when you save.')).toBeInTheDocument();
+            expect(screen.getByLabelText('OIDC Client Secret')).toBeDisabled();
+            fireEvent.click(screen.getByRole('button', { name: 'Save Settings' }));
+
+            await waitFor(() => expect(submitted()).toBeTruthy());
+            expect(submitted().data).toEqual({ values: {}, clear_secrets: [SECRET_KEY] });
+        });
+
+        it('lets the admin take back a clear before saving', async () => {
+            renderWithSocket(buildOidcPayload());
+
+            fireEvent.click(await screen.findByRole('button', { name: 'Clear stored secret' }));
+            fireEvent.click(screen.getByRole('button', { name: 'Keep stored secret' }));
+
+            expect(screen.getByRole('button', { name: 'Save Settings' })).toBeDisabled();
+        });
+
+        it('offers no clear action when no secret is stored', async () => {
+            renderWithSocket(buildOidcPayload({ secretSet: false }));
+
+            await screen.findByLabelText('OIDC Client Secret');
+            expect(screen.queryByRole('button', { name: 'Clear stored secret' })).toBeNull();
+            expect(screen.queryByText(/A secret is stored\./)).toBeNull();
+        });
+    });
 });

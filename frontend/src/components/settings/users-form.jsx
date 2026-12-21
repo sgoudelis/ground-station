@@ -32,6 +32,7 @@ import {
     deleteUser,
     fetchUsers,
     resetUserPassword,
+    unlinkUserIdentity,
     updateUser,
 } from '../auth/auth-slice.jsx';
 import { useTranslation } from 'react-i18next';
@@ -93,9 +94,34 @@ function UsersForm() {
         dispatch(fetchUsers({ socket }));
     }, [dispatch, isAdmin, socket, socketConnected]);
 
+    // How each account signs in. Shown only when provider sign-in is on, or when some account is
+    // already linked (the feature may have been turned off since), so the table is unchanged otherwise.
+    const showSignInColumn = Boolean(authState.oidcEnabled) || users.some((user) => user.has_identity);
+    const signInLabel = (user) => {
+        // Older backends send neither field: those accounts sign in with a password.
+        const usesPassword = user?.has_password !== false;
+        if (user?.has_identity && usesPassword) {
+            return t('users_form.sign_in_both', { defaultValue: 'Password and SSO' });
+        }
+        if (user?.has_identity) {
+            return t('users_form.sign_in_provider', { defaultValue: 'SSO only' });
+        }
+        return t('users_form.sign_in_password', { defaultValue: 'Password' });
+    };
+
     const columns = [
         { field: 'username', headerName: 'Username', flex: 1, minWidth: 180 },
         { field: 'role', headerName: 'Role', flex: 1, minWidth: 120 },
+        ...(showSignInColumn
+            ? [{
+                field: 'sign_in',
+                headerName: t('users_form.sign_in', { defaultValue: 'Sign-in' }),
+                flex: 1,
+                minWidth: 150,
+                sortable: false,
+                valueGetter: (_value, row) => signInLabel(row),
+            }]
+            : []),
         {
             field: 'is_active',
             headerName: 'Active',
@@ -142,6 +168,10 @@ function UsersForm() {
             username: selectedUser.username,
             role: selectedUser.role,
             isActive: Boolean(selectedUser.is_active),
+            // Signs in only through the provider; an admin can still set a password (break-glass).
+            providerOnly: selectedUser.has_password === false,
+            // The link can be removed only while a password is left to sign in with.
+            canUnlink: Boolean(selectedUser.has_identity) && selectedUser.has_password !== false,
         });
         setOpenUserDialog(true);
     };
@@ -233,6 +263,18 @@ function UsersForm() {
         toast.success('User updated successfully.');
         setOpenUserDialog(false);
         resetDialogState();
+    };
+
+    const handleUnlinkIdentity = async () => {
+        setLocalError('');
+        const action = await dispatch(unlinkUserIdentity({ socket, userId: userForm.id }));
+        if (!unlinkUserIdentity.fulfilled.match(action)) {
+            setLocalError(action.payload || action.error?.message || 'Failed to remove the provider link.');
+            return;
+        }
+        toast.success(t('users_form.unlink_provider_done', { defaultValue: 'Provider link removed.' }));
+        // Keep the dialog open: role or password edits in it are not saved yet.
+        setUserForm((current) => ({ ...current, canUnlink: false }));
     };
 
     const handleDeleteUsers = async () => {
@@ -460,11 +502,27 @@ function UsersForm() {
                             fullWidth
                             required={!isEditing}
                         />
-                        <FormHelperText>
-                            {isEditing
-                                ? 'Leave password fields empty to keep current password.'
-                                : 'Password must be at least 8 characters long.'}
-                        </FormHelperText>
+                        {isEditing && userForm.providerOnly ? (
+                            <FormHelperText>
+                                {t('users_form.provider_only_help', { defaultValue: 'This account signs in through SSO and has no password. Setting one lets this person also sign in with a password.' })}
+                            </FormHelperText>
+                        ) : (
+                            <FormHelperText>
+                                {isEditing
+                                    ? 'Leave password fields empty to keep current password.'
+                                    : 'Password must be at least 8 characters long.'}
+                            </FormHelperText>
+                        )}
+                        {isEditing && userForm.canUnlink && (
+                            <Box>
+                                <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
+                                    {t('users_form.unlink_provider_help', { defaultValue: 'This account is linked to a provider account. Removing the link signs this person out and leaves only password sign-in. Setting a new password also removes the link.' })}
+                                </Typography>
+                                <CapsButton size="small" variant="outlined" color="error" onClick={handleUnlinkIdentity} disabled={isBusy}>
+                                    {t('users_form.unlink_provider', { defaultValue: 'Remove provider link' })}
+                                </CapsButton>
+                            </Box>
+                        )}
                     </Stack>
                 </DialogContent>
                 <DialogActions

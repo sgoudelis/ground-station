@@ -18,6 +18,7 @@
 from typing import Any, Dict, Optional, Union
 
 from audio.translation import get_libretranslate_languages
+from common import oidc
 from common.appsettings import app_settings_service
 from common.arguments import arguments
 
@@ -37,14 +38,19 @@ async def update_app_config(
     """Validate and persist app config updates."""
     del sio, sid
     payload = data or {}
+    clear_secrets = None
     if isinstance(payload, dict) and isinstance(payload.get("values"), dict):
         updates = payload["values"]
+        # Secrets are cleared by naming them here, never by sending an empty value.
+        if isinstance(payload.get("clear_secrets"), list):
+            clear_secrets = [str(key) for key in payload["clear_secrets"]]
     elif isinstance(payload, dict):
         updates = payload
     else:
         updates = {}
+    # Keys only: values may include a client secret.
     logger.debug("Updating app config settings, keys=%s", sorted(list(updates.keys())))
-    result = app_settings_service.update(updates)
+    result = app_settings_service.update(updates, clear_secrets=clear_secrets)
     if result.get("success"):
         return {"success": True, "data": result.get("data", {})}
     return {
@@ -73,6 +79,23 @@ async def get_libretranslate_capabilities(
         }
 
 
+async def check_oidc_connection(
+    sio: Any, data: Optional[Dict], logger: Any, sid: str
+) -> Dict[str, Any]:
+    """Check that an issuer URL leads to a usable OpenID Connect provider.
+
+    Takes the URL as typed, so it can be tested before it is saved.
+    """
+    del sio, sid
+    issuer = str((data or {}).get("issuer_url") or "").strip()
+    try:
+        result = await oidc.check_provider(issuer)
+    except oidc.OidcError as exc:
+        logger.info("Sign-in provider connection test failed: %s", exc.reason)
+        return {"success": False, "error": exc.reason}
+    return {"success": True, "data": result}
+
+
 def register_handlers(registry):
     """Register app settings handlers with the command registry."""
     registry.register_batch(
@@ -80,5 +103,6 @@ def register_handlers(registry):
             "get-app-config": (get_app_config, "api_call"),
             "update-app-config": (update_app_config, "api_call"),
             "get-libretranslate-capabilities": (get_libretranslate_capabilities, "api_call"),
+            "test-oidc-connection": (check_oidc_connection, "api_call"),
         }
     )

@@ -114,6 +114,7 @@ async def test_user_commands_require_admin_and_valid_payload(user_commands):
         "users.create",
         "users.update",
         "users.reset_password",
+        "users.unlink_identity",
         "users.delete",
     ):
         denied = await _call(registry, command, {}, operator)

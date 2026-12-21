@@ -19,7 +19,7 @@ import os
 import tempfile
 from pathlib import Path
 
-from common.appconfig import DEFAULT_APP_CONFIG, load_app_config
+from common.appconfig import DEFAULT_APP_CONFIG, OIDC_CONFIG_KEYS, load_app_config
 
 parser = argparse.ArgumentParser(description="Start the Ground Station app with custom arguments.")
 parser.add_argument(
@@ -100,6 +100,7 @@ if os.environ.get("ALEMBIC_CONTEXT"):
         celestial_periodic_sync_enabled=True,
         celestial_periodic_sync_interval_minutes=60,
         celestial_sync_past_hours=1,
+        **{key: DEFAULT_APP_CONFIG[key] for key in OIDC_CONFIG_KEYS},
     )
 else:
     _raw_args = parser.parse_args()
@@ -168,6 +169,7 @@ else:
             "celestial_periodic_sync_interval_minutes"
         ),
         celestial_sync_past_hours=_file_config.get("celestial_sync_past_hours"),
+        **{key: _file_config.get(key) for key in OIDC_CONFIG_KEYS},
     )
 
 if getattr(arguments, "temp_db", False):

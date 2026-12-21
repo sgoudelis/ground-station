@@ -183,7 +183,8 @@ including `/snapshots`. Control endpoints remain outside this API slice.
 Token management uses the owner's browser login over Socket.IO `api.call`.
 The commands are `tokens.scopes`, `tokens.list`, `tokens.create`,
 `tokens.rename`, and `tokens.revoke`. Creating a token also requires the
-current password. Revocation takes effect immediately while
+current password; an account that signs in only through an OpenID Connect provider confirms with
+a fresh provider sign-in instead (see [OIDC.md](OIDC.md)). Revocation takes effect immediately while
 retaining its metadata in the list. Scopes are fixed at creation; replace a token
 to change its access. Password resets revoke the user's API tokens, and disabled
 accounts cannot use them.

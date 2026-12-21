@@ -180,6 +180,7 @@ async def test_socket_cleanup_without_a_match_closes_nothing(socket_state, targe
 ACCOUNT_CHANGES = [
     ("update_user", {"user_id": "u1", "is_active": False}, {"id": "u1", "is_active": False}),
     ("reset_user_password", {"user_id": "u1", "password": "x"}, {"id": "u1", "is_active": True}),
+    ("unlink_user_identity", {"user_id": "u1"}, {"id": "u1", "is_active": True}),
     ("delete_user", {"user_id": "u1"}, {"id": "u1", "username": "one"}),
 ]
 

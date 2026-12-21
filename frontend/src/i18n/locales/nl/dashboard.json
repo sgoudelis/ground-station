@@ -288,7 +288,23 @@
     "title": "API-tokens",
     "verify_create": "Verifiëren en token aanmaken",
     "verify_message": "API-tokens geven toegang tot je station. Voer je huidige wachtwoord in om dit token te bevestigen.",
-    "verify_title": "Verifieer je identiteit"
+    "verify_title": "Verifieer je identiteit",
+    "signin_title": "Aanmeldmethoden",
+    "signin_help": "Hoe je je bij dit station kunt aanmelden.",
+    "method_password": "Wachtwoord",
+    "method_provider": "Provideraccount (SSO)",
+    "method_on": "Ingesteld",
+    "method_off": "Niet ingesteld",
+    "method_linked": "Gekoppeld",
+    "method_not_linked": "Niet gekoppeld",
+    "link_help": "Koppel je provideraccount zodat je je ook met SSO kunt aanmelden. Je wachtwoord blijft werken.",
+    "link_provider": "Provideraccount koppelen",
+    "link_success": "Je provideraccount is gekoppeld. Je kunt je nu met SSO aanmelden.",
+    "link_verify_message": "Koppelen voegt een extra manier toe om je bij je account aan te melden. Voer je huidige wachtwoord in om te bevestigen.",
+    "verify_provider_message": "API-tokens geven toegang tot je station. Je account meldt zich aan via je provider; bevestig daar om dit token aan te maken.",
+    "verify_provider_button": "Bevestigen met SSO",
+    "verify_provider_done": "Identiteit bevestigd. Je kunt het token nu aanmaken.",
+    "verify_provider_expired": "Je bevestiging is verlopen. Bevestig opnieuw met SSO."
   },
   "application_footer": {
     "ground_station": "Grondstation",
@@ -408,5 +424,28 @@
     "volume_for": "Volume VFO {{number}}",
     "waiting": "Wachten op audio",
     "volume": "Volume"
+  },
+  "oidc": {
+    "or": "of",
+    "sign_in_with_provider": "Aanmelden met SSO",
+    "errors": {
+      "disabled": "Aanmelden via een provider is uitgeschakeld op dit station.",
+      "flow_invalid": "Deze aanmeldpoging is verlopen of al gebruikt. Probeer het opnieuw.",
+      "provider_error": "De aanmeldprovider was niet bereikbaar of gaf een fout. Probeer het opnieuw of meld je aan met je wachtwoord.",
+      "token_invalid": "Het antwoord van de aanmeldprovider kon niet worden geverifieerd. Vraag je beheerder de providerinstellingen te controleren.",
+      "no_role": "Je provideraccount zit niet in een groep met toegang tot dit station.",
+      "cancelled": "Het aanmelden is geannuleerd.",
+      "busy": "Er lopen te veel aanmeldingen. Wacht even en probeer het opnieuw.",
+      "setup_required": "Rond de installatie van het station af voordat je je via een provider aanmeldt.",
+      "user_disabled": "Dit account is uitgeschakeld.",
+      "username_taken": "Een lokaal account gebruikt deze naam al. Meld je aan met het wachtwoord daarvan en koppel daarna je provideraccount via je accountinstellingen.",
+      "identity_in_use": "Dit provideraccount is al gekoppeld aan een andere gebruiker.",
+      "already_linked": "Je account is al gekoppeld aan een provideraccount.",
+      "identity_mismatch": "Je hebt je bij de provider aangemeld als iemand anders. Meld je daar aan als jezelf om te bevestigen.",
+      "session_required": "Je sessie is beëindigd. Meld je opnieuw aan.",
+      "password_incorrect": "Onjuist wachtwoord.",
+      "account_locked": "Dit account is tijdelijk vergrendeld. Probeer het later opnieuw.",
+      "unknown": "Aanmelden via de provider is mislukt. Probeer het opnieuw."
+    }
   }
 }

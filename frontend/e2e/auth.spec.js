@@ -91,6 +91,8 @@ test.describe('Authentication', () => {
     await expect(page.getByRole('heading', { name: /^sign in$/i })).toBeVisible({ timeout: 15000 });
     await expect(page.getByLabel(/^username\b/i)).toBeVisible();
     await expect(page.getByLabel(/^password\b/i)).toBeVisible();
+    // Provider sign-in is off by default, so only the password form is offered.
+    await expect(page.getByRole('button', { name: /sign in with sso/i })).toHaveCount(0);
 
     await page.getByLabel(/^username\b/i).fill(username);
     await page.getByLabel(/^password\b/i).fill(E2E_ADMIN_PASSWORD);

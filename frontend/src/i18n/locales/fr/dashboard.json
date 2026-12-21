@@ -288,7 +288,23 @@
     "title": "Tokens d'API",
     "verify_create": "Vérifier et créer le token",
     "verify_message": "Les tokens d'API donnent accès à ta station. Saisis ton mot de passe actuel pour confirmer ce token.",
-    "verify_title": "Vérifie ton identité"
+    "verify_title": "Vérifie ton identité",
+    "signin_title": "Méthodes de connexion",
+    "signin_help": "Comment tu peux te connecter à cette station.",
+    "method_password": "Mot de passe",
+    "method_provider": "Compte du fournisseur (SSO)",
+    "method_on": "Configuré",
+    "method_off": "Non configuré",
+    "method_linked": "Associé",
+    "method_not_linked": "Non associé",
+    "link_help": "Associe ton compte du fournisseur pour pouvoir aussi te connecter avec SSO. Ton mot de passe continue de fonctionner.",
+    "link_provider": "Associer le compte du fournisseur",
+    "link_success": "Ton compte du fournisseur est associé. Tu peux maintenant te connecter avec SSO.",
+    "link_verify_message": "L'association ajoute un autre moyen de te connecter à ton compte. Saisis ton mot de passe actuel pour confirmer.",
+    "verify_provider_message": "Les tokens d'API donnent accès à ta station. Ton compte se connecte via ton fournisseur ; confirme là-bas pour créer ce token.",
+    "verify_provider_button": "Confirmer avec SSO",
+    "verify_provider_done": "Identité confirmée. Tu peux maintenant créer le token.",
+    "verify_provider_expired": "Ta confirmation a expiré. Confirme à nouveau avec SSO."
   },
   "application_footer": {
     "ground_station": "Station au Sol",
@@ -408,5 +424,28 @@
     "volume_for": "Volume VFO {{number}}",
     "waiting": "En attente d'audio",
     "volume": "Volume"
+  },
+  "oidc": {
+    "or": "ou",
+    "sign_in_with_provider": "Se connecter avec SSO",
+    "errors": {
+      "disabled": "La connexion via un fournisseur est désactivée sur cette station.",
+      "flow_invalid": "Cette tentative de connexion a expiré ou a déjà été utilisée. Réessaie.",
+      "provider_error": "Le fournisseur de connexion est injoignable ou a renvoyé une erreur. Réessaie ou connecte-toi avec ton mot de passe.",
+      "token_invalid": "La réponse du fournisseur de connexion n'a pas pu être vérifiée. Demande à ton administrateur de vérifier les paramètres du fournisseur.",
+      "no_role": "Ton compte chez le fournisseur n'appartient à aucun groupe ayant accès à cette station.",
+      "cancelled": "La connexion a été annulée.",
+      "busy": "Trop de connexions sont en cours. Patiente un instant et réessaie.",
+      "setup_required": "Termine la configuration de la station avant de te connecter via un fournisseur.",
+      "user_disabled": "Ce compte est désactivé.",
+      "username_taken": "Un compte local utilise déjà ce nom. Connecte-toi avec son mot de passe, puis associe ton compte du fournisseur depuis les paramètres de ton compte.",
+      "identity_in_use": "Ce compte du fournisseur est déjà associé à un autre utilisateur.",
+      "already_linked": "Ton compte est déjà associé à un compte du fournisseur.",
+      "identity_mismatch": "Tu t'es connecté chez le fournisseur sous une autre identité. Connecte-toi avec ton propre compte pour confirmer.",
+      "session_required": "Ta session a pris fin. Reconnecte-toi.",
+      "password_incorrect": "Mot de passe incorrect.",
+      "account_locked": "Ce compte est temporairement verrouillé. Réessaie plus tard.",
+      "unknown": "La connexion via le fournisseur a échoué. Réessaie."
+    }
   }
 }
