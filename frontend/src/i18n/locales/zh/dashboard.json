@@ -403,7 +403,23 @@
     "copy_failed": "无法自动复制。请手动选择并复制令牌。",
     "done": "完成",
     "save": "保存",
-    "revoke_confirm": "撤销“{{name}}”？使用它的应用将立即失去访问权限。"
+    "revoke_confirm": "撤销“{{name}}”？使用它的应用将立即失去访问权限。",
+    "signin_title": "登录方式",
+    "signin_help": "你登录此地面站的方式。",
+    "method_password": "密码",
+    "method_provider": "提供方账户（SSO）",
+    "method_on": "已设置",
+    "method_off": "未设置",
+    "method_linked": "已关联",
+    "method_not_linked": "未关联",
+    "link_help": "关联你的提供方账户，即可同时使用 SSO 登录。你的密码仍然有效。",
+    "link_provider": "关联提供方账户",
+    "link_success": "你的提供方账户已关联，现在可以使用 SSO 登录。",
+    "link_verify_message": "关联会为你的账户增加一种登录方式。请输入当前密码以确认。",
+    "verify_provider_message": "API 令牌可访问你的地面站。你的账户通过提供方登录，请在提供方确认以创建此令牌。",
+    "verify_provider_button": "使用 SSO 确认",
+    "verify_provider_done": "身份已确认，现在可以创建令牌。",
+    "verify_provider_expired": "你的确认已过期，请再次使用 SSO 确认。"
   },
   "dashboard": {
     "location_wizard_title": "需要完成地面站设置"
@@ -413,5 +429,28 @@
     "title": "未设置位置",
     "message": "尚未配置地面站位置。卫星跟踪和过境预测需要位置信息。",
     "set_location": "设置位置"
+  },
+  "oidc": {
+    "or": "或",
+    "sign_in_with_provider": "使用 SSO 登录",
+    "errors": {
+      "disabled": "此地面站已关闭通过身份提供方登录。",
+      "flow_invalid": "此登录尝试已过期或已被使用，请重试。",
+      "provider_error": "无法连接登录提供方，或其返回了错误。请重试，或使用密码登录。",
+      "token_invalid": "无法验证登录提供方的响应。请让管理员检查提供方设置。",
+      "no_role": "你的提供方账户不属于有权访问此地面站的组。",
+      "cancelled": "登录已取消。",
+      "busy": "进行中的登录过多，请稍候再试。",
+      "setup_required": "请先完成地面站设置，再通过身份提供方登录。",
+      "user_disabled": "此账户已停用。",
+      "username_taken": "已有本地账户使用此名称。请先用该账户的密码登录，然后在账户设置中关联你的提供方账户。",
+      "identity_in_use": "此提供方账户已关联到其他用户。",
+      "already_linked": "你的账户已关联到一个提供方账户。",
+      "identity_mismatch": "你在提供方以其他身份登录。请以你本人身份登录以确认。",
+      "session_required": "你的会话已结束，请重新登录。",
+      "password_incorrect": "密码不正确。",
+      "account_locked": "此账户已被暂时锁定，请稍后再试。",
+      "unknown": "通过提供方登录失败，请重试。"
+    }
   }
 }

@@ -288,7 +288,23 @@
     "title": "Tokens de API",
     "verify_create": "Verificar y crear token",
     "verify_message": "Los tokens de API conceden acceso a tu estación. Introduce tu contraseña actual para confirmar este token.",
-    "verify_title": "Verifica tu identidad"
+    "verify_title": "Verifica tu identidad",
+    "signin_title": "Métodos de inicio de sesión",
+    "signin_help": "Cómo puedes iniciar sesión en esta estación.",
+    "method_password": "Contraseña",
+    "method_provider": "Cuenta del proveedor (SSO)",
+    "method_on": "Configurado",
+    "method_off": "Sin configurar",
+    "method_linked": "Vinculada",
+    "method_not_linked": "Sin vincular",
+    "link_help": "Vincula tu cuenta del proveedor para poder iniciar sesión también con SSO. Tu contraseña sigue funcionando.",
+    "link_provider": "Vincular cuenta del proveedor",
+    "link_success": "Tu cuenta del proveedor está vinculada. Ya puedes iniciar sesión con SSO.",
+    "link_verify_message": "Vincular añade otra forma de iniciar sesión en tu cuenta. Introduce tu contraseña actual para confirmar.",
+    "verify_provider_message": "Los tokens de API conceden acceso a tu estación. Tu cuenta inicia sesión mediante tu proveedor, así que confirma allí para crear este token.",
+    "verify_provider_button": "Confirmar con SSO",
+    "verify_provider_done": "Identidad confirmada. Ya puedes crear el token.",
+    "verify_provider_expired": "Tu confirmación ha caducado. Confirma de nuevo con SSO."
   },
   "application_footer": {
     "ground_station": "Estación Terrestre",
@@ -408,5 +424,28 @@
     "set_location": "Definir ubicación",
     "title": "Ubicación no definida",
     "tooltip": "Ubicación no definida"
+  },
+  "oidc": {
+    "or": "o",
+    "sign_in_with_provider": "Iniciar sesión con SSO",
+    "errors": {
+      "disabled": "El inicio de sesión mediante un proveedor está desactivado en esta estación.",
+      "flow_invalid": "Este intento de inicio de sesión caducó o ya se utilizó. Inténtalo de nuevo.",
+      "provider_error": "No se pudo contactar con el proveedor de inicio de sesión o devolvió un error. Inténtalo de nuevo o inicia sesión con tu contraseña.",
+      "token_invalid": "No se pudo verificar la respuesta del proveedor de inicio de sesión. Pide a tu administrador que revise la configuración del proveedor.",
+      "no_role": "Tu cuenta del proveedor no pertenece a ningún grupo con acceso a esta estación.",
+      "cancelled": "Se canceló el inicio de sesión.",
+      "busy": "Hay demasiados inicios de sesión en curso. Espera un momento e inténtalo de nuevo.",
+      "setup_required": "Termina de configurar la estación antes de iniciar sesión mediante un proveedor.",
+      "user_disabled": "Esta cuenta está desactivada.",
+      "username_taken": "Una cuenta local ya usa este nombre. Inicia sesión con su contraseña y luego vincula tu cuenta del proveedor desde la configuración de tu cuenta.",
+      "identity_in_use": "Esta cuenta del proveedor ya está vinculada a otro usuario.",
+      "already_linked": "Tu cuenta ya está vinculada a una cuenta del proveedor.",
+      "identity_mismatch": "Iniciaste sesión en el proveedor como otra persona. Inicia sesión allí con tu propia cuenta para confirmar.",
+      "session_required": "Tu sesión ha finalizado. Inicia sesión de nuevo.",
+      "password_incorrect": "Contraseña incorrecta.",
+      "account_locked": "Esta cuenta está bloqueada temporalmente. Inténtalo de nuevo más tarde.",
+      "unknown": "Falló el inicio de sesión mediante el proveedor. Inténtalo de nuevo."
+    }
   }
 }

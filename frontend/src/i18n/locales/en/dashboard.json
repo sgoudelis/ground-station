@@ -302,7 +302,23 @@
     "copy_failed": "Could not copy automatically. Select and copy the token manually.",
     "done": "Done",
     "save": "Save",
-    "revoke_confirm": "Revoke \"{{name}}\"? Applications using it will lose access immediately."
+    "revoke_confirm": "Revoke \"{{name}}\"? Applications using it will lose access immediately.",
+    "signin_title": "Sign-in methods",
+    "signin_help": "How you can sign in to this station.",
+    "method_password": "Password",
+    "method_provider": "Provider account (SSO)",
+    "method_on": "Set up",
+    "method_off": "Not set up",
+    "method_linked": "Linked",
+    "method_not_linked": "Not linked",
+    "link_help": "Link your provider account so you can also sign in with SSO. Your password keeps working.",
+    "link_provider": "Link provider account",
+    "link_success": "Your provider account is linked. You can now sign in with SSO.",
+    "link_verify_message": "Linking adds another way to sign in to your account. Enter your current password to confirm.",
+    "verify_provider_message": "API tokens grant access to your station. Your account signs in through your provider, so confirm there to create this token.",
+    "verify_provider_button": "Confirm with SSO",
+    "verify_provider_done": "Identity confirmed. You can create the token now.",
+    "verify_provider_expired": "Your confirmation has expired. Confirm with SSO again."
   },
   "orbital_sync_popover": {
     "syncing": "Synchronizing: {{progress}}%",
@@ -401,5 +417,28 @@
     "clear_completed": "Clear completed tasks",
     "no_tasks_message": "No tasks running",
     "no_tasks_description": "Background work will appear here while it is running."
+  },
+  "oidc": {
+    "or": "or",
+    "sign_in_with_provider": "Sign in with SSO",
+    "errors": {
+      "disabled": "Sign-in through a provider is turned off on this station.",
+      "flow_invalid": "This sign-in attempt expired or was already used. Please try again.",
+      "provider_error": "The sign-in provider could not be reached or returned an error. Try again, or sign in with your password.",
+      "token_invalid": "The answer from the sign-in provider could not be verified. Ask your administrator to check the provider settings.",
+      "no_role": "Your provider account is not in a group that has access to this station.",
+      "cancelled": "Sign-in was cancelled.",
+      "busy": "Too many sign-ins are in progress. Wait a moment and try again.",
+      "setup_required": "Finish setting up the station before signing in through a provider.",
+      "user_disabled": "This account is disabled.",
+      "username_taken": "A local account already uses this name. Sign in with its password, then link your provider account from your account settings.",
+      "identity_in_use": "This provider account is already linked to another user.",
+      "already_linked": "Your account is already linked to a provider account.",
+      "identity_mismatch": "You signed in at the provider as a different person. Sign in there as yourself to confirm.",
+      "session_required": "Your session has ended. Sign in again.",
+      "password_incorrect": "Incorrect password.",
+      "account_locked": "This account is temporarily locked. Try again later.",
+      "unknown": "Sign-in through the provider failed. Please try again."
+    }
   }
 }

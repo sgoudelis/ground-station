@@ -1,7 +1,10 @@
 import React from 'react';
+import { configureStore } from '@reduxjs/toolkit';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { Provider } from 'react-redux';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import '../../i18n/config.js';
+import authReducer, { loadAuthStatus, setOidcResult } from './auth-slice.jsx';
 import ApiTokensPage from './tokens.jsx';
 
 const { socket } = vi.hoisted(() => ({
@@ -22,6 +25,15 @@ const token = {
     scopes: ['station:read'], status: 'active', created_at: '2026-10-13T00:00:00Z',
     expires_at: null, last_used_at: null,
 };
+
+// The page reads the signed-in account and the provider flag from the auth slice.
+function renderPage({ status = {}, oidcResult = null } = {}) {
+    const store = configureStore({ reducer: { auth: authReducer } });
+    store.dispatch(loadAuthStatus.fulfilled({ authenticated: true, ...status }, 'seed'));
+    if (oidcResult) store.dispatch(setOidcResult(oidcResult));
+    render(<Provider store={store}><ApiTokensPage /></Provider>);
+    return store;
+}
 
 describe('API Tokens page', () => {
     beforeEach(() => {
@@ -44,7 +56,7 @@ describe('API Tokens page', () => {
             return { success: true, data: created ? [token] : [] };
         });
 
-        render(<ApiTokensPage />);
+        renderPage();
         await screen.findByText('You have no API tokens yet.');
         fireEvent.click(screen.getByRole('button', { name: 'Create token' }));
         fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Home Assistant' } });
@@ -69,7 +81,7 @@ describe('API Tokens page', () => {
         socket.emitWithAck.mockImplementation(async (_event, { cmd }) => ({
             success: true, data: cmd === 'tokens.scopes' ? [scope] : [],
         }));
-        render(<ApiTokensPage />);
+        renderPage();
         await screen.findByText('You have no API tokens yet.');
         fireEvent.click(screen.getByRole('button', { name: 'Create token' }));
         fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Home Assistant' } });
@@ -89,7 +101,7 @@ describe('API Tokens page', () => {
         socket.emitWithAck.mockImplementation(async (_event, { cmd }) => ({
             success: true, data: cmd === 'tokens.scopes' ? [scope] : [token],
         }));
-        render(<ApiTokensPage />);
+        renderPage();
         expect(screen.getByText('Loading tokens…')).toBeInTheDocument();
         expect(socket.emitWithAck).not.toHaveBeenCalled();
 
@@ -110,7 +122,7 @@ describe('API Tokens page', () => {
             if (cmd === 'tokens.revoke') status = 'revoked';
             return { success: true, data: [{ ...token, name, status }] };
         });
-        render(<ApiTokensPage />);
+        renderPage();
         await screen.findByText('Home Assistant');
         fireEvent.click(screen.getByRole('button', { name: 'Rename token' }));
         fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Updated' } });
@@ -125,6 +137,162 @@ describe('API Tokens page', () => {
         await screen.findByText('revoked');
         expect(socket.emitWithAck).toHaveBeenCalledWith('api.call', {
             cmd: 'tokens.revoke', data: { token_id: 'token-1' },
+        });
+    });
+
+    describe('with provider sign-in', () => {
+        const PROVIDER_ADDRESS = 'https://idp.example/authorize?state=abc';
+        const startReply = () => ({ ok: true, json: async () => ({ authorization_url: PROVIDER_ADDRESS }) });
+        const providerUser = { user: { id: 'user-1', has_password: false, has_identity: true } };
+        let assign;
+
+        beforeEach(() => {
+            socket.emitWithAck.mockImplementation(async (_event, { cmd }) => ({
+                success: true, data: cmd === 'tokens.scopes' ? [scope] : [],
+            }));
+            assign = vi.fn();
+            vi.stubGlobal('location', { ...window.location, assign });
+            vi.stubGlobal('fetch', vi.fn().mockResolvedValue(startReply()));
+        });
+
+        afterEach(() => {
+            vi.unstubAllGlobals();
+            window.sessionStorage.clear();
+        });
+
+        const openVerification = async () => {
+            await screen.findByText('You have no API tokens yet.');
+            fireEvent.click(screen.getByRole('button', { name: 'Create token' }));
+            fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Home Assistant' } });
+            fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+        };
+
+        it('leaves the page as it was when the feature is off', async () => {
+            renderPage({ status: { oidc_enabled: false, user: { id: 'user-1', has_password: true, has_identity: false } } });
+
+            await screen.findByText('You have no API tokens yet.');
+            expect(screen.queryByText('Sign-in methods')).toBeNull();
+            expect(screen.queryByRole('button', { name: 'Link provider account' })).toBeNull();
+        });
+
+        it('lets a password user link a provider account', async () => {
+            renderPage({ status: { oidc_enabled: true, user: { id: 'user-1', has_password: true, has_identity: false } } });
+
+            expect(await screen.findByText('Sign-in methods')).toBeInTheDocument();
+            expect(screen.getByText('Not linked')).toBeInTheDocument();
+            fireEvent.click(screen.getByRole('button', { name: 'Link provider account' }));
+
+            // Nothing is sent until the current password is typed into the dialog.
+            const dialog = await screen.findByRole('dialog');
+            expect(fetch).not.toHaveBeenCalled();
+            const typed = 'typed-in-the-dialog';
+            fireEvent.change(within(dialog).getByLabelText('Current password'), { target: { value: typed } });
+            fireEvent.click(within(dialog).getByRole('button', { name: 'Link provider account' }));
+
+            await waitFor(() => expect(assign).toHaveBeenCalledWith(PROVIDER_ADDRESS));
+            const sent = JSON.parse(fetch.mock.calls[0][1].body);
+            expect(sent.intent).toBe('link');
+            expect(Object.values(sent)).toContain(typed);
+            expect(JSON.parse(window.sessionStorage.getItem('gs.oidc.pending'))).toEqual({
+                intent: 'link', returnTo: '/account/tokens',
+            });
+        });
+
+        it('keeps the link dialog open and says why when the password is refused', async () => {
+            fetch.mockResolvedValue({ ok: false, status: 403, json: async () => ({ detail: 'password_incorrect' }) });
+            renderPage({ status: { oidc_enabled: true, user: { id: 'user-1', has_password: true, has_identity: false } } });
+
+            fireEvent.click(await screen.findByRole('button', { name: 'Link provider account' }));
+            const dialog = await screen.findByRole('dialog');
+            fireEvent.change(within(dialog).getByLabelText('Current password'), { target: { value: 'mistyped' } });
+            fireEvent.click(within(dialog).getByRole('button', { name: 'Link provider account' }));
+
+            expect(await within(dialog).findByText('Incorrect password.')).toBeInTheDocument();
+            expect(assign).not.toHaveBeenCalled();
+        });
+
+        it('offers no link to an account without a password', async () => {
+            renderPage({ status: { oidc_enabled: true, user: { id: 'user-1', has_password: false, has_identity: false } } });
+
+            expect(await screen.findByText('Not linked')).toBeInTheDocument();
+            expect(screen.queryByRole('button', { name: 'Link provider account' })).toBeNull();
+        });
+
+        it('hides the link action once an identity is linked', async () => {
+            renderPage({ status: { oidc_enabled: true, user: { id: 'user-1', has_password: true, has_identity: true } } });
+
+            expect(await screen.findByText('Linked')).toBeInTheDocument();
+            expect(screen.queryByRole('button', { name: 'Link provider account' })).toBeNull();
+        });
+
+        it('reports the outcome of a link when the person comes back', async () => {
+            renderPage({
+                status: { oidc_enabled: true, user: { id: 'user-1', has_password: true, has_identity: false } },
+                oidcResult: { intent: 'link', errorCode: 'identity_in_use' },
+            });
+
+            expect(await screen.findByText('This provider account is already linked to another user.')).toBeInTheDocument();
+        });
+
+        it('asks an account without a password to confirm at the provider, keeping the form', async () => {
+            renderPage({ status: { oidc_enabled: true, ...providerUser } });
+            await openVerification();
+
+            expect(screen.queryByLabelText('Current password')).toBeNull();
+            fireEvent.click(screen.getByRole('button', { name: 'Confirm with SSO' }));
+
+            await waitFor(() => expect(assign).toHaveBeenCalledWith(PROVIDER_ADDRESS));
+            expect(fetch).toHaveBeenCalledWith('/api/auth/oidc/start', expect.objectContaining({
+                body: JSON.stringify({ intent: 'reauth' }),
+            }));
+            expect(JSON.parse(window.sessionStorage.getItem('gs.tokens.pending'))).toEqual({
+                name: 'Home Assistant', scopes: ['station:read'], expiry: '365',
+            });
+            expect(socket.emitWithAck.mock.calls.some(([, payload]) => payload.cmd === 'tokens.create')).toBe(false);
+        });
+
+        it('creates the token with an empty password after the provider confirmed', async () => {
+            window.sessionStorage.setItem('gs.tokens.pending', JSON.stringify({
+                name: 'Home Assistant', scopes: ['station:read'], expiry: '90',
+            }));
+            socket.emitWithAck.mockImplementation(async (_event, { cmd }) => {
+                if (cmd === 'tokens.scopes') return { success: true, data: [scope] };
+                if (cmd === 'tokens.create') return { success: true, data: { token: 'shown-once', data: token } };
+                return { success: true, data: [] };
+            });
+            renderPage({ status: { oidc_enabled: true, ...providerUser }, oidcResult: { intent: 'reauth', errorCode: null } });
+
+            expect(await screen.findByText('Identity confirmed. You can create the token now.')).toBeInTheDocument();
+            fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Create token' }));
+
+            await waitFor(() => expect(screen.getByDisplayValue('shown-once')).toBeInTheDocument());
+            const createCall = socket.emitWithAck.mock.calls.find(([, payload]) => payload.cmd === 'tokens.create');
+            expect(createCall[1].data).toEqual({
+                name: 'Home Assistant', password: '', scopes: ['station:read'], expires_in_days: 90,
+            });
+        });
+
+        it('offers the provider again when the confirmation has expired', async () => {
+            socket.emitWithAck.mockImplementation(async (_event, { cmd }) => {
+                if (cmd === 'tokens.scopes') return { success: true, data: [scope] };
+                if (cmd === 'tokens.create') {
+                    return { success: false, error: 'Confirm with your sign-in provider to create a token.', error_code: 'reauth_required' };
+                }
+                return { success: true, data: [] };
+            });
+            renderPage({ status: { oidc_enabled: true, ...providerUser }, oidcResult: { intent: 'reauth', errorCode: null } });
+
+            fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Create token' }));
+
+            expect(await screen.findByText('Your confirmation has expired. Confirm with SSO again.')).toBeInTheDocument();
+            expect(screen.getByRole('button', { name: 'Confirm with SSO' })).toBeEnabled();
+        });
+
+        it('shows why a confirmation failed when the person comes back', async () => {
+            renderPage({ status: { oidc_enabled: true, ...providerUser }, oidcResult: { intent: 'reauth', errorCode: 'identity_mismatch' } });
+
+            expect(await screen.findByText(/You signed in at the provider as a different person/)).toBeInTheDocument();
+            expect(screen.getByRole('button', { name: 'Confirm with SSO' })).toBeEnabled();
         });
     });
 });

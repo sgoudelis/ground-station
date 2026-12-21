@@ -7,8 +7,12 @@ import EditOutlinedIcon from '@mui/icons-material/EditOutlined';
 import LockOutlinedIcon from '@mui/icons-material/LockOutlined';
 import { alpha } from '@mui/material/styles';
 import { useTranslation } from 'react-i18next';
+import { useDispatch, useSelector } from 'react-redux';
 import CapsButton from '../common/capsbutton.jsx';
 import { useSocket } from '../common/socket.jsx';
+import { clearOidcResult, startOidcSignIn } from './auth-slice.jsx';
+import { OIDC_INTENT_LINK, OIDC_INTENT_REAUTH } from './oidc.js';
+import { useOidcErrorMessage } from './oidc-messages.jsx';
 import { SettingsSection, SettingsSurface, SettingsSurfaceHeader } from '../settings/shared/index.js';
 
 const tokenCardSx = {
@@ -25,9 +29,36 @@ async function request(socket, cmd, data = null) {
     }
     const reply = await socket.timeout(20000).emitWithAck('api.call', { cmd, data });
     if (!reply?.success) {
-        throw new Error(reply?.error || 'API-token request failed.');
+        const failure = new Error(reply?.error || 'API-token request failed.');
+        // `reauth_required`: the account has no password and must confirm at its provider.
+        failure.code = reply?.error_code || null;
+        throw failure;
     }
     return reply.data;
+}
+
+const TOKENS_PAGE = '/account/tokens';
+// The token form waits here while an account without a password confirms at its provider.
+// Name, scopes and expiry only: nothing secret.
+const PENDING_FORM_STORAGE = 'gs.tokens.pending';
+
+function savePendingForm(form) {
+    try {
+        window.sessionStorage.setItem(PENDING_FORM_STORAGE, JSON.stringify(form));
+    } catch {
+        // Without storage the person only has to fill the form in again.
+    }
+}
+
+function takePendingForm() {
+    try {
+        const raw = window.sessionStorage.getItem(PENDING_FORM_STORAGE);
+        window.sessionStorage.removeItem(PENDING_FORM_STORAGE);
+        const parsed = raw ? JSON.parse(raw) : null;
+        return parsed && typeof parsed === 'object' ? parsed : null;
+    } catch {
+        return null;
+    }
 }
 
 function showDate(value) {
@@ -37,6 +68,21 @@ function showDate(value) {
 export default function ApiTokensPage() {
     const { t } = useTranslation('dashboard');
     const { socket } = useSocket();
+    const dispatch = useDispatch();
+    const oidcErrorMessage = useOidcErrorMessage();
+    const { user, oidcEnabled, oidcStarting, oidcStartError, oidcResult } = useSelector((state) => state.auth);
+    // Older status replies carry neither field, so treat those as password accounts.
+    const hasPassword = user?.has_password !== false;
+    const hasIdentity = Boolean(user?.has_identity);
+    // True once an account without a password has confirmed at the provider moments ago; the
+    // backend then accepts an empty password until its fresh-session window closes.
+    const [reauthConfirmed, setReauthConfirmed] = React.useState(false);
+    // Outcome of a link attempt, shown once in the sign-in section.
+    const [linkNotice, setLinkNotice] = React.useState(null);
+    const [pendingIntent, setPendingIntent] = React.useState(null);
+    const [linkOpen, setLinkOpen] = React.useState(false);
+    const [linkPassword, setLinkPassword] = React.useState('');
+    const [linkError, setLinkError] = React.useState('');
     const [tokens, setTokens] = React.useState([]);
     const [scopes, setScopes] = React.useState([]);
     const [loading, setLoading] = React.useState(true);
@@ -83,6 +129,65 @@ export default function ApiTokensPage() {
         return () => { active = false; socket?.off('connect', load); };
     }, [socket]);
 
+    // Coming back from the provider: finish what the person started on this page.
+    React.useEffect(() => {
+        if (!oidcResult) return;
+        if (oidcResult.intent === OIDC_INTENT_REAUTH) {
+            const pending = takePendingForm();
+            if (pending) {
+                setName(String(pending.name || ''));
+                if (Array.isArray(pending.scopes)) setSelectedScopes(pending.scopes);
+                if (pending.expiry) setExpiry(String(pending.expiry));
+            }
+            setReauthConfirmed(!oidcResult.errorCode);
+            setVerificationError(oidcResult.errorCode ? oidcErrorMessage(oidcResult.errorCode) : '');
+            setVerificationOpen(true);
+            dispatch(clearOidcResult());
+        } else if (oidcResult.intent === OIDC_INTENT_LINK) {
+            setLinkNotice({ errorCode: oidcResult.errorCode });
+            dispatch(clearOidcResult());
+        }
+    }, [oidcResult, dispatch, oidcErrorMessage]);
+
+    // A start request that failed shows next to the action that sent it.
+    React.useEffect(() => {
+        if (!oidcStartError) return;
+        if (pendingIntent === OIDC_INTENT_REAUTH) {
+            setVerificationError(oidcErrorMessage(oidcStartError));
+        } else if (pendingIntent === OIDC_INTENT_LINK) {
+            // The dialog stays open, so a mistyped entry can be corrected.
+            setLinkError(oidcErrorMessage(oidcStartError));
+        }
+    }, [oidcStartError, pendingIntent, oidcErrorMessage]);
+
+    const openLink = () => {
+        setLinkNotice(null);
+        setLinkError('');
+        setLinkPassword('');
+        setLinkOpen(true);
+    };
+
+    const closeLink = () => {
+        setLinkOpen(false);
+        setLinkError('');
+        setLinkPassword('');
+    };
+
+    // Linking adds a way to sign in, so the backend wants what the person typed in the dialog.
+    const startLink = (password) => {
+        setLinkError('');
+        setPendingIntent(OIDC_INTENT_LINK);
+        dispatch(startOidcSignIn({ intent: OIDC_INTENT_LINK, returnTo: TOKENS_PAGE, password }));
+        setLinkPassword('');
+    };
+
+    const startReauth = () => {
+        setVerificationError('');
+        setPendingIntent(OIDC_INTENT_REAUTH);
+        savePendingForm({ name, scopes: selectedScopes, expiry });
+        dispatch(startOidcSignIn({ intent: OIDC_INTENT_REAUTH, returnTo: TOKENS_PAGE }));
+    };
+
     const createToken = async () => {
         setBusy(true);
         setVerificationError('');
@@ -94,6 +199,7 @@ export default function ApiTokensPage() {
                 expires_in_days: expiry === 'never' ? null : Number(expiry),
             });
             setVerificationOpen(false);
+            setReauthConfirmed(false);
             setCreatedSecret(payload.token);
             setCopyError('');
             setName('');
@@ -105,7 +211,13 @@ export default function ApiTokensPage() {
                 setError(cause.message);
             }
         } catch (cause) {
-            setVerificationError(cause.message);
+            if (cause.code === 'reauth_required') {
+                // The confirmation is too old, or never happened, so offer the provider again.
+                setReauthConfirmed(false);
+                setVerificationError(t('api_tokens.verify_provider_expired', { defaultValue: 'Your confirmation has expired. Confirm with SSO again.' }));
+            } else {
+                setVerificationError(cause.message);
+            }
         } finally {
             setPassword('');
             setBusy(false);
@@ -173,6 +285,52 @@ export default function ApiTokensPage() {
                 </Alert>
 
                 {error && <Alert severity="error" onClose={() => setError('')}>{error}</Alert>}
+                {/* Only when provider sign-in is on, so the page is unchanged otherwise. */}
+                {oidcEnabled && (
+                    <SettingsSection
+                        title={t('api_tokens.signin_title', { defaultValue: 'Sign-in methods' })}
+                        description={t('api_tokens.signin_help', { defaultValue: 'How you can sign in to this station.' })}
+                    >
+                        <Stack spacing={1.5}>
+                            {linkNotice && (
+                                <Alert severity={linkNotice.errorCode ? 'error' : 'success'} onClose={() => setLinkNotice(null)}>
+                                    {linkNotice.errorCode
+                                        ? oidcErrorMessage(linkNotice.errorCode)
+                                        : t('api_tokens.link_success', { defaultValue: 'Your provider account is linked. You can now sign in with SSO.' })}
+                                </Alert>
+                            )}
+                            <Stack direction="row" spacing={1} alignItems="center">
+                                <Typography variant="body2" sx={{ minWidth: 160 }}>
+                                    {t('api_tokens.method_password', { defaultValue: 'Password' })}
+                                </Typography>
+                                <Chip size="small" variant="outlined" color={hasPassword ? 'success' : 'default'}
+                                    label={hasPassword
+                                        ? t('api_tokens.method_on', { defaultValue: 'Set up' })
+                                        : t('api_tokens.method_off', { defaultValue: 'Not set up' })} />
+                            </Stack>
+                            <Stack direction="row" spacing={1} alignItems="center">
+                                <Typography variant="body2" sx={{ minWidth: 160 }}>
+                                    {t('api_tokens.method_provider', { defaultValue: 'Provider account (SSO)' })}
+                                </Typography>
+                                <Chip size="small" variant="outlined" color={hasIdentity ? 'success' : 'default'}
+                                    label={hasIdentity
+                                        ? t('api_tokens.method_linked', { defaultValue: 'Linked' })
+                                        : t('api_tokens.method_not_linked', { defaultValue: 'Not linked' })} />
+                            </Stack>
+                            {/* Linking is confirmed with the password, so an account without one cannot start it. */}
+                            {!hasIdentity && hasPassword && (
+                                <Box>
+                                    <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
+                                        {t('api_tokens.link_help', { defaultValue: 'Link your provider account so you can also sign in with SSO. Your password keeps working.' })}
+                                    </Typography>
+                                    <CapsButton size="small" variant="outlined" onClick={openLink} disabled={oidcStarting}>
+                                        {t('api_tokens.link_provider', { defaultValue: 'Link provider account' })}
+                                    </CapsButton>
+                                </Box>
+                            )}
+                        </Stack>
+                    </SettingsSection>
+                )}
                 <SettingsSection
                     title={t('api_tokens.list_title', { defaultValue: 'Your tokens' })}
                     description={t('api_tokens.list_help', { defaultValue: 'Review access, expiration, and usage. Revoke tokens you no longer need.' })}
@@ -275,9 +433,12 @@ export default function ApiTokensPage() {
                 </DialogActions>
             </Dialog>
 
-            <Dialog open={verificationOpen} onClose={closeVerification} fullWidth maxWidth="xs" aria-labelledby="token-verification-title">
-                <Box component="form" onSubmit={(event) => { event.preventDefault(); if (!busy && password) createToken(); }}>
-                    <DialogTitle id="token-verification-title" sx={{ pb: 1 }}>
+            <Dialog open={linkOpen} onClose={closeLink} fullWidth maxWidth="xs" aria-labelledby="link-verification-title">
+                <Box component="form" onSubmit={(event) => {
+                    event.preventDefault();
+                    if (linkPassword && !oidcStarting) startLink(linkPassword);
+                }}>
+                    <DialogTitle id="link-verification-title" sx={{ pb: 1 }}>
                         <Stack direction="row" spacing={1.5} alignItems="center">
                             <Box sx={{ width: 40, height: 40, borderRadius: 2, display: 'grid', placeItems: 'center', bgcolor: 'warning.main', color: 'warning.contrastText' }}>
                                 <LockOutlinedIcon />
@@ -289,18 +450,77 @@ export default function ApiTokensPage() {
                     </DialogTitle>
                     <DialogContent sx={{ pt: '24px !important' }}>
                         <Alert severity="warning" variant="outlined" sx={{ mb: 2 }}>
-                            {t('api_tokens.verify_message', { defaultValue: 'API tokens grant access to your station. Enter your current password to confirm this token.' })}
+                            {t('api_tokens.link_verify_message', { defaultValue: 'Linking adds another way to sign in to your account. Enter your current password to confirm.' })}
                         </Alert>
-                        {verificationError && <Alert severity="error" sx={{ mb: 2 }}>{verificationError}</Alert>}
+                        {linkError && <Alert severity="error" sx={{ mb: 2 }}>{linkError}</Alert>}
                         <TextField label={t('api_tokens.password', { defaultValue: 'Current password' })}
-                            type="password" autoComplete="current-password" value={password} autoFocus fullWidth size="small"
-                            onChange={(event) => setPassword(event.target.value)} />
+                            type="password" autoComplete="current-password" value={linkPassword} autoFocus fullWidth size="small"
+                            onChange={(event) => setLinkPassword(event.target.value)} />
+                    </DialogContent>
+                    <DialogActions sx={{ px: 3, pb: 2 }}>
+                        <CapsButton onClick={closeLink} disabled={oidcStarting}>{t('api_tokens.cancel', { defaultValue: 'Cancel' })}</CapsButton>
+                        <CapsButton type="submit" variant="contained" disabled={oidcStarting || !linkPassword}>
+                            {t('api_tokens.link_provider', { defaultValue: 'Link provider account' })}
+                        </CapsButton>
+                    </DialogActions>
+                </Box>
+            </Dialog>
+
+            <Dialog open={verificationOpen} onClose={closeVerification} fullWidth maxWidth="xs" aria-labelledby="token-verification-title">
+                <Box component="form" onSubmit={(event) => {
+                    event.preventDefault();
+                    if (busy) return;
+                    if (hasPassword) {
+                        if (password) createToken();
+                    } else if (reauthConfirmed) {
+                        // The fresh provider session stands in for the password.
+                        createToken();
+                    } else {
+                        startReauth();
+                    }
+                }}>
+                    <DialogTitle id="token-verification-title" sx={{ pb: 1 }}>
+                        <Stack direction="row" spacing={1.5} alignItems="center">
+                            <Box sx={{ width: 40, height: 40, borderRadius: 2, display: 'grid', placeItems: 'center', bgcolor: 'warning.main', color: 'warning.contrastText' }}>
+                                <LockOutlinedIcon />
+                            </Box>
+                            <Typography variant="h6" component="span" fontWeight={700}>
+                                {t('api_tokens.verify_title', { defaultValue: 'Verify your identity' })}
+                            </Typography>
+                        </Stack>
+                    </DialogTitle>
+                    <DialogContent sx={{ pt: '24px !important' }}>
+                        {hasPassword ? (
+                            <Alert severity="warning" variant="outlined" sx={{ mb: 2 }}>
+                                {t('api_tokens.verify_message', { defaultValue: 'API tokens grant access to your station. Enter your current password to confirm this token.' })}
+                            </Alert>
+                        ) : (
+                            <Alert severity={reauthConfirmed ? 'success' : 'warning'} variant="outlined" sx={{ mb: 2 }}>
+                                {reauthConfirmed
+                                    ? t('api_tokens.verify_provider_done', { defaultValue: 'Identity confirmed. You can create the token now.' })
+                                    : t('api_tokens.verify_provider_message', { defaultValue: 'API tokens grant access to your station. Your account signs in through your provider, so confirm there to create this token.' })}
+                            </Alert>
+                        )}
+                        {verificationError && <Alert severity="error" sx={{ mb: 2 }}>{verificationError}</Alert>}
+                        {hasPassword && (
+                            <TextField label={t('api_tokens.password', { defaultValue: 'Current password' })}
+                                type="password" autoComplete="current-password" value={password} autoFocus fullWidth size="small"
+                                onChange={(event) => setPassword(event.target.value)} />
+                        )}
                     </DialogContent>
                     <DialogActions sx={{ px: 3, pb: 2 }}>
                         <CapsButton onClick={closeVerification} disabled={busy}>{t('api_tokens.back', { defaultValue: 'Back' })}</CapsButton>
-                        <CapsButton type="submit" variant="contained" disabled={busy || !password}>
-                            {t('api_tokens.verify_create', { defaultValue: 'Verify and create token' })}
-                        </CapsButton>
+                        {hasPassword ? (
+                            <CapsButton type="submit" variant="contained" disabled={busy || !password}>
+                                {t('api_tokens.verify_create', { defaultValue: 'Verify and create token' })}
+                            </CapsButton>
+                        ) : (
+                            <CapsButton type="submit" variant="contained" disabled={busy || oidcStarting}>
+                                {reauthConfirmed
+                                    ? t('api_tokens.create', { defaultValue: 'Create token' })
+                                    : t('api_tokens.verify_provider_button', { defaultValue: 'Confirm with SSO' })}
+                            </CapsButton>
+                        )}
                     </DialogActions>
                 </Box>
             </Dialog>

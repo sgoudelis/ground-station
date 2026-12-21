@@ -28,6 +28,7 @@ import { useTranslation } from 'react-i18next';
 import CapsButton from '../common/capsbutton.jsx';
 import { useSocket } from '../common/socket.jsx';
 import { useUsageSettings } from '../../hooks/useUsageSettings.js';
+import OidcSetupHelp from './oidc-setup-help.jsx';
 import UsageForm from './usage-form.jsx';
 import { toast } from '../../utils/toast-with-timestamp.jsx';
 import {
@@ -106,6 +107,22 @@ const SETTINGS_GROUP_DEFS = [
             'celestial_sync_past_hours',
         ],
     },
+    {
+        key: 'oidc',
+        titleKey: 'app_settings.group_oidc',
+        titleDefault: 'Sign-in Provider (OpenID Connect)',
+        descriptionKey: 'app_settings.group_oidc_help',
+        descriptionDefault: 'Let people sign in through a provider such as Authentik or Keycloak. Provider groups decide who is an admin or an operator. Password sign-in keeps working.',
+        fieldKeys: [
+            'oidc_enabled',
+            'oidc_issuer_url',
+            'oidc_client_id',
+            'oidc_client_secret',
+            'oidc_admin_group',
+            'oidc_operator_group',
+            'oidc_redirect_base_url',
+        ],
+    },
 ];
 
 const getSettingCardBackground = (applyMode, theme) => {
@@ -123,6 +140,9 @@ const formatFieldName = (key) =>
             const normalized = part.toLowerCase();
             if (normalized === 'db') {
                 return 'DB';
+            }
+            if (normalized === 'oidc' || normalized === 'id') {
+                return normalized.toUpperCase();
             }
             return part.charAt(0).toUpperCase() + part.slice(1);
         })
@@ -231,6 +251,10 @@ const AppSettingsForm = () => {
     const [draft, setDraft] = useState({});
     const [savedDraft, setSavedDraft] = useState({});
     const [visibleSensitive, setVisibleSensitive] = useState({});
+    // Sensitive keys whose stored value the admin asked to remove on the next save. The backend
+    // never sends a stored secret back and keeps it when an empty value is saved, so clearing
+    // has to be its own request field (`clear_secrets`).
+    const [clearSecrets, setClearSecrets] = useState([]);
     const [validationErrors, setValidationErrors] = useState({});
     const [loadError, setLoadError] = useState('');
     const [saveResult, setSaveResult] = useState(null);
@@ -252,7 +276,7 @@ const AppSettingsForm = () => {
             .map((field) => field.key);
     }, [draft, fields, payload?.locked, savedDraft]);
 
-    const isDirty = changedKeys.length > 0 || usage.dirty;
+    const isDirty = changedKeys.length > 0 || clearSecrets.length > 0 || usage.dirty;
     const isLoading = loading || usage.loading;
 
     const groupedFields = useMemo(() => {
@@ -333,6 +357,7 @@ const AppSettingsForm = () => {
   setDraft(nextDraft);
   setSavedDraft(nextDraft);
   setVisibleSensitive(nextSensitive);
+  setClearSecrets([]);
   setValidationErrors({});
   setSaveResult(null);
   setLoadError('');
@@ -346,6 +371,10 @@ const AppSettingsForm = () => {
 
     const handleFieldChange = (key, value) => {
         setDraft((prev) => ({ ...prev, [key]: value }));
+        // Typing a new secret replaces the stored one, so it overrides a pending clear.
+        if (value) {
+            setClearSecrets((prev) => prev.filter((item) => item !== key));
+        }
         setValidationErrors((prev) => {
             if (!prev[key]) return prev;
             const copy = { ...prev };
@@ -356,6 +385,7 @@ const AppSettingsForm = () => {
 
     const handleReset = () => {
         setDraft(savedDraft);
+        setClearSecrets([]);
         usage.reset();
         setValidationErrors({});
         setSaveResult(null);
@@ -368,6 +398,15 @@ const AppSettingsForm = () => {
 
     const handleToggleSensitive = (key) => {
         setVisibleSensitive((prev) => ({ ...prev, [key]: !prev[key] }));
+    };
+
+    const handleToggleClearSecret = (key) => {
+        const clearing = !clearSecrets.includes(key);
+        setClearSecrets((prev) => (clearing ? [...prev, key] : prev.filter((item) => item !== key)));
+        if (clearing) {
+            // Drop a half-typed replacement so the save does exactly one thing.
+            setDraft((prev) => ({ ...prev, [key]: '' }));
+        }
     };
 
     const handleSave = async () => {
@@ -388,12 +427,14 @@ const AppSettingsForm = () => {
         try {
             // Only schema-backed fields belong in app_config.json. A usage-only
             // save must not rewrite the runtime configuration at all.
-            if (changedKeys.length > 0) {
+            if (changedKeys.length > 0 || clearSecrets.length > 0) {
                 setSaveResult(null);
+                const data = { values: updates };
+                if (clearSecrets.length > 0) {
+                    data.clear_secrets = clearSecrets;
+                }
                 const response = await new Promise((resolve) => {
-                    socket.emit('api.call', {
-                        cmd: 'update-app-config', data: { values: updates },
-                    }, resolve);
+                    socket.emit('api.call', { cmd: 'update-app-config', data }, resolve);
                 });
                 if (!response?.success) {
                     setValidationErrors(response?.data?.validation_errors || {});
@@ -406,6 +447,7 @@ const AppSettingsForm = () => {
                 setPayload(nextPayload);
                 setDraft(nextDraft);
                 setSavedDraft(nextDraft);
+                setClearSecrets([]);
                 setSaveResult({
                     changedKeys: nextPayload.changed_keys || [],
                     changedHotKeys: nextPayload.changed_hot_keys || [],
@@ -530,8 +572,21 @@ const AppSettingsForm = () => {
         const isSensitive = Boolean(field.sensitive);
         const isVisible = Boolean(visibleSensitive[fieldKey]);
         const isInteger = field.value_type === 'integer';
+        // For a secret the backend only says whether one is stored (`secret_set`).
+        const secretStored = isSensitive && Boolean(payload?.secret_set?.[fieldKey]);
+        const secretClearing = isSensitive && clearSecrets.includes(fieldKey);
+        let secretHelper = '';
+        if (secretClearing) {
+            secretHelper = t('app_settings.secret_will_clear', {
+                defaultValue: 'The stored secret will be removed when you save.',
+            });
+        } else if (secretStored) {
+            secretHelper = t('app_settings.secret_stored', {
+                defaultValue: 'A secret is stored. Leave empty to keep it, or type a new one to replace it.',
+            });
+        }
 
-        return (
+        const textField = (
             <TextField
                 fullWidth
                 size="small"
@@ -539,9 +594,9 @@ const AppSettingsForm = () => {
                 label={formatFieldName(fieldKey)}
                 value={value ?? ''}
                 onChange={(event) => handleFieldChange(fieldKey, event.target.value)}
-                helperText={validationMessage || helperText}
+                helperText={validationMessage || secretHelper || helperText}
                 error={Boolean(validationMessage)}
-                disabled={loading || saving || locked}
+                disabled={loading || saving || locked || secretClearing}
                 FormHelperTextProps={{ sx: helperTextSx }}
                 inputProps={isInteger ? { min: field.minimum, max: field.maximum, step: 1 } : undefined}
                 InputProps={
@@ -567,6 +622,25 @@ const AppSettingsForm = () => {
                         : undefined
                 }
             />
+        );
+
+        if (!secretStored) {
+            return textField;
+        }
+        return (
+            <Stack spacing={0.5} alignItems="flex-start">
+                {textField}
+                <CapsButton
+                    size="small"
+                    color={secretClearing ? 'primary' : 'error'}
+                    onClick={() => handleToggleClearSecret(fieldKey)}
+                    disabled={loading || saving || locked}
+                >
+                    {secretClearing
+                        ? t('app_settings.secret_keep', { defaultValue: 'Keep stored secret' })
+                        : t('app_settings.secret_clear', { defaultValue: 'Clear stored secret' })}
+                </CapsButton>
+            </Stack>
         );
     };
 
@@ -751,6 +825,14 @@ const AppSettingsForm = () => {
                                 );
                             })}
                         </Grid>
+                        {group.key === 'oidc' && (
+                            <OidcSetupHelp
+                                socket={socket}
+                                issuerUrl={draft.oidc_issuer_url}
+                                redirectBaseUrl={draft.oidc_redirect_base_url}
+                                disabled={saving || isLoading}
+                            />
+                        )}
                     </SettingsSection>
                 ))}
 

@@ -18,6 +18,12 @@
  */
 
 import { createAsyncThunk, createSlice } from '@reduxjs/toolkit';
+import {
+    OIDC_ERROR_UNKNOWN,
+    OIDC_INTENT_SIGNIN,
+    normalizeOidcErrorCode,
+    rememberOidcReturn,
+} from './oidc.js';
 
 const AUTH_API_BASE = '/api/auth';
 const SETUP_MODE_NONE = 'none';
@@ -78,6 +84,28 @@ export const loadAuthStatus = createAsyncThunk(
             return await response.json();
         } catch (error) {
             return rejectWithValue(error?.message || 'Failed to get auth status.');
+        }
+    }
+);
+
+// The sign-in screen asks again whether a provider is enabled: an admin may have changed the
+// setting since the app loaded, and the answer from startup would hide or show the wrong button.
+export const refreshOidcEnabled = createAsyncThunk(
+    'auth/refreshOidcEnabled',
+    async (_unused, { rejectWithValue }) => {
+        try {
+            const response = await fetch(`${AUTH_API_BASE}/status`, {
+                method: 'GET',
+                headers: buildHeaders(false),
+                credentials: 'same-origin',
+            });
+            if (!response.ok) {
+                return rejectWithValue(null);
+            }
+            const payload = await response.json();
+            return Boolean(payload?.oidc_enabled);
+        } catch {
+            return rejectWithValue(null);
         }
     }
 );
@@ -144,6 +172,42 @@ export const logoutUser = createAsyncThunk(
     }
 );
 
+// Ask the backend for the provider's sign-in address, remember where to come back to, and leave
+// the app for the provider. Failures carry a short code from the response `detail`.
+export const startOidcSignIn = createAsyncThunk(
+    'auth/startOidcSignIn',
+    // `password` is only sent for a link, which the backend refuses without it.
+    async ({ intent = OIDC_INTENT_SIGNIN, returnTo = '/', password } = {}, { rejectWithValue }) => {
+        let response;
+        try {
+            response = await fetch(`${AUTH_API_BASE}/oidc/start`, {
+                method: 'POST',
+                headers: buildHeaders(true),
+                credentials: 'same-origin',
+                body: JSON.stringify(password ? { intent, password } : { intent }),
+            });
+        } catch {
+            return rejectWithValue(OIDC_ERROR_UNKNOWN);
+        }
+        if (!response.ok) {
+            return rejectWithValue(normalizeOidcErrorCode(await parseErrorMessage(response, '')));
+        }
+        let payload = null;
+        try {
+            payload = await response.json();
+        } catch {
+            payload = null;
+        }
+        const authorizationUrl = String(payload?.authorization_url || '');
+        if (!/^https?:\/\//i.test(authorizationUrl)) {
+            return rejectWithValue(OIDC_ERROR_UNKNOWN);
+        }
+        rememberOidcReturn(intent, returnTo);
+        window.location.assign(authorizationUrl);
+        return { intent };
+    }
+);
+
 export const fetchUsers = createAsyncThunk(
     'auth/fetchUsers',
     async ({ socket }, { rejectWithValue }) => {
@@ -192,6 +256,17 @@ export const resetUserPassword = createAsyncThunk(
     }
 );
 
+export const unlinkUserIdentity = createAsyncThunk(
+    'auth/unlinkUserIdentity',
+    async ({ socket, userId }, { rejectWithValue }) => {
+        try {
+            return await callUsersApi(socket, 'users.unlink_identity', { user_id: userId });
+        } catch (error) {
+            return rejectWithValue(error?.message || 'Failed to remove the provider link.');
+        }
+    }
+);
+
 export const deleteUser = createAsyncThunk(
     'auth/deleteUser',
     async ({ socket, userId }, { rejectWithValue }) => {
@@ -218,6 +293,14 @@ const authSlice = createSlice({
         users: [],
         usersLoading: false,
         error: null,
+        // Provider sign-in. `oidcEnabled` is the backend's flag; the button also stays hidden
+        // while setup is required, because the backend refuses to start a flow then.
+        oidcEnabled: false,
+        oidcStarting: false,
+        // Short error code from a failed start request.
+        oidcStartError: null,
+        // `{ intent, errorCode }` read from the callback redirect, until a screen handles it.
+        oidcResult: null,
     },
     reducers: {
         clearAuthState: (state) => {
@@ -228,6 +311,13 @@ const authSlice = createSlice({
         },
         setShowLogoutConfirmation: (state, action) => {
             state.showLogoutConfirmation = Boolean(action.payload);
+        },
+        setOidcResult: (state, action) => {
+            state.oidcResult = action.payload || null;
+        },
+        clearOidcResult: (state) => {
+            state.oidcResult = null;
+            state.oidcStartError = null;
         },
     },
     extraReducers: (builder) => {
@@ -253,9 +343,13 @@ const authSlice = createSlice({
                     // Backward compatibility for backend versions that do not yet return setup_mode.
                     state.setupMode = SETUP_MODE_FULL;
                 }
+                // The server just ended this session. A request cut off by that has left a connection
+                // error behind, which means nothing on the sign-in screen.
+                if (state.authenticated && !payload.authenticated) state.error = null;
                 state.authenticated = Boolean(payload.authenticated);
                 state.user = payload.user || null;
                 state.station = payload.station || null;
+                state.oidcEnabled = Boolean(payload.oidc_enabled);
             })
             .addCase(loadAuthStatus.rejected, (state, action) => {
                 state.loadingStatus = false;
@@ -310,6 +404,23 @@ const authSlice = createSlice({
                 state.authenticated = false;
                 state.user = null;
             })
+            // A failed refresh keeps what startup reported.
+            .addCase(refreshOidcEnabled.fulfilled, (state, action) => {
+                state.oidcEnabled = action.payload;
+            })
+            .addCase(startOidcSignIn.pending, (state) => {
+                state.oidcStarting = true;
+                state.oidcStartError = null;
+                state.oidcResult = null;
+            })
+            .addCase(startOidcSignIn.fulfilled, (state) => {
+                // The page is navigating to the provider; keep the button disabled until it does.
+                state.oidcStarting = true;
+            })
+            .addCase(startOidcSignIn.rejected, (state, action) => {
+                state.oidcStarting = false;
+                state.oidcStartError = action.payload || OIDC_ERROR_UNKNOWN;
+            })
             .addCase(fetchUsers.pending, (state) => {
                 state.usersLoading = true;
                 state.error = null;
@@ -330,12 +441,18 @@ const authSlice = createSlice({
             .addCase(updateUser.fulfilled, (state, action) => {
                 const updated = action.payload;
                 if (!updated) return;
-                state.users = state.users.map((user) => (user.id === updated.id ? updated : user));
+                // Merge: the reply leaves out list-only fields such as has_identity.
+                state.users = state.users.map((user) => (user.id === updated.id ? { ...user, ...updated } : user));
             })
             .addCase(resetUserPassword.fulfilled, (state, action) => {
                 const updated = action.payload;
                 if (!updated) return;
-                state.users = state.users.map((user) => (user.id === updated.id ? updated : user));
+                state.users = state.users.map((user) => (user.id === updated.id ? { ...user, ...updated } : user));
+            })
+            .addCase(unlinkUserIdentity.fulfilled, (state, action) => {
+                const updated = action.payload;
+                if (!updated) return;
+                state.users = state.users.map((user) => (user.id === updated.id ? { ...user, ...updated } : user));
             })
             .addCase(deleteUser.fulfilled, (state, action) => {
                 const deleted = action.payload;
@@ -347,6 +464,7 @@ const authSlice = createSlice({
                     action.type === createUser.pending.type ||
                     action.type === updateUser.pending.type ||
                     action.type === resetUserPassword.pending.type ||
+                    action.type === unlinkUserIdentity.pending.type ||
                     action.type === deleteUser.pending.type,
                 (state) => {
                     // Keep the users table and dialogs in sync with in-flight user-management requests.
@@ -359,6 +477,7 @@ const authSlice = createSlice({
                     action.type === createUser.fulfilled.type ||
                     action.type === updateUser.fulfilled.type ||
                     action.type === resetUserPassword.fulfilled.type ||
+                    action.type === unlinkUserIdentity.fulfilled.type ||
                     action.type === deleteUser.fulfilled.type,
                 (state) => {
                     state.loadingAction = false;
@@ -370,6 +489,7 @@ const authSlice = createSlice({
                     action.type === createUser.rejected.type ||
                     action.type === updateUser.rejected.type ||
                     action.type === resetUserPassword.rejected.type ||
+                    action.type === unlinkUserIdentity.rejected.type ||
                     action.type === deleteUser.rejected.type,
                 (state, action) => {
                     state.loadingAction = false;
@@ -379,5 +499,6 @@ const authSlice = createSlice({
     },
 });
 
-export const { clearAuthState, setShowLogoutConfirmation } = authSlice.actions;
+export const { clearAuthState, setShowLogoutConfirmation, setOidcResult, clearOidcResult } =
+    authSlice.actions;
 export default authSlice.reducer;
