@@ -15,7 +15,6 @@ from typing import Dict
 
 import numpy as np
 import psutil
-from scipy import signal
 
 from common.adsb import aircraft_record
 from common.adsbstorage import AdsbStorage
@@ -32,26 +31,24 @@ BANDWIDTH = 2_000_000
 
 
 class AdsbChannel:
+    """Moves the VFO to the centre and resamples for readsb, with no filter of its own.
+
+    The edges of the half microsecond pulses take up the whole band. Each part of it that is
+    missing costs readsb messages, the weak ones first.
+    """
+
     def __init__(self, input_rate, offset):
         self.rate = input_rate
         self.offset = offset
         self.mixer = Mixer()
         self.resampler = StreamResampler(input_rate, SAMPLE_RATE)
-        self.taps = signal.firwin(65, BANDWIDTH / 2, fs=SAMPLE_RATE)
-        self.state = np.zeros(len(self.taps) - 1, dtype=np.complex128)
 
     def process(self, samples):
         if self.offset:
             samples = self.mixer.shift(samples, -self.offset, self.rate)
         samples = self.resampler.process(samples)
-        if not len(samples):
-            # Too few input samples for one output sample; the resampler keeps them
-            # for the next chunk. lfilter rejects an empty input.
-            return b""
-        filtered, state = signal.lfilter(self.taps, [1.0], samples, zi=self.state)
-        self.state = np.asarray(state, dtype=np.complex128)
         # readsb accepts interleaved signed integers, not complex float samples.
-        values = np.ascontiguousarray(filtered, dtype=np.complex64).view(np.float32)
+        values = np.ascontiguousarray(samples, dtype=np.complex64).view(np.float32)
         return (np.clip(values, -1, 1) * 32767).astype("<i2").tobytes()
 
 

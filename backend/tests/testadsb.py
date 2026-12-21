@@ -12,7 +12,7 @@ import pytest
 from common.adsb import aircraft_record
 from common.adsbstorage import WINDOW_SECONDS, AdsbStorage
 from common.auth import AUTHENTICATED_SOCKET_ROOM
-from demodulators.adsbdecoder import AdsbChannel, AdsbDecoder
+from demodulators.adsbdecoder import SAMPLE_RATE, AdsbChannel, AdsbDecoder
 from library.inventory import LibraryInventory
 from pipeline.config.decoderconfigservice import DecoderConfigService
 from pipeline.orchestration.processmanager import ProcessManager
@@ -254,6 +254,47 @@ def test_channel_preserves_chunk_boundaries_and_signed_iq():
     chunks = b"".join(channel.process(part) for part in np.array_split(samples, 17))
     np.testing.assert_allclose(np.frombuffer(chunks, "<i2"), np.frombuffer(whole, "<i2"), atol=1)
     assert len(whole) == 7500 * 4
+
+
+def weak_messages(rate, offset, count=100):
+    """The same message once a millisecond, 14 dB above the noise and ``offset`` Hz off centre."""
+    frame = np.frombuffer(bytes.fromhex("8D4840D6202CC371C32CE0576098"), np.uint8)
+    pulses = [1, 0, 1, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0]
+    for bit in np.unpackbits(frame):
+        pulses += [1, 0] if bit else [0, 1]
+    # Eight points in each sample: a sample is the part of its time that a pulse was on.
+    time = np.arange(8 * count * rate // 1000) / (8 * rate)
+    slot = (time % 0.0010003 / 0.5e-6).astype(int)
+    signal = np.append(pulses, 0)[np.minimum(slot, len(pulses))].reshape(-1, 8).mean(axis=1)
+    signal = signal * np.exp(2j * np.pi * offset * time[::8])
+    rng = np.random.default_rng(1)
+    noise = rng.normal(size=(2, len(signal))) * np.sqrt(rate / SAMPLE_RATE / 2) * 10 ** (-14 / 20)
+    return ((signal + noise[0] + 1j * noise[1]) * 0.1).astype(np.complex64)
+
+
+@pytest.mark.parametrize("rate, offset", [(SAMPLE_RATE, 0), (8_000_000, 1_000_000)])
+def test_readsb_decodes_weak_messages(tmp_path, rate, offset):
+    worker = decoder(tmp_path, adsb_capture_messages=True)
+    worker.storage = Mock()
+    try:
+        worker._process_iq(
+            {
+                "samples": weak_messages(rate, offset),
+                "sample_rate": rate,
+                "center_freq": 1_090_000_000 - offset,
+                "vfo_states": {1: {"active": True, "center_freq": 1_090_000_000}},
+            }
+        )
+        # End the input of readsb and read what it still has to say.
+        worker.selector.unregister(worker.child.stdin)
+        worker.child.stdin.close()
+        while worker.selector.get_map():
+            worker._read_output(1)
+    finally:
+        worker._stop_child()
+
+    # With a filter 2 MHz wide in front of it, readsb decodes 46 and 69 of the 100.
+    assert worker.storage.append.call_count >= 95
 
 
 def test_channel_keeps_a_chunk_too_short_for_one_output_sample():
