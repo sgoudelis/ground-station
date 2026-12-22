@@ -120,7 +120,16 @@ class Mixer:
 
 
 class StreamResampler:
-    """Causal polyphase resampling with a shared clock across input chunks."""
+    """Causal polyphase resampling with a shared clock across input chunks.
+
+    Every block of ``down`` input samples gives ``up`` output samples, each with taps of its
+    own. A :class:`FilterBank` computes them, several times as fast as
+    ``scipy.signal.upfirdn``. The more output samples a block has, the more of what the bank
+    multiplies is zero, and above ``MOST_FILTERS`` of them it is not reliably the faster one.
+    Those ratios stay with upfirdn, as do factors the bank is not made for.
+    """
+
+    MOST_FILTERS = 32
 
     def __init__(self, input_rate, output_rate):
         ratio = (Fraction(str(output_rate)) / Fraction(str(input_rate))).limit_denominator(100000)
@@ -131,21 +140,43 @@ class StreamResampler:
             if scale > 1
             else np.ones(1)
         )
-        self.history = np.empty(0)
+        self.bank = None
+        if self.up <= self.MOST_FILTERS and 2 <= self.down <= FilterBank.PRODUCT_TERMS // 4:
+            self.bank = self._filter_bank()
+        self.history = np.empty(0, dtype=np.float32)
         self.base = 0
         self.received = 0
         self.emitted = 0
+
+    def _filter_bank(self):
+        """Return a filter for each output sample of a block, over the input up to its end."""
+        # Output sample r of a block takes input sample i of it with tap r * down - i * up.
+        # Filters count back from the last input sample, into the blocks before this one.
+        inputs = np.arange(self.down - 1, -((len(self.taps) - 1) // self.up) - 1, -1)
+        tap = np.arange(self.up)[:, np.newaxis] * self.down - inputs * self.up
+        # A zero on each side of the taps stands for all that lie beyond them.
+        return FilterBank(np.take(np.pad(self.taps, 1), tap + 1, mode="clip"), self.down)
+
+    def _filter(self, data, begin, end):
+        """Return output samples ``begin`` to ``end`` of filtering ``data``."""
+        if self.bank is None:
+            return signal.upfirdn(self.taps, data, up=self.up, down=self.down)[begin:end]
+        first, last = begin // self.up, -(-end // self.up)  # The blocks they are in.
+        blocks = self.bank.filter(data, (first + 1) * self.down - 1, last - first)
+        result = blocks.reshape(-1)[begin - first * self.up : end - first * self.up]
+        if not np.iscomplexobj(data):
+            result = result.real
+        return result.astype(np.result_type(data, np.float64))  # As upfirdn returns it.
 
     def process(self, samples):
         if not len(samples):
             return np.empty(0)
         data = np.concatenate((self.history, samples))
-        filtered = signal.upfirdn(self.taps, data, up=self.up, down=self.down)
         self.received += len(samples)
         available = (self.received * self.up + self.down - 1) // self.down
         # History starts on a down-factor boundary, keeping the polyphase grid fixed.
         origin = self.base * self.up // self.down
-        result = filtered[self.emitted - origin : available - origin]
+        result = self._filter(data, self.emitted - origin, available - origin)
         self.emitted = available
         memory = (len(self.taps) + self.up - 1) // self.up
         base = max(0, (self.received - memory) // self.down * self.down)
@@ -154,17 +185,11 @@ class StreamResampler:
         return result
 
 
-class Decimator:
-    """Low-pass filter complex samples and keep every ``factor``-th one, chunk by chunk.
+class FilterBank:
+    """Run FIR filters over the same samples, each giving one output per ``factor`` of them.
 
-    The output is the same as ``scipy.signal.lfilter(taps, 1, stream)[::factor]`` run over
-    the whole stream at once: the input history and the position of the next kept sample
-    carry over from one chunk to the next.
-
-    From a factor of ``MATRIX_FROM_FACTOR`` up, only the kept samples are computed, as
-    matrix products (the polyphase form). At a factor of 1 there is nothing to skip and
-    such a product has a single column, so it moves more memory than it saves work, and
-    plain convolution of every input sample is faster.
+    ``taps`` has a row for each filter. Only the outputs asked for are computed, as matrix
+    products (the polyphase form).
 
     The work is split into many small real products instead of one large complex one. A
     BLAS library hands a large product to all of its threads, and those then keep a core
@@ -176,7 +201,6 @@ class Decimator:
     ``PRODUCT_TERMS / 4``, because the smallest product has two rows and two columns.
     """
 
-    MATRIX_FROM_FACTOR = 2
     # Most multiplications in one matrix product.
     PRODUCT_TERMS = 1 << 16
     # Input samples filtered per block, about 1 MB of complex64.
@@ -187,7 +211,8 @@ class Decimator:
     def __init__(self, taps, factor):
         self.taps = np.asarray(taps, dtype=np.float32)
         self.factor = int(factor)
-        rows = -(-len(self.taps) // self.factor)
+        self._filters, count = self.taps.shape
+        rows = self._filters * -(-count // self.factor)
         # One product takes a group of matrix rows and a run of input rows, at least two
         # of each. numpy hands a product with one row or one column to another BLAS
         # routine, which some OpenBLAS versions thread from 9,216 multiplications.
@@ -196,12 +221,94 @@ class Decimator:
         group_rows = max(2, -(-rows // self._groups))
         self._input_rows = area // group_rows
         rows = self._groups * group_rows
-        padded = np.zeros(rows * self.factor, dtype=np.float32)
-        padded[: len(self.taps)] = self.taps
-        # Row j holds taps j * factor to (j + 1) * factor - 1, last first.
-        self._matrix = np.ascontiguousarray(padded.reshape(rows, self.factor)[:, ::-1])
-        # Kept samples computed per block.
+        self._matrix = np.zeros((rows, self.factor), dtype=np.float32)
+        self._rows = rows // self._filters  # Matrix rows of each filter. Some may be left over.
+        padded = np.zeros((self._filters, self._rows * self.factor), dtype=np.float32)
+        padded[:, :count] = self.taps
+        # Row j of a filter holds its taps j * factor to (j + 1) * factor - 1, last first.
+        self._matrix[: self._filters * self._rows] = padded.reshape(-1, self.factor)[:, ::-1]
+        # Outputs of each filter computed per block.
         self._block = max(1, min(self.BLOCK_SAMPLES // self.factor, self.BLOCK_PRODUCTS // rows))
+
+    def filter(self, data, first, count):
+        """Return ``count`` outputs of every filter, with a column for each, as complex64.
+
+        The newest sample of the first outputs is ``data[first]``, and of the next ones
+        ``data[first + factor]``. Samples before and after ``data`` count as zero.
+        """
+        # Input row r is the factor samples from start + r * factor. Output m of a filter
+        # is the sum over its matrix rows j of row j times input row m + rows - 1 - j. The
+        # products give every matrix row against every input row, and each output is the
+        # sum along one diagonal of them.
+        filters, rows, factor = self._filters, self._rows, self.factor
+        start = first - rows * factor + 1
+        widest = min(self._block, count) + rows - 1  # Input rows of the largest block.
+        part = np.empty((widest, factor), dtype=np.float32)
+        products = np.empty((len(self._matrix), widest), dtype=np.float32)
+        out = np.empty((count, filters), dtype=np.complex64)
+        parts = out.view(np.float32).reshape(count, filters, 2)
+        for done in range(0, count, self._block):
+            size = min(self._block, count - done)
+            width = size + rows - 1
+            begin = start + done * factor
+            before = max(0, -begin)  # Samples of this block that lie before the data.
+            held = data[begin + before : max(0, begin + width * factor)]
+            for index, source in enumerate((held.real, held.imag)):
+                flat = part[:width].reshape(-1)
+                flat[:before] = 0
+                flat[before : before + len(held)] = source
+                flat[before + len(held) :] = 0
+                self._multiply(part[:width], products[:, :width])
+                # products[j, m + rows - 1 - j] for every j and m, without a loop over j,
+                # and the same in the rows of the next filters.
+                item = products.itemsize
+                diagonals = np.lib.stride_tricks.as_strided(
+                    products.reshape(-1)[rows - 1 :],
+                    shape=(filters, rows, size),
+                    strides=(rows * widest * item, (widest - 1) * item, item),
+                )
+                parts[done : done + size, :, index] = diagonals.sum(axis=1).T
+        return out
+
+    def _multiply(self, inputs, products):
+        """Set ``products`` to every matrix row times every input row, in small products."""
+        rows, factor = self._matrix.shape
+        matrix = self._matrix.reshape(1, self._groups, rows // self._groups, factor)
+        width = len(inputs)
+        step = min(self._input_rows, width)
+        runs = [(0, width - width % step)]
+        if width % step:
+            # The input rows left over go in one more product, with the rows before them
+            # to make a full run.
+            runs.append((width - step, width))
+        for begin, end in runs:
+            np.matmul(
+                matrix,
+                inputs[begin:end].reshape(-1, 1, step, factor).swapaxes(2, 3),
+                out=products[:, begin:end]
+                .reshape(self._groups, rows // self._groups, -1, step)
+                .transpose(2, 0, 1, 3),
+            )
+
+
+class Decimator(FilterBank):
+    """Low-pass filter complex samples and keep every ``factor``-th one, chunk by chunk.
+
+    The output is the same as ``scipy.signal.lfilter(taps, 1, stream)[::factor]`` run over
+    the whole stream at once: the input history and the position of the next kept sample
+    carry over from one chunk to the next.
+
+    From a factor of ``MATRIX_FROM_FACTOR`` up, only the kept samples are computed, with a
+    :class:`FilterBank` of one filter. At a factor of 1 there is nothing to skip and its
+    products have a single column, so they move more memory than they save work, and plain
+    convolution of every input sample is faster.
+    """
+
+    MATRIX_FROM_FACTOR = 2
+
+    def __init__(self, taps, factor):
+        super().__init__(np.asarray(taps, dtype=np.float32)[np.newaxis], factor)
+        self.taps = self.taps[0]
         self.reset()
 
     def reset(self):
@@ -229,53 +336,7 @@ class Decimator:
         return np.convolve(window, self.taps, mode="valid")[:: self.factor]
 
     def _filter_kept_samples(self, data, first, count):
-        # Input row r is the factor samples from start + r * factor. Output m is the sum
-        # over the matrix rows j of row j times input row m + rows - 1 - j. The products
-        # give every matrix row against every input row, and each output is the sum
-        # along one diagonal of them.
-        rows, factor = self._matrix.shape
-        start = first - self._matrix.size + 1
-        widest = min(self._block, count) + rows - 1  # Input rows of the largest block.
-        part = np.empty((widest, factor), dtype=np.float32)
-        products = np.empty((rows, widest), dtype=np.float32)
-        out = np.empty(count, dtype=np.complex64)
-        parts = out.view(np.float32).reshape(count, 2)
-        for done in range(0, count, self._block):
-            size = min(self._block, count - done)
-            width = size + rows - 1
-            begin = start + done * factor
-            inputs = data[begin : begin + width * factor].reshape(width, factor)
-            for index, source in enumerate((inputs.real, inputs.imag)):
-                part[:width] = source
-                self._multiply(part[:width], products[:, :width])
-                # products[j, m + rows - 1 - j] for every j and m, without a loop over j.
-                diagonals = np.lib.stride_tricks.as_strided(
-                    products.reshape(-1)[rows - 1 :],
-                    shape=(rows, size),
-                    strides=((widest - 1) * products.itemsize, products.itemsize),
-                )
-                parts[done : done + size, index] = diagonals.sum(axis=0)
-        return out
-
-    def _multiply(self, inputs, products):
-        """Set ``products`` to every matrix row times every input row, in small products."""
-        rows, factor = self._matrix.shape
-        matrix = self._matrix.reshape(1, self._groups, rows // self._groups, factor)
-        width = len(inputs)
-        step = min(self._input_rows, width)
-        runs = [(0, width - width % step)]
-        if width % step:
-            # The input rows left over go in one more product, with the rows before them
-            # to make a full run.
-            runs.append((width - step, width))
-        for begin, end in runs:
-            np.matmul(
-                matrix,
-                inputs[begin:end].reshape(-1, 1, step, factor).swapaxes(2, 3),
-                out=products[:, begin:end]
-                .reshape(self._groups, rows // self._groups, -1, step)
-                .transpose(2, 0, 1, 3),
-            )
+        return self.filter(data, first, count)[:, 0]
 
 
 # What a first decimation stage leaves of a signal that it folds onto the channel, in dB.
