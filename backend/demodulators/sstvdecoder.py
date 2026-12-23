@@ -32,7 +32,7 @@ except Exception:
     HAS_SETPROCTITLE = False
 
 from demodulators.basedecoderprocess import BaseDecoderProcess
-from demodulators.decoderspec import DecoderCapabilities, Parameter
+from demodulators.decoderspec import DecoderCapabilities, Parameter, ValueLabel
 from demodulators.dsp import IIRDecimator, Mixer
 from demodulators.sstvdsp import AudioResampler, ToneData
 from pipeline.config.decoderconfig import DecoderConfig
@@ -1435,6 +1435,24 @@ PARAMETERS = (
         ),
         setting="sstv_mode",
         default="auto",
+        label="SSTV Mode",
+        help_text="Use the received VIS code or force a specific SSTV mode",
+        value_labels=(
+            ValueLabel(
+                "auto", "Auto-detect (VIS code)", "Automatically detect mode from VIS signal"
+            ),
+            ValueLabel("robot36", "Force: Robot 36", "Ignore VIS and decode as Robot 36"),
+            ValueLabel("martin_m1", "Force: Martin M1", "Ignore VIS and decode as Martin M1"),
+            ValueLabel("martin_m2", "Force: Martin M2", "Ignore VIS and decode as Martin M2"),
+            ValueLabel("scottie_s1", "Force: Scottie S1", "Ignore VIS and decode as Scottie S1"),
+            ValueLabel("scottie_s2", "Force: Scottie S2", "Ignore VIS and decode as Scottie S2"),
+            ValueLabel("scottie_dx", "Force: Scottie DX", "Ignore VIS and decode as Scottie DX"),
+            ValueLabel(
+                "wraase_sc2_180",
+                "Force: Wraase SC2-180",
+                "Ignore VIS and decode as Wraase SC2-180",
+            ),
+        ),
     ),
 )
 
@@ -1453,6 +1471,7 @@ def sstv_config(satellite: Dict, transmitter: Dict, overrides: Dict) -> DecoderC
 
 DECODER = DecoderCapabilities(
     name="sstv",
+    label="SSTV",
     decoder_class=SSTVDecoder,
     needs_raw_iq=True,  # Receives IQ directly (integrated FM demod)
     required_demodulator=None,  # Has integrated FM demodulator

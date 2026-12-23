@@ -33,7 +33,7 @@ from satellites.components.demodulators.afsk_demodulator import afsk_demodulator
 
 from constants import FramingType  # noqa: E402
 from demodulators.basedecoderprocess import BaseDecoderProcess  # noqa: E402
-from demodulators.decoderspec import DecoderCapabilities, Parameter  # noqa: E402
+from demodulators.decoderspec import DecoderCapabilities, Parameter, ValueLabel  # noqa: E402
 from demodulators.dsp import Decimator, Mixer, OverlapRepeats  # noqa: E402
 from pipeline.config.packetconfig import PacketConfig  # noqa: E402
 from telemetry.parser import TelemetryParser  # noqa: E402
@@ -688,13 +688,39 @@ class APRSDecoder(BaseDecoderProcess):
 __all__ = ["DecoderStatus", "APRSMessageHandler", "APRSFlowgraph", "APRSDecoder"]
 
 
+# The form says this of one value of each parameter.
+SATELLITE_VARIANTS = "Some satellite APRS variants"
+
 # What the decoder registry needs to know about this decoder.
 PARAMETERS = (
     Parameter(
-        "baudrate", int, above=0, maximum=10_000_000, default=1200, suggestions=(1143, 1200, 1240)
+        "baudrate",
+        int,
+        above=0,
+        maximum=10_000_000,
+        default=1200,
+        suggestions=(1143, 1200, 1240),
+        label="Baud Rate",
+        help_text="Symbol rate in symbols/second",
+        value_labels=(
+            ValueLabel(1143, "1143 baud", "Some satellites"),
+            ValueLabel(1200, "1200 baud", "Bell 202 (APRS, VHF packet radio)"),
+            ValueLabel(1240, "1240 baud", SATELLITE_VARIANTS),
+        ),
     ),
     Parameter(
-        "af_carrier", float, above=0, maximum=1_000_000_000, default=1700, suggestions=(1700, 1810)
+        "af_carrier",
+        float,
+        above=0,
+        maximum=1_000_000_000,
+        default=1700,
+        suggestions=(1700, 1810),
+        label="Audio Carrier Frequency",
+        help_text="Center frequency of the audio FSK tones",
+        value_labels=(
+            ValueLabel(1700, "1700 Hz", "Bell 202 APRS standard"),
+            ValueLabel(1810, "1810 Hz", SATELLITE_VARIANTS),
+        ),
     ),
     Parameter(
         "deviation",
@@ -703,11 +729,19 @@ PARAMETERS = (
         maximum=1_000_000_000,
         default=500,
         suggestions=(500, 565, 600),
+        label="Frequency Deviation",
+        help_text="Audio frequency shift from carrier",
+        value_labels=(
+            ValueLabel(500, "500 Hz", "Standard for 1200 baud (Bell 202)"),
+            ValueLabel(565, "565 Hz", "Some satellites"),
+            ValueLabel(600, "600 Hz", SATELLITE_VARIANTS),
+        ),
     ),
 )
 
 DECODER = DecoderCapabilities(
     name="aprs",
+    label="APRS",
     decoder_class=APRSDecoder,
     needs_raw_iq=True,
     required_demodulator=None,

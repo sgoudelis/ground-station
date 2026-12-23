@@ -495,9 +495,29 @@ class AdsbDecoder(BaseDecoderProcess):
 # What the decoder registry needs to know about this decoder.
 PARAMETERS = (
     Parameter(
-        "save_interval", int, minimum=0, maximum=3600, setting="adsb_save_interval", default=5
+        "save_interval",
+        int,
+        minimum=0,
+        maximum=3600,
+        setting="adsb_save_interval",
+        default=5,
+        label="Aircraft history interval (seconds)",
+        help_text=(
+            "Save each aircraft at this interval. Zero saves every new state snapshot. Live UI "
+            "updates remain limited to once per second."
+        ),
     ),
-    Parameter("capture_messages", bool, setting="adsb_capture_messages", default=False),
+    Parameter(
+        "capture_messages",
+        bool,
+        setting="adsb_capture_messages",
+        default=False,
+        label="Save raw ADS-B messages",
+        help_text=(
+            "Also save CRC-valid DF17/18 messages with ICAO addresses for later inspection. "
+            "This increases disk usage."
+        ),
+    ),
 )
 
 
@@ -514,6 +534,7 @@ def adsb_config(satellite: Dict, transmitter: Dict, overrides: Dict) -> DecoderC
 
 DECODER = DecoderCapabilities(
     name="adsb",
+    label="ADS-B",
     decoder_class=AdsbDecoder,
     needs_raw_iq=True,
     required_demodulator=None,

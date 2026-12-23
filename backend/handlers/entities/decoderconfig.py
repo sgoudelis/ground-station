@@ -18,7 +18,12 @@
 from typing import Any, Dict, Optional, Union
 
 from pipeline.config.decoderconfigservice import decoder_config_service
-from pipeline.registries.decoderregistry import DECODER_MODULES
+from pipeline.registries.decoderregistry import DECODER_MODULES, decoder_registry
+
+
+async def list_decoders(sio: Any, data: Optional[Dict], logger: Any, sid: str) -> Dict[str, Any]:
+    """Return what each decoder declares, and why any decoder could not be loaded."""
+    return {"success": True, "data": decoder_registry.describe_decoders()}
 
 
 async def get_decoder_config(
@@ -239,6 +244,7 @@ def register_handlers(registry):
     """Register decoder configuration handlers with the command registry."""
     registry.register_batch(
         {
+            "decoders.list": (list_decoders, "api_call"),
             "get-decoder-config": (get_decoder_config, "api_call"),
             "get-decoder-configs-batch": (get_decoder_configs_batch, "api_call"),
         }

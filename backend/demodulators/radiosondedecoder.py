@@ -21,7 +21,7 @@ from scipy import signal
 from common.iqsamples import require_complex64
 from common.sondestorage import SondeStorage
 from demodulators.basedecoderprocess import BaseDecoderProcess
-from demodulators.decoderspec import DecoderCapabilities, Parameter
+from demodulators.decoderspec import DecoderCapabilities, Parameter, ValueLabel
 from demodulators.dsp import Mixer, StreamResampler
 from pipeline.config.decoderconfig import DecoderConfig
 from telemetry.context import ParseContext
@@ -716,9 +716,24 @@ PARAMETERS = (
         options=("auto", "rs41", "dfm", "m10m20"),
         setting="radiosonde_type",
         default="auto",
+        label="Sonde type",
+        help_text="Automatically detect RS41, DFM and M10/M20, or choose a family.",
+        value_labels=(
+            ValueLabel("auto", "Auto"),
+            ValueLabel("rs41", "RS41"),
+            ValueLabel("dfm", "DFM"),
+            ValueLabel("m10m20", "M10 / M20"),
+        ),
     ),
     Parameter(
-        "sample_rate", int, options=(48000, 96000), setting="radiosonde_sample_rate", default=48000
+        "sample_rate",
+        int,
+        options=(48000, 96000),
+        setting="radiosonde_sample_rate",
+        default=48000,
+        label="Processing sample rate",
+        help_text="The selected VFO channel is resampled to this rate for radiosonde decoding.",
+        value_labels=(ValueLabel(48000, "48 kS/s"), ValueLabel(96000, "96 kS/s")),
     ),
     Parameter(
         "save_interval",
@@ -727,6 +742,12 @@ PARAMETERS = (
         maximum=3600,
         setting="radiosonde_save_interval",
         default=5,
+        label="Packet save interval (seconds)",
+        help_text=(
+            "Save one packet per sonde at this interval. Use 0 to save every packet. Decoding "
+            "continues at full rate; first and final fixes and ascent/descent changes are "
+            "retained."
+        ),
     ),
 )
 
@@ -754,6 +775,7 @@ def radiosonde_config(satellite: Dict, transmitter: Dict, overrides: Dict) -> De
 
 DECODER = DecoderCapabilities(
     name="radiosonde",
+    label="Radiosonde",
     decoder_class=RadiosondeDecoder,
     needs_raw_iq=True,
     required_demodulator=None,

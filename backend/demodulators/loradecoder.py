@@ -24,7 +24,7 @@ from gnuradio import filter, gr, lora_sdr  # noqa: E402
 from common.iqsamples import require_complex64  # noqa: E402
 from common.meshstorage import MeshStorage  # noqa: E402
 from demodulators.basedecoderprocess import BaseDecoderProcess  # noqa: E402
-from demodulators.decoderspec import DecoderCapabilities, Parameter  # noqa: E402
+from demodulators.decoderspec import DecoderCapabilities, Parameter, ValueLabel  # noqa: E402
 from demodulators.dsp import Mixer  # noqa: E402
 from demodulators.loraconfig import (  # noqa: E402
     lora_bandwidth,
@@ -510,15 +510,51 @@ class LoRaDecoder(BaseDecoderProcess):
 
 
 # What the decoder registry needs to know about this decoder.
+BANDWIDTHS = (7800, 10400, 15600, 20800, 31250, 41700, 62500, 125000, 250000, 500000)
+
 PARAMETERS = (
-    Parameter("sf", int, default=7, suggestions=(7, 8, 9, 10, 11, 12)),
+    Parameter(
+        "sf",
+        int,
+        default=7,
+        suggestions=(7, 8, 9, 10, 11, 12),
+        label="Spreading Factor",
+        help_text="Higher SF = longer range but slower data rate",
+        value_labels=(
+            ValueLabel(7, "SF7", "Fastest, shortest range"),
+            ValueLabel(8, "SF8"),
+            ValueLabel(9, "SF9"),
+            ValueLabel(10, "SF10"),
+            ValueLabel(11, "SF11"),
+            ValueLabel(12, "SF12", "Slowest, longest range"),
+        ),
+    ),
     Parameter(
         "bw",
         int,
         default=125000,
-        suggestions=(7800, 10400, 15600, 20800, 31250, 41700, 62500, 125000, 250000, 500000),
+        suggestions=BANDWIDTHS,
+        label="Bandwidth",
+        help_text="Signal bandwidth in Hz",
+        value_labels=tuple(ValueLabel(bw, f"{bw / 1000:g} kHz") for bw in BANDWIDTHS),
     ),
-    Parameter("cr", int, default=1, suggestions=(1, 2, 3, 4)),
+    Parameter(
+        "cr",
+        int,
+        default=1,
+        suggestions=(1, 2, 3, 4),
+        label="Coding Rate",
+        help_text=(
+            "Coding rate (TinyGS cr=5–8 means 4/5–4/8). Read from explicit headers; "
+            "configured here for implicit headers."
+        ),
+        value_labels=(
+            ValueLabel(1, "4/5", "Least overhead, fastest"),
+            ValueLabel(2, "4/6"),
+            ValueLabel(3, "4/7"),
+            ValueLabel(4, "4/8", "Most overhead, most robust"),
+        ),
+    ),
     Parameter(
         "sync_word",
         list,
@@ -528,21 +564,75 @@ PARAMETERS = (
         default=[0x12],
         # Any sync word, the legacy symbol pair of 0x12, then each network byte.
         suggestions=([0, 0], [8, 16], *([value] for value in range(256))),
+        label="Sync Word",
+        help_text="Network byte: MeshCore 0x12, Meshtastic 0x2B, LoRaWAN and KOSAR 0x34.",
+        value_labels=(
+            ValueLabel([0, 0], "Accept any sync word"),
+            ValueLabel([8, 16], "Legacy symbols [8, 16] (0x12)"),
+            *(ValueLabel([value], f"0x{value:02X} ({value})") for value in range(256)),
+        ),
     ),
-    Parameter("preamble_len", int, default=8),
+    Parameter(
+        "preamble_len",
+        int,
+        default=8,
+        label="Preamble Length",
+        help_text="Number of preamble symbols.",
+    ),
     # A saved client configuration may still send the forced-LDRO flag by its old name.
     # 2 is automatic, 0 off and 1 forced on.
-    Parameter("ldro_mode", int, aliases=("fldro",), default=2, suggestions=(2, 0, 1)),
-    Parameter("implicit_header", bool, default=False),
+    Parameter(
+        "ldro_mode",
+        int,
+        aliases=("fldro",),
+        default=2,
+        suggestions=(2, 0, 1),
+        label="Low Data Rate Optimization",
+        help_text="Automatic follows symbol duration. TinyGS fldro=true forces it on.",
+        value_labels=(
+            ValueLabel(2, "Automatic"),
+            ValueLabel(0, "Off"),
+            ValueLabel(1, "On (forced)"),
+        ),
+    ),
+    Parameter(
+        "implicit_header",
+        bool,
+        default=False,
+        label="Implicit Header",
+        help_text=(
+            "Enable for packets without a transmitted header. Coding rate, CRC and payload "
+            "length must match the transmitter."
+        ),
+    ),
     Parameter(
         "payload_length",
         int,
         default=255,
         suggestions=tuple(range(1, 256)),
         shown_when=("implicit_header", True),
+        label="Implicit Payload Length",
+        help_text="Payload bytes, excluding CRC. Used only with implicit headers.",
+        value_labels=tuple(ValueLabel(length, f"{length} bytes") for length in range(1, 256)),
     ),
-    Parameter("has_crc", bool, default=True, shown_when=("implicit_header", True)),
-    Parameter("invert_iq", bool, default=False),
+    Parameter(
+        "has_crc",
+        bool,
+        default=True,
+        shown_when=("implicit_header", True),
+        label="Implicit Payload CRC",
+        help_text=(
+            "Used only with implicit headers. Explicit headers announce CRC presence. Packets "
+            "with a failed CRC are discarded; packets without CRC are marked unchecked."
+        ),
+    ),
+    Parameter(
+        "invert_iq",
+        bool,
+        default=False,
+        label="Invert IQ",
+        help_text="Enable for inverted LoRa modulation (TinyGS: iq).",
+    ),
 )
 
 
@@ -563,6 +653,7 @@ def lora_config(satellite: Dict, transmitter: Dict, overrides: Dict) -> DecoderC
 
 DECODER = DecoderCapabilities(
     name="lora",
+    label="LoRa",
     decoder_class=LoRaDecoder,
     needs_raw_iq=True,
     required_demodulator=None,
