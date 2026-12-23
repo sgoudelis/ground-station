@@ -34,6 +34,9 @@ FSK_DECODER_FRAMINGS = {
     FramingType.AX100_RS,
 }
 
+# The same for create_bpsk_deframer, in the order the form shows them.
+BPSK_DECODER_FRAMINGS = (FramingType.AX25, FramingType.AX25_PLAIN, FramingType.DOKA)
+
 
 # APRS uses AX.25 UI frames, but its 1200-baud Bell 202 modem does not use
 # the G3RUH scrambler used by the existing generic AX.25 decoder setting.

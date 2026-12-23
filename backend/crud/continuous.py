@@ -11,7 +11,7 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from common.continuous import Definition, UpdateDefinition, VersionedIdentity, normalize_vfo_mode
+from common.continuous import Definition, UpdateDefinition, VersionedIdentity, normalize_stored_vfo
 from db.models import ContinuousObservations, SDRs, SDRType
 
 
@@ -28,7 +28,7 @@ def _serialize(row: Any, receiver_name: str | None) -> dict[str, Any]:
         "auto_start": row.auto_start,
         "config_version": row.config_version,
         "sdr": {**row.sdr_config, "id": str(row.sdr_id), "name": receiver_name or ""},
-        "vfos": [normalize_vfo_mode(vfo) for vfo in row.vfos],
+        "vfos": [normalize_stored_vfo(vfo) for vfo in row.vfos],
         "created_at": row.created_at.isoformat(),
         "updated_at": row.updated_at.isoformat(),
     }
@@ -100,7 +100,7 @@ def _same_definition(row: Any, values: dict[str, Any]) -> bool:
     # Legacy rows can still contain the inactive audio fallback. Treat the
     # equivalent exclusive representation as the same create/import retry.
     existing = {key: getattr(row, key) for key in values}
-    existing["vfos"] = [normalize_vfo_mode(vfo) for vfo in row.vfos]
+    existing["vfos"] = [normalize_stored_vfo(vfo) for vfo in row.vfos]
     return existing == values
 
 
