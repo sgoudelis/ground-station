@@ -1195,6 +1195,19 @@
       "operator": "Operator"
     }
   },
+  "decoder_form": {
+    "auto": "Auto",
+    "on": "On",
+    "off": "Off",
+    "not_loaded": "The decoder settings have not arrived from the server yet. Saved settings are kept.",
+    "unavailable": "This decoder is not available on the server, so its settings cannot be changed. Saved settings are kept. Reason: {{reason}}",
+    "enter_value": "Enter a value",
+    "enter_number": "Enter a number",
+    "enter_whole_number": "Enter a whole number",
+    "enter_whole_number_between": "Enter a whole number between {{min}} and {{max}}.",
+    "enter_list": "Enter whole numbers separated by commas",
+    "enter_list_up_to": "Enter up to {{longest}} whole numbers separated by commas"
+  },
   "decoder_parameters": {
     "spreading_factor": "Spreading Factor",
     "higher_sf_longer_range_but_slower_data_rate": "Higher SF = longer range but slower data rate",

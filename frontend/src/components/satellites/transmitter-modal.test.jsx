@@ -3,6 +3,9 @@ import {configureStore} from '@reduxjs/toolkit';
 import {act, cleanup, fireEvent, render, screen, waitFor, within} from '@testing-library/react';
 import {Provider} from 'react-redux';
 import {afterEach, beforeEach, expect, it, vi} from 'vitest';
+import {declareDecoders, sendDeclarations} from '../../test/decoder-catalog.js';
+import decoderCatalogReducer from '../waterfall/decoder-catalog-slice.js';
+import {setDecoderCatalog} from '../waterfall/decoder-parameters.js';
 import i18n from '../../i18n/config.js';
 import satellitesReducer from './satellite-slice.jsx';
 import TransmitterModal from './transmitter-modal.jsx';
@@ -11,6 +14,7 @@ const socket = vi.hoisted(() => ({emit: vi.fn()}));
 vi.mock('../common/socket.jsx', () => ({useSocket: () => ({socket})}));
 
 beforeEach(() => {
+    declareDecoders();
     socket.emit.mockReset();
     socket.emit.mockImplementation((_event, request, reply) => {
         reply({success: true, data: [request.data]});
@@ -23,7 +27,7 @@ afterEach(async () => {
 });
 
 function renderTransmitter(profile = {sf: 10, bw: 203125, cr: 1, sync_word: [18]}) {
-    const store = configureStore({reducer: {satellites: satellitesReducer}});
+    const store = configureStore({reducer: {satellites: satellitesReducer, decoderCatalog: decoderCatalogReducer}});
     const transmitter = {
         id: 'profile-1', description: 'Test Satellite LoRa', source: 'tinygs',
         type: 'Transmitter', status: 'active', alive: true,
@@ -35,6 +39,7 @@ function renderTransmitter(profile = {sf: 10, bw: 203125, cr: 1, sync_word: [18]
             <TransmitterModal open onClose={vi.fn()} transmitter={transmitter} satelliteId={44001}/>
         </Provider>
     );
+    return store;
 }
 
 it('sends the selected TinyGS LoRa profile when editing a transmitter', async () => {
@@ -78,6 +83,25 @@ it('allows clearing a profile preamble without storing zero or a decoder default
     fireEvent.click(screen.getByRole('button', {name: 'Save Changes'}));
     await waitFor(() => expect(socket.emit).toHaveBeenCalled());
     expect(socket.emit.mock.calls[0][1].data.lora_config).toEqual({sf: 10});
+});
+
+it('keeps the LoRa profile while the declarations have not arrived', async () => {
+    setDecoderCatalog([]);
+    renderTransmitter({sf: 10, preamble_len: 17});
+    expect(screen.getByText(/The decoder settings have not arrived from the server yet/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', {name: 'Save Changes'}));
+    await waitFor(() => expect(socket.emit).toHaveBeenCalled());
+    expect(socket.emit.mock.calls[0][1].data.lora_config).toEqual({sf: 10, preamble_len: 17});
+});
+
+it('shows the settings of the LoRa profile when the declarations arrive', async () => {
+    setDecoderCatalog([]);
+    const store = renderTransmitter({preamble_len: 17});
+    expect(screen.queryByRole('spinbutton', {name: 'Preamble Length'})).not.toBeInTheDocument();
+
+    await act(async () => sendDeclarations(store));
+    expect(screen.getByRole('spinbutton', {name: 'Preamble Length'})).toHaveValue(17);
+    expect(screen.queryByText(/The decoder settings have not arrived/)).not.toBeInTheDocument();
 });
 
 it('saves an FSK transmitter with AX.25 framing without a scrambler', async () => {

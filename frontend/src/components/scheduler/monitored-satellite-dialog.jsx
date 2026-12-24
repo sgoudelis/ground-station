@@ -80,8 +80,9 @@ import {
 import { useSocket } from '../common/socket.jsx';
 import { getLibreTargetOptions, isLibrePairSupported, resolveTranslationBackend, TranslationBackendField, useLibreTranslateCapabilities } from '../common/translation-options.jsx';
 import { SatelliteSelector } from './satellite-selector.jsx';
-import { getSatdumpPipelines, getDecoderParameters, getDecoderDefaultParameters, areDecoderParametersValid } from '../waterfall/decoder-parameters.js';
-import { DecoderNumberField } from '../waterfall/decoder-number-field.jsx';
+import { getSatdumpPipelines, getDecoderParameters, getDecoderDefaultParameters, areDecoderParametersValid, getParameterOptions, getParameterValue } from '../waterfall/decoder-parameters.js';
+import DecoderSettingsNotice from '../waterfall/decoder-settings-notice.jsx';
+import { DecoderValueField } from '../waterfall/decoder-value-field.jsx';
 import { DecoderConfigSuggestion } from './decoder-config-suggestion.jsx';
 import { ObservationRigFields } from './observation-rig-fields.jsx';
 import SdrSessionFields from './sdr-session-fields.jsx';
@@ -224,6 +225,8 @@ export default function MonitoredSatelliteDialog({ onExited }) {
     const sdrParametersError = useSelector((state) => state.scheduler?.sdrParametersError || {});
     const isSaving = useSelector((state) => state.scheduler?.isSavingMonitoredSatellite || false);
     const saveError = useSelector((state) => state.scheduler?.monitoredSatelliteError);
+    // Draw the decoder settings again when the backend's declarations arrive.
+    useSelector((state) => state.decoderCatalog);
     const [pendingAction, setPendingAction] = useState(null);
     const [actionError, setActionError] = useState(null);
     const [openDeleteConfirm, setOpenDeleteConfirm] = useState(false);
@@ -652,7 +655,7 @@ export default function MonitoredSatelliteDialog({ onExited }) {
                     config: {
                         ...currentTask.config,
                         decoder_type: value,
-                        parameters: getDecoderDefaultParameters(value, t),
+                        parameters: getDecoderDefaultParameters(value),
                         bandwidth: nextBandwidth,
                     },
                 };
@@ -702,7 +705,7 @@ export default function MonitoredSatelliteDialog({ onExited }) {
             return null;
         }
 
-        const currentValue = currentParams[paramKey] ?? paramDef.default;
+        const currentValue = getParameterValue(paramDef, currentParams[paramKey]);
 
         if (paramDef.type === 'select') {
             // JSON values preserve LoRa sync arrays when loading saved tasks.
@@ -719,7 +722,7 @@ export default function MonitoredSatelliteDialog({ onExited }) {
                         }}
                         label={paramDef.label}
                     >
-                        {paramDef.options.map((option) => (
+                        {getParameterOptions(paramDef, currentValue).map((option) => (
                             <MenuItem
                                 key={JSON.stringify(option.value)}
                                 value={JSON.stringify(option.value)}
@@ -729,16 +732,6 @@ export default function MonitoredSatelliteDialog({ onExited }) {
                         ))}
                     </Select>
                 </FormControl>
-            );
-        } else if (paramDef.type === 'number') {
-            return (
-                <DecoderNumberField
-                    key={paramKey}
-                    definition={paramDef}
-                    value={currentValue}
-                    disabled={isBusy}
-                    onChange={(value) => handleDecoderParameterChange(taskIndex, paramKey, value)}
-                />
             );
         } else if (paramDef.type === 'switch') {
             return (
@@ -755,7 +748,15 @@ export default function MonitoredSatelliteDialog({ onExited }) {
             );
         }
 
-        return null;
+        return (
+            <DecoderValueField
+                key={paramKey}
+                definition={paramDef}
+                value={currentValue}
+                disabled={isBusy}
+                onChange={(value) => handleDecoderParameterChange(taskIndex, paramKey, value)}
+            />
+        );
     };
 
     const getTaskSummaryOptionLabel = (options, value, fallback = value) => {
@@ -1957,6 +1958,7 @@ export default function MonitoredSatelliteDialog({ onExited }) {
                                                                     }}
                                                                 />
 
+                                                                {Object.keys(decoderParams).length === 0 && <DecoderSettingsNotice decoder={decoderType} />}
                                                                 {Object.keys(decoderParams).length > 0 && (
                                                                     <>
                                                                         <Divider sx={{ my: 1 }}>

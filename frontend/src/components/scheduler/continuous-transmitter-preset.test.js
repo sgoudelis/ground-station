@@ -1,14 +1,27 @@
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
+import { declareDecoders } from '../../test/decoder-catalog.js';
+import { setDecoderCatalog } from '../waterfall/decoder-parameters.js';
 import { applyContinuousTransmitter } from './continuous-transmitter-preset.js';
 import { createContinuousVfo, setContinuousDecoder } from './continuous-observation-utils.js';
 
 const vfo = () => createContinuousVfo(145800000);
+
+beforeEach(declareDecoders);
 
 describe('continuous observation transmitter presets', () => {
     it('takes only the frequency from an APT transmitter, which has no decoder', () => {
         const original = vfo();
         const result = applyContinuousTransmitter(original, { mode: 'APT', downlink_low: 137100000 });
         expect(result).toEqual({ ...original, frequency: 137100000 });
+    });
+
+    it.each([
+        { mode: 'FM', description: 'ISS APRS', baud: 1200 }, { mode: 'GMSK', baud: 9600 },
+    ])('takes only the frequency while the declarations have not arrived', (transmitter) => {
+        setDecoderCatalog([]);
+        const original = vfo();
+        expect(applyContinuousTransmitter(original, { ...transmitter, downlink_low: 145825000 }))
+            .toEqual({ ...original, frequency: 145825000 });
     });
 
     it('prefills Bell 202 APRS without retaining the source identity', () => {

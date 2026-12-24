@@ -37,9 +37,9 @@ import {
 } from '@mui/material';
 import CloseIcon from '@mui/icons-material/Close';
 import { useSelector } from 'react-redux';
-import { getDecoderParameters } from './vfo-marker/vfo-config.js';
-import { areDecoderParametersValid } from './decoder-parameters.js';
-import { DecoderNumberField } from './decoder-number-field.jsx';
+import { areDecoderParametersValid, getDecoderParameters, getParameterOptions, getParameterValue } from './decoder-parameters.js';
+import DecoderSettingsNotice from './decoder-settings-notice.jsx';
+import { DecoderValueField } from './decoder-value-field.jsx';
 import LoraProfileSelect from './lora-profile-select.jsx';
 import { DecoderConfigSuggestion } from '../scheduler/decoder-config-suggestion.jsx';
 import { selectRunningRigTransmitters } from '../target/transmitter-selectors.js';
@@ -90,6 +90,8 @@ const DecoderParamsDialog = ({
     const transmitters = useSelector(selectRunningRigTransmitters);
     const liveVfoFrequency = useSelector(state => state.vfo?.vfoMarkers?.[vfoIndex]?.frequency);
     const selectedSDRId = useSelector(state => state.waterfall?.selectedSDRId);
+    // Draw the form again when the backend's declarations arrive.
+    useSelector(state => state.decoderCatalog);
     const vfo = vfoMarkers?.[vfoIndex];
     // The parent mounts this dialog only while open; keep edits out of Redux until Apply.
     const [draft, setDraft] = React.useState(() => ({
@@ -116,6 +118,7 @@ const DecoderParamsDialog = ({
 
     // Pass the component translator so parameter labels/tooltips stay localized.
     const decoderParams = getDecoderParameters(decoder, t);
+    const hasSettings = Object.keys(decoderParams).length > 0;
     const parametersEnabled = draft.parametersEnabled; // Default to disabled
     const parametersValid = !parametersEnabled || areDecoderParametersValid(decoder, draft.parameters);
     const gnssAdvice = decoder === 'gnss' ? getGnssTuningAdvice({
@@ -288,7 +291,7 @@ const DecoderParamsDialog = ({
                         applyLabel={t('decoder_params_dialog.use_suggestion', { defaultValue: 'Use suggestion' })}
                     />
 
-                    {decoder === 'lora' && (
+                    {decoder === 'lora' && hasSettings && (
                         <LoraProfileSelect
                             vfoIndex={vfoIndex}
                             parameters={draft.parameters}
@@ -392,8 +395,9 @@ const DecoderParamsDialog = ({
                         </Box>
                     )}
 
+                    {!hasSettings && <DecoderSettingsNotice decoder={decoder} />}
                     {Object.entries(decoderParams).map(([paramKey, paramDef]) => {
-                        const currentValue = draft.parameters[paramKey] ?? paramDef.default;
+                        const currentValue = getParameterValue(paramDef, draft.parameters[paramKey]);
 
                         // Handle conditional visibility
                         if (paramDef.visibleWhen && !paramDef.visibleWhen(draft.parameters)) {
@@ -402,8 +406,8 @@ const DecoderParamsDialog = ({
 
                         return (
                             <Box key={paramKey} sx={{ mb: 2.5 }}>
-                                {paramDef.type === 'number' && (
-                                    <DecoderNumberField
+                                {['number', 'text', 'list'].includes(paramDef.type) && (
+                                    <DecoderValueField
                                         definition={paramDef}
                                         value={currentValue}
                                         disabled={!vfoActive[vfoIndex] || !parametersEnabled}
@@ -432,7 +436,7 @@ const DecoderParamsDialog = ({
                                             }}
                                             sx={{ fontSize: '0.875rem' }}
                                         >
-                                            {paramDef.options.map((opt, idx) => (
+                                            {getParameterOptions(paramDef, currentValue).map((opt) => (
                                                 <MenuItem
                                                     key={JSON.stringify(opt.value)}
                                                     value={JSON.stringify(opt.value)}
