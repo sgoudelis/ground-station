@@ -1,0 +1,16 @@
+# Plumber configuration: the built-in defaults, plus the deltas below.
+extends: plumber:default
+
+github:
+  controls:
+    # Release tags (v*.*.*) have no ruleset yet. Delete these two lines once a
+    # tag ruleset restricts who can create them (repository Settings > Rules).
+    tagMustBeProtected:
+      enabled: false
+
+    # Third-party actions this repository already runs, on top of the defaults.
+    githubActionMustComeFromAuthorizedSources:
+      includePlumberDefaults: true
+      trustedGithubActions:
+        - contributor-assistant/github-action
+        - softprops/action-gh-release

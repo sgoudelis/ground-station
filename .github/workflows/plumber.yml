@@ -1,0 +1,36 @@
+name: Plumber
+
+on:
+  push:
+    branches: [ main, develop ]
+  pull_request:
+    branches: [ main, develop ]
+
+# The check reads the workflows. Its job adds the two scopes it needs.
+permissions:
+  contents: read
+
+jobs:
+  plumber:
+    name: Plumber workflow check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      # Reads the workflow states and one run log to tell what the default
+      # token can really write.
+      actions: read
+      # Uploads the findings to code scanning.
+      security-events: write
+
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      # Fails when the workflows score under 85 out of 100. Pull requests from
+      # forks get a read-only token, so they skip the code scanning upload.
+      - uses: getplumber/plumber@f2818a49b87f65b0b8f73c6bd5d255a4ac6f194d # v0.7.40
+        with:
+          min-points: 85
+          upload-sarif: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
