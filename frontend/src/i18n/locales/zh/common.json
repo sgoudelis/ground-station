@@ -1179,6 +1179,19 @@
     "project_x": "Project X",
     "loading_page": "页面加载中"
   },
+  "decoder_form": {
+    "auto": "自动",
+    "on": "开",
+    "off": "关",
+    "not_loaded": "尚未从服务器收到解码器设置。已保存的设置会保留。",
+    "unavailable": "此解码器在服务器上不可用，因此无法更改其设置。已保存的设置会保留。原因：{{reason}}",
+    "enter_value": "请输入一个值",
+    "enter_number": "请输入一个数字",
+    "enter_whole_number": "请输入一个整数",
+    "enter_whole_number_between": "请输入 {{min}} 到 {{max}} 之间的整数。",
+    "enter_list": "请输入以逗号分隔的整数",
+    "enter_list_up_to": "请输入最多 {{longest}} 个以逗号分隔的整数"
+  },
   "decoder_parameters": {
     "baud_rate": "波特率",
     "sstv_mode": "SSTV 模式",

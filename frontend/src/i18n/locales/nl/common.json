@@ -1109,6 +1109,19 @@
     "page_not_found": "Pagina niet gevonden",
     "the_page_you_requested_does_not_exist_or_may_have_been_m": "De opgevraagde pagina bestaat niet of is mogelijk verplaatst."
   },
+  "decoder_form": {
+    "auto": "Automatisch",
+    "on": "Aan",
+    "off": "Uit",
+    "not_loaded": "De decoderinstellingen zijn nog niet van de server ontvangen. Opgeslagen instellingen blijven behouden.",
+    "unavailable": "Deze decoder is niet beschikbaar op de server, dus de instellingen kunnen niet worden gewijzigd. Opgeslagen instellingen blijven behouden. Reden: {{reason}}",
+    "enter_value": "Voer een waarde in",
+    "enter_number": "Voer een getal in",
+    "enter_whole_number": "Voer een geheel getal in",
+    "enter_whole_number_between": "Voer een geheel getal in tussen {{min}} en {{max}}.",
+    "enter_list": "Voer gehele getallen in, gescheiden door komma's",
+    "enter_list_up_to": "Voer maximaal {{longest}} gehele getallen in, gescheiden door komma's"
+  },
   "decoder_parameters": {
     "spreading_factor": "Spreading factor",
     "higher_sf_longer_range_but_slower_data_rate": "Hogere SF = groter bereik maar tragere datasnelheid",

@@ -1,15 +1,19 @@
-import { describe, expect, it } from 'vitest';
-import { getLoraParameters, mapParametersToBackend } from '../decoder-parameters.js';
-import { findLoraProfile, LORA_PROFILES } from '../lora-profiles.js';
+import { beforeEach, describe, expect, it } from 'vitest';
+import { declareDecoders } from '../../../test/decoder-catalog.js';
+import { getDecoderParameters, mapParametersToBackend } from '../decoder-parameters.js';
+import { findLoraProfile, getLoraProfileParameters, LORA_PROFILES } from '../lora-profiles.js';
+
+beforeEach(declareDecoders);
 
 describe('LoRa receiver profile contracts', () => {
     it('provides complete profiles supported by the parameter controls and backend mapping', () => {
-        const definitions = getLoraParameters();
+        const definitions = getDecoderParameters('lora');
         expect(new Set(LORA_PROFILES.map(profile => profile.id)).size).toBe(LORA_PROFILES.length);
         for (const profile of LORA_PROFILES) {
-            expect(Object.keys(profile.parameters).sort()).toEqual(Object.keys(definitions).sort());
+            const parameters = getLoraProfileParameters(profile);
+            expect(Object.keys(parameters).sort()).toEqual(Object.keys(definitions).sort());
             for (const [key, definition] of Object.entries(definitions)) {
-                const value = profile.parameters[key];
+                const value = parameters[key];
                 if (definition.type === 'select') {
                     expect(definition.options.some(option => JSON.stringify(option.value) === JSON.stringify(value)), key).toBe(true);
                 } else if (definition.type === 'number') {
@@ -20,8 +24,8 @@ describe('LoRa receiver profile contracts', () => {
                     expect(typeof value).toBe('boolean');
                 }
             }
-            expect(findLoraProfile(profile.parameters, profile.id)?.id).toBe(profile.id);
-            expect(mapParametersToBackend('lora', profile.parameters)).toEqual(expect.objectContaining({
+            expect(findLoraProfile(parameters, profile.id)?.id).toBe(profile.id);
+            expect(mapParametersToBackend('lora', parameters)).toEqual(expect.objectContaining({
                 implicit_header: false, ldro_mode: 2, payload_length: 255,
             }));
         }
@@ -50,7 +54,7 @@ describe('LoRa receiver profile contracts', () => {
         ]);
         for (const profile of LORA_PROFILES.filter(profile => profile.family === 'lorawan')) {
             const downlink = profile.id.includes('-downlink-');
-            expect(mapParametersToBackend('lora', profile.parameters)).toEqual(expect.objectContaining({
+            expect(mapParametersToBackend('lora', getLoraProfileParameters(profile))).toEqual(expect.objectContaining({
                 sync_word: [0x34], preamble_len: 8, cr: 1,
                 invert_iq: downlink, has_crc: !downlink,
             }));

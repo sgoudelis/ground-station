@@ -45,6 +45,7 @@ import fileBrowserReducer, { fileBrowserPersistVersion, reconcileFileBrowserPers
 import packetMapReducer from '../packetmap/packet-map-slice.jsx';
 import decodersReducer from '../decoders/decoders-slice.jsx';
 import decoderCatalogReducer from '../waterfall/decoder-catalog-slice.js';
+import { setDecoderCatalog } from '../waterfall/decoder-parameters.js';
 import libraryVersionsReducer from '../settings/library-versions-slice.jsx';
 import performanceReducer from '../performance/performance-slice.jsx';
 import systemInfoReducer from '../settings/system-info-slice.jsx';
@@ -512,6 +513,10 @@ export const store = configureStore({
             },
         }).concat(backendSyncMiddleware),
 });
+
+// The settings helpers also serve code outside components. This listener comes before those of
+// the components, so a form that is drawn again already finds the new declarations.
+store.subscribe(() => setDecoderCatalog(store.getState().decoderCatalog.decoders));
 
 //export default store;
 export const persistor = persistStore(store);

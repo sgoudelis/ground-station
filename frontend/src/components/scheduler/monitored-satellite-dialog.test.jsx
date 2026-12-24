@@ -3,10 +3,12 @@ import { configureStore } from '@reduxjs/toolkit';
 import { Provider } from 'react-redux';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { declareDecoders, loadedCatalog, missingCatalog, sendDeclarations } from '../../test/decoder-catalog.js';
 import '../../i18n/config.js';
 import schedulerReducer from './scheduler-slice.jsx';
 import MonitoredSatelliteDialog from './monitored-satellite-dialog.jsx';
-import { getDecoderDefaultParameters } from '../waterfall/decoder-parameters.js';
+import decoderCatalogReducer from '../waterfall/decoder-catalog-slice.js';
+import { getDecoderDefaultParameters, setDecoderCatalog } from '../waterfall/decoder-parameters.js';
 
 const socket = vi.hoisted(() => ({ emit: vi.fn() }));
 vi.mock('../common/socket.jsx', () => ({ useSocket: () => ({ socket }) }));
@@ -36,6 +38,7 @@ const satellite = {
 let requests;
 
 beforeEach(() => {
+    declareDecoders();
     requests = [];
     socket.emit.mockReset();
     socket.emit.mockImplementation((_event, request, acknowledge) => {
@@ -49,7 +52,7 @@ beforeEach(() => {
     });
 });
 
-function renderDialog(editing = true, selectedSatellite = satellite) {
+function renderDialog(editing = true, selectedSatellite = satellite, catalog = loadedCatalog) {
     const initialState = schedulerReducer(undefined, { type: '@@INIT' });
     const sdrState = { sdrs: [{ id: 'sdr-1', name: 'Test SDR', type: 'test' }] };
     const rotatorState = { rotators: [] };
@@ -62,8 +65,10 @@ function renderDialog(editing = true, selectedSatellite = satellite) {
             rotators: () => rotatorState,
             rigs: () => rigState,
             trackerInstances: () => trackerState,
+            decoderCatalog: decoderCatalogReducer,
         },
         preloadedState: {
+            decoderCatalog: catalog,
             scheduler: {
                 ...initialState,
                 monitoredSatelliteDialogOpen: true,
@@ -107,6 +112,60 @@ describe('monitored satellite dialog', () => {
         await waitFor(() => expect(save).toBeEnabled());
         fireEvent.click(save);
         expect(requests[0].data.sessions[0].tasks[0].config.parameters.lora_preamble_len).toBe(17);
+    });
+
+    const decoderTask = (decoder_type, parameters) => {
+        const selectedSatellite = structuredClone(satellite);
+        selectedSatellite.sessions[0].tasks = [{
+            id: 'decoder-task', type: 'decoder', config: { decoder_type, transmitter_id: '', parameters },
+        }];
+        return selectedSatellite;
+    };
+    const savedParameters = () => requests.find((request) => request.data?.sessions)
+        .data.sessions[0].tasks[0].config.parameters;
+
+    it('gives a decoder the app does not know a form with each kind of parameter', async () => {
+        renderDialog(true, decoderTask('beacon', { beacon_rate: 777, beacon_slots: 3 }));
+        fireEvent.click(screen.getByRole('button', { name: /Decoder.*BEACON/ }));
+
+        fireEvent.change(await screen.findByRole('textbox', { name: 'Words' }), { target: { value: '1, 2' } });
+        expect(screen.queryByRole('spinbutton', { name: 'Window' })).not.toBeInTheDocument();
+        selectOption('Mode', 'Fast mode');
+        fireEvent.change(screen.getByRole('spinbutton', { name: 'Window' }), { target: { value: '7' } });
+        fireEvent.click(screen.getByRole('checkbox', { name: /^Invert/ }));
+        selectOption('Slots', 'Auto');
+        // A saved value that is not offered is shown and kept.
+        expect(screen.getByText('777')).toBeVisible();
+
+        const save = screen.getByRole('button', { name: 'Save and Generate' });
+        await waitFor(() => expect(save).toBeEnabled());
+        fireEvent.click(save);
+        expect(savedParameters()).toEqual({
+            beacon_rate: 777, beacon_slots: null, beacon_words: [1, 2], beacon_mode: 'fast', beacon_window: 7, beacon_invert: true,
+        });
+    });
+
+    it('keeps the saved settings while the declarations have not arrived', async () => {
+        setDecoderCatalog([]);
+        renderDialog(true, decoderTask('lora', { lora_sf: 9 }), missingCatalog);
+        fireEvent.click(screen.getByRole('button', { name: /Decoder.*LoRa/ }));
+
+        expect(await screen.findByText(/The decoder settings have not arrived from the server yet/)).toBeVisible();
+        const save = screen.getByRole('button', { name: 'Save and Generate' });
+        await waitFor(() => expect(save).toBeEnabled());
+        fireEvent.click(save);
+        expect(savedParameters()).toEqual({ lora_sf: 9 });
+    });
+
+    it('shows the settings when the declarations arrive in an open form', async () => {
+        setDecoderCatalog([]);
+        const store = renderDialog(true, decoderTask('beacon', { beacon_words: [1, 2] }), missingCatalog);
+        fireEvent.click(screen.getByRole('button', { name: /Decoder.*BEACON/ }));
+        await screen.findByText(/The decoder settings have not arrived/);
+
+        await act(async () => sendDeclarations(store));
+        expect(screen.getByRole('textbox', { name: 'Words' })).toHaveValue('1, 2');
+        expect(screen.queryByText(/The decoder settings have not arrived/)).not.toBeInTheDocument();
     });
 
     it('shows no settings for a task saved with the removed Geoscan image decoder and can change it', async () => {

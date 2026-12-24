@@ -98,8 +98,9 @@ import {
 import { fetchSDRs } from '../hardware/sdr-slice.jsx';
 import { fetchSatellite } from '../satellites/satellite-slice.jsx';
 import { SatelliteSelector } from './satellite-selector.jsx';
-import { getSatdumpPipelines, getDecoderParameters, getDecoderDefaultParameters, areDecoderParametersValid } from '../waterfall/decoder-parameters.js';
-import { DecoderNumberField } from '../waterfall/decoder-number-field.jsx';
+import { getSatdumpPipelines, getDecoderParameters, getDecoderDefaultParameters, areDecoderParametersValid, getParameterOptions, getParameterValue } from '../waterfall/decoder-parameters.js';
+import DecoderSettingsNotice from '../waterfall/decoder-settings-notice.jsx';
+import { DecoderValueField } from '../waterfall/decoder-value-field.jsx';
 import { DecoderConfigSuggestion } from './decoder-config-suggestion.jsx';
 import { ObservationRigFields } from './observation-rig-fields.jsx';
 import SdrSessionFields from './sdr-session-fields.jsx';
@@ -251,6 +252,8 @@ const ObservationFormDialog = ({ onExited, routeOpen, routeActive = true, routeO
     const sdrParametersError = useSelector((state) => state.scheduler?.sdrParametersError || {});
     const isSaving = useSelector((state) => state.scheduler?.isSavingObservation || false);
     const saveError = useSelector((state) => state.scheduler?.observationError);
+    // Draw the decoder settings again when the backend's declarations arrive.
+    useSelector((state) => state.decoderCatalog);
 
     const [activeSessionIndex, setActiveSessionIndex] = useState(0);
     const trackerInfoByRotatorId = useMemo(() => {
@@ -845,7 +848,7 @@ const ObservationFormDialog = ({ onExited, routeOpen, routeActive = true, routeO
                     config: {
                         ...currentTask.config,
                         decoder_type: value,
-                        parameters: getDecoderDefaultParameters(value, t),
+                        parameters: getDecoderDefaultParameters(value),
                         bandwidth: nextBandwidth,
                     },
                 };
@@ -888,7 +891,7 @@ const ObservationFormDialog = ({ onExited, routeOpen, routeActive = true, routeO
             return null;
         }
 
-        const currentValue = currentParams[paramKey] ?? paramDef.default;
+        const currentValue = getParameterValue(paramDef, currentParams[paramKey]);
 
         if (paramDef.type === 'select') {
             // JSON values preserve LoRa sync arrays when loading saved tasks.
@@ -905,7 +908,7 @@ const ObservationFormDialog = ({ onExited, routeOpen, routeActive = true, routeO
                         }}
                         label={paramDef.label}
                     >
-                        {paramDef.options.map((option) => (
+                        {getParameterOptions(paramDef, currentValue).map((option) => (
                             <MenuItem
                                 key={JSON.stringify(option.value)}
                                 value={JSON.stringify(option.value)}
@@ -920,16 +923,6 @@ const ObservationFormDialog = ({ onExited, routeOpen, routeActive = true, routeO
                         </Typography>
                     )}
                 </FormControl>
-            );
-        } else if (paramDef.type === 'number') {
-            return (
-                <DecoderNumberField
-                    key={paramKey}
-                    definition={paramDef}
-                    value={currentValue}
-                    disabled={isFormDisabled}
-                    onChange={(value) => handleDecoderParameterChange(taskIndex, paramKey, value)}
-                />
             );
         } else if (paramDef.type === 'switch') {
             return (
@@ -956,7 +949,15 @@ const ObservationFormDialog = ({ onExited, routeOpen, routeActive = true, routeO
             );
         }
 
-        return null;
+        return (
+            <DecoderValueField
+                key={paramKey}
+                definition={paramDef}
+                value={currentValue}
+                disabled={isFormDisabled}
+                onChange={(value) => handleDecoderParameterChange(taskIndex, paramKey, value)}
+            />
+        );
     };
 
     // Calculate if all tasks fit within SDR bandwidth
@@ -2030,6 +2031,7 @@ const ObservationFormDialog = ({ onExited, routeOpen, routeActive = true, routeO
                                                             }}
                                                         />
 
+                                                        {Object.keys(decoderParams).length === 0 && <DecoderSettingsNotice decoder={decoderType} />}
                                                         {Object.keys(decoderParams).length > 0 && (
                                                             <>
                                                                 <Divider sx={{ my: 1 }}>

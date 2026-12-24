@@ -328,7 +328,8 @@ RULES = {
         **{f"enable_{system}": FLAG for system in ("gps", "galileo", "glonass", "beidou", "qzss")},
     },
     "lora": {
-        **{key: WHOLE for key in ("sf", "bw", "cr", "preamble_len", "ldro_mode", "payload_length")},
+        **{key: WHOLE for key in ("sf", "bw", "cr", "ldro_mode", "payload_length")},
+        "preamble_len": ([5, 65535], [4, 65536]),
         **{key: FLAG for key in ("implicit_header", "has_crc", "invert_iq")},
         "sync_word": ([[], [18], [0, 4095]], [[4096], [-1], [1, 2, 3], 18]),
     },

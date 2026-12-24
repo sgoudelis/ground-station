@@ -14,8 +14,9 @@ import { alpha } from '@mui/material/styles';
 import { Add, Close, DeleteOutline, ExpandMore, GraphicEq, LockOutlined, SaveOutlined, Tune } from '@mui/icons-material';
 import { useSocket } from '../common/socket.jsx';
 import { mobileFullScreenPaperSx } from '../common/dialog-layout.js';
-import { getDecoderParameters } from '../waterfall/decoder-parameters.js';
-import { DecoderNumberField } from '../waterfall/decoder-number-field.jsx';
+import { getDecoderParameters, getParameterOptions, getParameterValue } from '../waterfall/decoder-parameters.js';
+import DecoderSettingsNotice from '../waterfall/decoder-settings-notice.jsx';
+import { DecoderValueField } from '../waterfall/decoder-value-field.jsx';
 import LoraProfileSelect from '../waterfall/lora-profile-select.jsx';
 import FrequencyDisplay from '../waterfall/frequency-dial.jsx';
 import { DEFAULT_VFO_COLORS } from '../waterfall/vfo-marker/vfo-config.js';
@@ -50,28 +51,24 @@ function DecoderParameters({ vfo, onChange, disabled }) {
     const definitions = getDecoderParameters(vfo.decoder, t);
     return Object.entries(definitions).map(([key, definition]) => {
         if (definition.visibleWhen && !definition.visibleWhen(vfo.decoder_parameters)) return null;
-        const value = vfo.decoder_parameters[key] ?? definition.default;
+        const value = getParameterValue(definition, vfo.decoder_parameters[key]);
         const change = (next) => onChange({ ...vfo.decoder_parameters, [key]: next });
         if (definition.type === 'select') {
-            const currentIsListed = definition.options.some((option) => definition.compare
-                ? definition.compare(option.value, value) : option.value === value);
             // JSON preserves array-valued LoRa choices and null/automatic settings.
             return <ParameterSelect key={key} label={definition.label} value={JSON.stringify(value)}
                 disabled={disabled} onChange={(next) => change(JSON.parse(next))} help={definition.description}>
-                {definition.options.map((option) => <MenuItem key={JSON.stringify(option.value)} value={JSON.stringify(option.value)}>
+                {getParameterOptions(definition, value).map((option) => <MenuItem key={JSON.stringify(option.value)} value={JSON.stringify(option.value)}>
                     {option.label}
                 </MenuItem>)}
-                {!currentIsListed && <MenuItem value={JSON.stringify(value)}>{String(value)}</MenuItem>}
             </ParameterSelect>;
         }
-        if (definition.type === 'number') return <DecoderNumberField key={key}
-            definition={definition} value={value} onChange={change} disabled={disabled} />;
         if (definition.type === 'switch') return <FormControlLabel key={key} control={
             <Checkbox checked={Boolean(value)} disabled={disabled} onChange={(event) => change(event.target.checked)} />
         } label={<Box><Typography variant="body2">{definition.label}</Typography>
             {definition.description && <Typography variant="caption" color="text.secondary">{definition.description}</Typography>}
         </Box>} />;
-        return null;
+        return <DecoderValueField key={key}
+            definition={definition} value={value} onChange={change} disabled={disabled} />;
     });
 }
 
@@ -89,6 +86,8 @@ export default function ContinuousObservationForm({ observation, readOnly = fals
     const parameters = useSelector((state) => state.scheduler?.sdrParameters?.[draft.sdr.id]);
     const loading = useSelector((state) => Boolean(state.scheduler?.sdrParametersLoading));
     const parameterError = useSelector((state) => state.scheduler?.sdrParametersError?.[draft.sdr.id]);
+    // Draw the decoder settings again when the backend's declarations arrive.
+    useSelector((state) => state.decoderCatalog);
     const colors = useSelector((state) => state.vfo?.vfoColors?.length ? state.vfo.vfoColors : DEFAULT_VFO_COLORS);
     const device = devices.find((entry) => String(entry.id) === String(draft.sdr.id));
     // A saved definition can be inspected before any capability request has
@@ -225,7 +224,7 @@ export default function ContinuousObservationForm({ observation, readOnly = fals
                         {draft.vfos.map((vfo, index) => {
                             const error = errors.vfos[index];
                             const outside = error.outsideCapture;
-                            const definitions = getDecoderParameters(vfo.decoder);
+                            const hasSettings = Object.keys(getDecoderParameters(vfo.decoder)).length > 0;
                             const color = colors[index % colors.length];
                             const mode = vfo.decoder === 'none' ? (vfo.modulation === 'none' ? label('no_modulation') : vfo.modulation.toUpperCase())
                                 : CONTINUOUS_DECODERS.find(([value]) => value === vfo.decoder)?.[1] || vfo.decoder.toUpperCase();
@@ -313,7 +312,8 @@ export default function ContinuousObservationForm({ observation, readOnly = fals
                                     </Box>
                                     <Typography variant="caption" color="text.secondary">{label('exclusive_mode_help')}</Typography>
                                     {outside && <Alert severity="error">{label('outside_capture')}</Alert>}
-                                    {Object.keys(definitions).length > 0 && <Accordion disableGutters elevation={0}
+                                    {!hasSettings && <DecoderSettingsNotice decoder={vfo.decoder} />}
+                                    {hasSettings && <Accordion disableGutters elevation={0}
                                         sx={{ border: '1px solid', borderColor: 'divider', bgcolor: 'transparent',
                                             '&:before': { display: 'none' } }}>
                                         <AccordionSummary expandIcon={<ExpandMore sx={{ fontSize: 20 }} />}

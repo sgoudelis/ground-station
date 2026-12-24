@@ -26,8 +26,9 @@ import { setTargetTransmitters } from "../target/target-slice.jsx";
 import {useSocket} from "../common/socket.jsx";
 import { useTranslation } from 'react-i18next';
 import CapsButton from '../common/capsbutton.jsx';
-import {getLoraParameters, isDecoderParameterValid} from '../waterfall/decoder-parameters.js';
-import {DecoderNumberField} from '../waterfall/decoder-number-field.jsx';
+import {getDecoderParameters, isDecoderParameterValid} from '../waterfall/decoder-parameters.js';
+import DecoderSettingsNotice from '../waterfall/decoder-settings-notice.jsx';
+import {DecoderValueField} from '../waterfall/decoder-value-field.jsx';
 
 
 // Define the dropdown options
@@ -123,7 +124,9 @@ const TransmitterModal = ({
     const dispatch = useDispatch();
     const {socket} = useSocket();
     const { loading, error } = useSelector(state => state.satellites);
-    const loraParameters = React.useMemo(() => getLoraParameters(), []);
+    // Draw the LoRa settings again when the backend's declarations arrive.
+    useSelector(state => state.decoderCatalog);
+    const loraParameters = getDecoderParameters('lora');
 
     const [formData, setFormData] = useState({
         description: "",
@@ -741,13 +744,14 @@ const TransmitterModal = ({
                                     defaultValue: 'Only specified values are stored; unspecified values use decoder defaults.',
                                 })}
                             </Typography>
+                            {Object.keys(loraParameters).length === 0 && <DecoderSettingsNotice decoder="lora" />}
                             <Box sx={{display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: 2}}>
                                 {Object.entries(loraParameters).map(([parameterKey, definition]) => {
                                     const key = parameterKey.slice('lora_'.length);
                                     const currentValue = formData.loraConfig[key];
                                     // Numeric definitions have bounds instead of dropdown options.
                                     if (definition.type === 'number') {
-                                        return <DecoderNumberField
+                                        return <DecoderValueField
                                             key={key}
                                             definition={definition}
                                             value={currentValue ?? ''}

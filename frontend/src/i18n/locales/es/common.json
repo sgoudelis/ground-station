@@ -1113,6 +1113,19 @@
     "page_not_found": "Página no encontrada",
     "the_page_you_requested_does_not_exist_or_may_have_been_m": "La página solicitada no existe o puede que se haya movido."
   },
+  "decoder_form": {
+    "auto": "Automático",
+    "on": "Activado",
+    "off": "Desactivado",
+    "not_loaded": "Los ajustes del decodificador aún no han llegado del servidor. Los ajustes guardados se conservan.",
+    "unavailable": "Este decodificador no está disponible en el servidor, por lo que sus ajustes no se pueden cambiar. Los ajustes guardados se conservan. Motivo: {{reason}}",
+    "enter_value": "Introduzca un valor",
+    "enter_number": "Introduzca un número",
+    "enter_whole_number": "Introduzca un número entero",
+    "enter_whole_number_between": "Introduzca un número entero entre {{min}} y {{max}}.",
+    "enter_list": "Introduzca números enteros separados por comas",
+    "enter_list_up_to": "Introduzca hasta {{longest}} números enteros separados por comas"
+  },
   "decoder_parameters": {
     "spreading_factor": "Factor de dispersión",
     "higher_sf_longer_range_but_slower_data_rate": "SF más alto = más alcance pero menor tasa de datos",
