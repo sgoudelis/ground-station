@@ -293,7 +293,11 @@ RULES = {
     "fsk": PACKET,
     "gfsk": PACKET,
     "gmsk": PACKET,
-    "bpsk": {"baudrate": BAUD, "framing": FRAMING, "differential": FLAG},
+    "bpsk": {
+        "baudrate": BAUD,
+        "framing": (["ax25", "ax25_plain", "doka"], ["usp", "geoscan", "ax100_asm", "ax100_rs"]),
+        "differential": FLAG,
+    },
     "aprs": {"baudrate": BAUD, "af_carrier": RATE, "deviation": RATE},
     "sstv": {
         "mode": (
@@ -598,6 +602,52 @@ async def test_legacy_decoder_modes_read_exclusively_and_allow_idempotent_import
     assert retried["vfos"][0]["modulation"] == "none"
     assert retried["updated_at"] == row.updated_at.isoformat()
     assert row.vfos[0]["modulation"] == "fm"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "decoder, saved, read",
+    [
+        ("bpsk", "usp", "ax25"),
+        ("bpsk", "ax100_rs", "ax25"),
+        ("bpsk", "ax25_plain", "ax25_plain"),
+        ("bpsk", "doka", "doka"),
+        ("fsk", "usp", "usp"),
+    ],
+)
+async def test_a_saved_framing_that_bpsk_does_not_have_reads_as_ax25(
+    db_session, payload, needs_decoder, decoder, saved, read
+):
+    needs_decoder(decoder)
+    settings = {f"{decoder}_baudrate": 1200, f"{decoder}_framing": "ax25"}
+    payload["vfos"][0].update(decoder=decoder, decoder_parameters=settings)
+    await continuous.create_definition(db_session, Definition.model_validate(payload))
+    row = await db_session.get(ContinuousObservations, payload["id"])
+    stored = {**settings, f"{decoder}_framing": saved}
+    row.vfos = [{**vfo, "decoder_parameters": stored} for vfo in row.vfos]
+    await db_session.commit()
+
+    definition = await continuous.list_definitions(db_session, row.id)
+
+    # The observation still starts, with the other settings as they were saved.
+    vfo = Definition.model_validate({key: definition[key] for key in Definition.model_fields}).vfos[
+        0
+    ]
+    assert vfo.decoder_parameters == {**settings, f"{decoder}_framing": read}
+    assert row.vfos[0]["decoder_parameters"] == stored
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("settings", [{}, {"bpsk_baudrate": 1200}])
+async def test_a_saved_bpsk_vfo_without_a_framing_gets_none(
+    db_session, payload, needs_decoder, settings
+):
+    needs_decoder("bpsk")
+    payload["vfos"][0].update(decoder="bpsk", decoder_parameters=settings)
+
+    saved = await continuous.create_definition(db_session, Definition.model_validate(payload))
+
+    assert saved["vfos"][0]["decoder_parameters"] == settings
 
 
 @pytest.mark.asyncio

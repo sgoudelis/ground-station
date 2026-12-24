@@ -93,6 +93,7 @@ from gnuradio import blocks, gr  # noqa: E402
 from scipy import signal  # noqa: E402
 
 from constants import FramingType  # noqa: E402
+from constants.framing import BPSK_DECODER_FRAMINGS  # noqa: E402
 from demodulators.basedecoderprocess import BaseDecoderProcess  # noqa: E402
 from demodulators.bpskdemodulator import create_bpsk_demodulator  # noqa: E402
 from demodulators.decoderspec import (  # noqa: E402
@@ -1233,11 +1234,10 @@ PARAMETERS = (
     Parameter(
         "framing",
         str,
-        options=("ax25", "ax25_plain", "usp", "geoscan", "doka", "ax100_asm", "ax100_rs"),
+        options=BPSK_DECODER_FRAMINGS,
         default="ax25",
         label="Framing Protocol",
         help_text="Data framing and error correction protocol",
-        # The form offers these three.
         value_labels=(
             ValueLabel(
                 "ax25", "AX.25 (G3RUH)", "Amateur packet radio standard with G3RUH scrambler"

@@ -222,3 +222,36 @@ def test_framing_parameter_overrides_are_merged(existing, merged):
     config.apply_overrides({"framing_params": "not a dict"})
 
     assert config.framing_params == merged
+
+
+@pytest.mark.parametrize("named", ["USP", "GEOSCAN"])
+def test_bpsk_runs_ax25_for_a_framing_it_does_not_have(named):
+    transmitter = {"baud": 9600, "description": f"{named} telemetry"}
+
+    config = PacketConfig("bpsk")({}, transmitter, {})
+
+    assert (config.framing, config.framing_params) == ("ax25", {})
+    assert PacketConfig("fsk")({}, transmitter, {}).framing == named.lower()
+
+
+@pytest.mark.parametrize("framing", ["ax100_asm", "ax100_rs", "geoscan", "usp"])
+def test_bpsk_runs_ax25_for_a_catalogue_framing_it_does_not_have(lookup, framing):
+    lookup({"source": "satellite_config", "framing": framing, "frame_size": 74})
+
+    config = PacketConfig("bpsk")(SATELLITE, {"baud": 9600}, {})
+
+    assert (config.framing, config.framing_params) == ("ax25", {})
+    assert PacketConfig("fsk")(SATELLITE, {"baud": 9600}, {}).framing == framing
+
+
+def test_bpsk_runs_ax25_for_a_saved_task_with_a_framing_it_does_not_have():
+    saved = {"framing": "geoscan", "framing_params": {"frame_size": 74}, "baudrate": 1200}
+
+    config = PacketConfig("bpsk")({}, {}, saved)
+
+    assert (config.framing, config.framing_params, config.baudrate) == ("ax25", {}, 1200)
+
+
+@pytest.mark.parametrize("framing", ["ax25", "ax25_plain", "doka"])
+def test_bpsk_keeps_each_framing_it_has(framing):
+    assert PacketConfig("bpsk")({}, {}, {"framing": framing}).framing == framing

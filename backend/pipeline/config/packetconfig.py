@@ -5,7 +5,7 @@ from functools import cache
 from typing import Dict, Optional, Tuple
 
 from constants import FramingType
-from constants.framing import FSK_DECODER_FRAMINGS
+from constants.framing import BPSK_DECODER_FRAMINGS, FSK_DECODER_FRAMINGS
 from demodulators.decoderspec import default_fsk_deviation
 from pipeline.config.decoderconfig import DecoderConfig
 from satconfig.config import SatelliteConfigService
@@ -41,6 +41,15 @@ class PacketConfig:
         self.logger = logging.getLogger("decoderconfigservice")
 
     def __call__(self, satellite: Dict, transmitter: Dict, overrides: Dict) -> DecoderConfig:
+        config = self._resolve(satellite, transmitter, overrides)
+        if self.decoder_type == "bpsk" and config.framing not in BPSK_DECODER_FRAMINGS:
+            # The satellite or a saved task names a framing this decoder does not have.
+            self.logger.info(f"BPSK has no {config.framing} framing, using AX.25")
+            config.framing = FramingType.AX25
+            config.framing_params = {}
+        return config
+
+    def _resolve(self, satellite: Dict, transmitter: Dict, overrides: Dict) -> DecoderConfig:
         decoder_type = self.decoder_type
         norad_id = satellite.get("norad_id")
         baudrate = self._resolve_baudrate(transmitter, overrides)

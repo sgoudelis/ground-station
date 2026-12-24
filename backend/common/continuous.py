@@ -18,6 +18,7 @@ from pydantic import (
     model_validator,
 )
 
+from constants.framing import BPSK_DECODER_FRAMINGS, FramingType
 from demodulators.loraconfig import normalize_lora
 from pipeline.config.parameterrules import parameter_rule
 from pipeline.registries.decoderregistry import decoder_registry
@@ -111,9 +112,17 @@ def _valid_decoder(name: str) -> str:
 Decoder = Annotated[str, AfterValidator(_valid_decoder)]
 
 
-def normalize_vfo_mode(vfo: dict[str, Any]) -> dict[str, Any]:
-    """Interpret older stored audio fallbacks as inactive beside a decoder."""
-    return {**vfo, "modulation": "none"} if vfo.get("decoder", "none") != "none" else vfo
+def normalize_stored_vfo(vfo: dict[str, Any]) -> dict[str, Any]:
+    """Read a VFO saved by an older version as what it runs today."""
+    if vfo.get("decoder", "none") == "none":
+        return vfo
+    # An audio fallback beside a decoder is inactive.
+    vfo = {**vfo, "modulation": "none"}
+    parameters = vfo["decoder_parameters"]
+    # BPSK accepted framings it does not have, and ran AX.25 for them.
+    if parameters.get("bpsk_framing", FramingType.AX25) not in BPSK_DECODER_FRAMINGS:
+        vfo["decoder_parameters"] = {**parameters, "bpsk_framing": FramingType.AX25}
+    return vfo
 
 
 class Vfo(Identity):
