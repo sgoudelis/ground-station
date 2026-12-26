@@ -215,6 +215,15 @@ class ConsumerManager:
                         f"Could not subscribe global audio_queue to audio broadcaster: {e}"
                     )
 
+                # A recording of this VFO goes on with the audio of the demodulator that takes over.
+                recording = (
+                    process_info.get("audio_recorders", {}).get(session_id, {}).get(vfo_number)
+                )
+                if recording:
+                    audio_broadcaster_instance.subscribe_existing_queue(
+                        recording["subscription_key"], recording["instance"].audio_queue
+                    )
+
                 # Use broadcaster's input queue as the demodulator's output queue
                 audio_queue = broadcaster_input_queue
 

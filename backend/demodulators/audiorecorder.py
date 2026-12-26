@@ -95,6 +95,20 @@ class AudioRecorder(threading.Thread):
 
         logger.info(f"Audio recorder started: VFO{vfo_number} -> {recording_path}.wav")
 
+    def _in_file_layout(self, audio_data, audio_type):
+        """
+        Return a chunk in the channel layout of the file.
+
+        The file keeps the layout it was opened with, and the mode of the VFO can change while it
+        records. FM stereo sends interleaved left and right samples, the other modes send mono.
+        """
+        chunk_channels = 2 if audio_type == "stereo" else 1
+        if chunk_channels == self.channels:
+            return audio_data
+        if chunk_channels == 2:
+            return audio_data.reshape(-1, 2).mean(axis=1)
+        return np.repeat(audio_data, 2)
+
     def run(self):
         """Main recording loop."""
         while self.running:
@@ -119,6 +133,8 @@ class AudioRecorder(threading.Thread):
                 # Update sample count
                 with self.stats_lock:
                     self.stats["audio_samples_in"] += len(audio_data)
+
+                audio_data = self._in_file_layout(audio_data, audio_message.get("audio_type"))
 
                 if self.start_datetime is None:
                     self.start_datetime = timestamp
