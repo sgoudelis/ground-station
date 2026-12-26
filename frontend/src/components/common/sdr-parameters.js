@@ -101,6 +101,10 @@ export const normalizeSdrGain = (device, capabilities, value, preserveLegacy = t
     return { ...value, gain, sdr_settings: { ...settings, gains } };
 };
 
+// A gain chosen on one receiver means something else on the next one, or nothing at all.
+// It is kept there only when that receiver offers the same value.
+export const carriedSdrGain = (gain, offered) => (offered?.length && !offered.includes(gain) ? 'none' : gain);
+
 export const getSdrBandwidthRanges = (device, capabilities) => isUhdDevice(device)
     ? (capabilities?.bandwidth_ranges?.rx || []).filter((range) =>
         Number.isFinite(range.min) && Number.isFinite(range.max) && range.min > 0 && range.max >= range.min)

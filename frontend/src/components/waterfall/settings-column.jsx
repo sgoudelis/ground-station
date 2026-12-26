@@ -117,7 +117,7 @@ import { DevRenderProfiler } from './render-profiler.jsx';
 import { formatGnssRate, getGnssTuningAdvice } from './gnss-tuning.js';
 import useStableEvent from '../../hooks/useStableEvent.js';
 import { configureSdr } from './sdr-config.js';
-import { hasSingleUhdGain, normalizeSdrGain, setSdrSetting } from '../common/sdr-parameters.js';
+import { carriedSdrGain, hasSingleUhdGain, normalizeSdrGain, setSdrSetting } from '../common/sdr-parameters.js';
 
 const PLAYBACK_DEFAULT_FFT_OVERLAP_PERCENT = 50;
 
@@ -833,6 +833,11 @@ const WaterfallSettings = forwardRef(function WaterfallSettings({ playbackRemain
         } else {
             try {
                 const response = await loadSDRParameters(selectedValue);
+                const selection = store.getState().waterfall;
+                if (previous.selectedSDRId !== selectedValue && selection.selectedSDRId === selectedValue) {
+                    // The gain in the store was chosen on the receiver before this one.
+                    dispatch(setGain(carriedSdrGain(selection.gain, response?.gain_values)));
+                }
                 const configureResponse = await applyLoadedSDRParameters(selectedValue, response, takeoverConfig);
                 if (configureResponse?.superseded || store.getState().waterfall.selectedSDRId !== selectedValue) return;
                 if (!configureResponse?.success && !configureResponse?.joined) {
