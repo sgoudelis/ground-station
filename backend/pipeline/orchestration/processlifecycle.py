@@ -545,6 +545,30 @@ class ProcessLifecycleManager:
                 sdr_device, sdr_config, client_id, capabilities=capabilities
             )
 
+    @staticmethod
+    def check_playback_request(process_info, config):
+        """
+        Refuse what a running playback cannot do.
+
+        Its worker opens the recording once and plays it on the recording's own frequency
+        and at its own sample rate. A request for anything else would change only what the
+        pages are told.
+        """
+        if process_info.get("device", {}).get("type") != "sigmfplayback":
+            return
+        playing = process_info.get("config", {})
+        changed = [
+            name
+            for name in ("recording_path", "center_freq", "sample_rate")
+            if name in config and config[name] != playing.get(name)
+        ]
+        if "recording_path" in changed:
+            raise ValueError("Stop the playback before choosing another recording.")
+        if changed:
+            raise ValueError(
+                "A recording is played on its own frequency and at its own sample rate."
+            )
+
     async def _start_sdr_process(self, sdr_device, sdr_config, client_id, capabilities=None):
         """
         Start an SDR worker process
@@ -663,6 +687,8 @@ class ProcessLifecycleManager:
             self.logger.info(
                 f"SDR process for device {sdr_id} already running, adding client {client_id} to room"
             )
+
+            self.check_playback_request(process_info, sdr_config)
 
             # Add the client to the existing process
             was_joiner = client_id in process_info.get("joiners", set())
@@ -1182,6 +1208,7 @@ class ProcessLifecycleManager:
             return
         if process_info.get("continuous_observation_id"):
             raise ValueError("Stop the continuous observation before changing receiver settings.")
+        self.check_playback_request(process_info, config)
         request = config.get("config_request")
         if request:
             sequences = process_info.setdefault("config_request_sequences", {})

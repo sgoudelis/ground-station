@@ -568,6 +568,25 @@ def sigmf_playback_worker_process(
 TARGET_BLOCKS_PER_SEC = 15
 
 
+def playback_settings(meta_path) -> dict:
+    """
+    Return what a recording decides for its own playback.
+
+    That is the sample rate it is played at and the frequency its playback starts on, read
+    the way the worker reads them.
+    """
+    with open(meta_path, "r") as f:
+        metadata = json.load(f)
+    captures = sorted(
+        metadata.get("captures", []), key=lambda c: int(c.get("core:sample_start", 0) or 0)
+    ) or [{}]
+    _, frequency = resolve_capture_segment(
+        captures, sample_index=0, default_frequency=captures[0].get("core:frequency", 100e6)
+    )
+    sample_rate = metadata.get("global", {}).get("core:sample_rate", 2.048e6)
+    return {"sample_rate": float(sample_rate), "center_freq": float(frequency)}
+
+
 def resolve_capture_segment(captures, sample_index: int, default_frequency: float):
     """
     Resolve active capture segment and its center frequency for a sample position.
