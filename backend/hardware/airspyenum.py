@@ -40,6 +40,32 @@ def _build_airspy_entry(driver: str, serial: int, rates_hz: List[int]) -> Dict[s
     }
 
 
+def _list_family(device_class, driver: str, name: str, devices: list, log: List[str]) -> List[str]:
+    """
+    Add the devices of one family to the list and return the errors of those left out.
+
+    A device that cannot be read, for example one that another program has open, is left
+    out. It does not end the detection of the others.
+    """
+    try:
+        serials = device_class.list_serials()
+    except AirspyNativeError as exc:
+        return [str(exc)]
+    log.append(f"Detected {len(serials)} native {name} device(s)")
+    errors = []
+    for serial in serials:
+        try:
+            device = device_class.open(serial)
+            try:
+                rates = device.get_samplerates()
+            finally:
+                device.close()
+            devices.append(_build_airspy_entry(driver, serial, rates))
+        except AirspyNativeError as exc:
+            errors.append(str(exc))
+    return errors
+
+
 def probe_available_airspy_devices() -> str:
     """
     Enumerate native Airspy and Airspy HF+ devices without using SoapySDR.
@@ -51,37 +77,16 @@ def probe_available_airspy_devices() -> str:
     error: Optional[str] = None
 
     try:
-        airspy_serials = AirspyDevice.list_serials()
-        log_messages.append(f"Detected {len(airspy_serials)} native Airspy device(s)")
-        for serial in airspy_serials:
-            device = None
-            try:
-                device = AirspyDevice.open(serial)
-                rates = device.get_samplerates()
-                devices.append(_build_airspy_entry("airspy", serial, rates))
-            finally:
-                if device is not None:
-                    device.close()
+        errors = _list_family(AirspyDevice, "airspy", "Airspy", devices, log_messages)
+        errors += _list_family(AirspyhfDevice, "airspyhf", "Airspy HF+", devices, log_messages)
+        for message in errors:
+            logger.error("Native Airspy enumeration failed: %s", message)
+            log_messages.append(f"Error: {message}")
+        # The detection has failed when it found nothing and something went wrong.
+        success = bool(devices) or not errors
+        if not success:
+            error = errors[0]
 
-        hf_serials = AirspyhfDevice.list_serials()
-        log_messages.append(f"Detected {len(hf_serials)} native Airspy HF+ device(s)")
-        for serial in hf_serials:
-            hf_device = None
-            try:
-                hf_device = AirspyhfDevice.open(serial)
-                rates = hf_device.get_samplerates()
-                devices.append(_build_airspy_entry("airspyhf", serial, rates))
-            finally:
-                if hf_device is not None:
-                    hf_device.close()
-
-        success = True
-
-    except AirspyNativeError as exc:
-        logger.error("Native Airspy enumeration failed: %s", exc)
-        log_messages.append(f"Error: {exc}")
-        success = False
-        error = str(exc)
     except Exception as exc:
         logger.exception("Unexpected error enumerating native Airspy devices")
         log_messages.append(f"Error: {exc}")
