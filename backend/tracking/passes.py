@@ -219,12 +219,37 @@ def classify_pass_geometry(
     }
 
 
+# How far past the end of the window a pass that is still up there is followed, in days.
+OPEN_PASS_FOLLOW_DAYS = 1.0
+
+
+def _events_to_the_set(satellite, observer, difference, t_end, above_el):
+    """
+    Return the events after the window of a pass that is still up when the window ends.
+
+    Such a pass is followed to where it sets, so it does not end where the window ends. Nothing is
+    returned for a satellite that stays up for another day, as a geostationary one does.
+    """
+    if difference.at(t_end).altaz()[0].degrees <= above_el:
+        return []
+    later = list(
+        zip(
+            *satellite.find_events(
+                observer, t_end, t_end + OPEN_PASS_FOLLOW_DAYS, altitude_degrees=above_el
+            )
+        )
+    )
+    sets = [index for index, (_, event_type) in enumerate(later) if event_type == 2]
+    return later[: sets[0] + 1] if sets else []
+
+
 def calculate_next_events(
     satellite_data: Union[Dict, list],
     home_location: Dict[str, float],
     hours: float = 6.0,
     above_el=0,
     step_minutes=1,
+    follow_open_passes: bool = False,
 ) -> Dict:
     """
     This function calculates upcoming satellite observation events based on satellite data, observation location,
@@ -240,6 +265,8 @@ def calculate_next_events(
         an event to be considered. Default is 0.
     :param step_minutes: Time step in minutes for evaluating satellite positions,
         used only in the fallback time-step method. Default is 1 minute.
+    :param follow_open_passes: Follow a pass that is still up at the end of the window to where
+        it sets. By default such a pass ends where the window ends and is marked ``estimated_end``.
     :return: Dictionary containing the calculated satellite pass events,
         parameters used for computation, and a success flag.
     :rtype: dict
@@ -388,7 +415,10 @@ def calculate_next_events(
                 current_pass = {"start_time": actual_rise_time, "norad_id": norad_id}
 
             # Process all the find_events results
-            for i, (time, event_type) in enumerate(zip(times, events_type)):
+            found = list(zip(times, events_type))
+            if follow_open_passes:
+                found += _events_to_the_set(satellite, observer, difference, t_end, above_el)
+            for time, event_type in found:
                 if event_type == 0:  # Rise event
                     # Start a new pass
                     current_pass = {"start_time": time, "norad_id": norad_id}

@@ -17,9 +17,12 @@
 Tests for tracking/passes.py satellite pass calculation functions.
 """
 
+from datetime import datetime, timedelta
+
 import numpy as np
 import pytest
-from skyfield.api import EarthSatellite, load
+from skyfield.api import EarthSatellite, load, wgs84
+from skyfield.timelib import Timescale
 
 import tracking.passes as passes_module
 from tracking.passes import (
@@ -551,3 +554,166 @@ class TestCalculateNextEventsIntegration:
             assert event["pass_direction"] in {"CW", "CCW", "MIXED"}
             assert event["elevation_class"] in {"low", "medium", "high", "overhead"}
             assert isinstance(event["pass_tags"], list)
+
+
+TIANQI_18 = {
+    "norad_id": 64060,
+    "name": "TIANQI 18",
+    "tle1": "1 64060U 25105C   26296.92363436  .00000062  00000-0  13037-3 0  9995",
+    "tle2": "2 64060  44.9834 169.4577 0010269 282.1871  77.7811 13.99172842 73227",
+}
+ATHENS = {"lat": 38.0, "lon": 23.0}
+
+
+class TestPassStillUpAtTheEndOfTheWindow:
+    """
+    A pass that the end of the window cuts is followed to where it sets.
+
+    TIANQI 18 passes over the observer on 2026-10-26 from 10:18:24 to 10:35:46 UTC and peaks at
+    76 degrees. It is above 10 degrees from 10:20:56 to 10:33:12.
+    """
+
+    @staticmethod
+    def _passes(monkeypatch, now, hours, satellite=TIANQI_18, location=ATHENS, above_el=0):
+        """The passes of a window that starts at a set time on 2026-10-26, and where it ends."""
+        start = datetime.fromisoformat(f"2026-10-26T{now}+00:00")
+        monkeypatch.setattr(Timescale, "now", lambda self: self.from_datetime(start))
+        result = calculate_next_events(
+            satellite, location, hours=hours, above_el=above_el, follow_open_passes=True
+        )
+        assert result["success"] is True
+        return result["data"], start + timedelta(hours=hours)
+
+    @staticmethod
+    def _at(text):
+        return datetime.fromisoformat(text.replace("Z", "+00:00"))
+
+    def _assert_the_same_pass(self, cut, whole):
+        for edge in ("event_start", "event_end"):
+            assert abs(self._at(cut[edge]) - self._at(whole[edge])) <= timedelta(seconds=1)
+        for value in ("peak_altitude", "start_azimuth", "end_azimuth"):
+            assert cut[value] == pytest.approx(whole[value], abs=0.1)
+        # At the horizon the satellite moves away by kilometres in a second.
+        assert cut["distance_at_end"] == pytest.approx(whole["distance_at_end"], abs=10)
+        # Near the zenith the azimuth turns fast, so a fraction of a second shows here.
+        assert cut["peak_azimuth"] == pytest.approx(whole["peak_azimuth"], abs=1.0)
+        assert cut["pass_tags"] == whole["pass_tags"]
+        assert "estimated_end" not in cut
+
+    @pytest.mark.parametrize(
+        ("now", "hours"),
+        [
+            # The window ends at 10:28:49, after the peak.
+            ("04:28:49", 6),
+            # The window ends at 10:22:13, before the peak.
+            ("04:22:13", 6),
+            # The window starts and ends inside the pass.
+            ("10:20:00", 0.1),
+        ],
+    )
+    def test_the_pass_is_the_one_a_window_that_holds_it_whole_gives(self, monkeypatch, now, hours):
+        whole = self._passes(monkeypatch, "04:00:00", 7)[0][-1]
+        assert (whole["event_start"], whole["event_end"]) == (
+            "2026-10-26T10:18:24Z",
+            "2026-10-26T10:35:46Z",
+        )
+
+        passes, window_end = self._passes(monkeypatch, now, hours)
+
+        assert self._at(whole["event_start"]) < window_end < self._at(whole["event_end"])
+        self._assert_the_same_pass(passes[-1], whole)
+
+    @pytest.mark.parametrize("now", ["04:28:49", "04:22:13"])
+    def test_a_caller_that_does_not_ask_gets_the_pass_cut_where_the_window_ends(
+        self, monkeypatch, now
+    ):
+        start = datetime.fromisoformat(f"2026-10-26T{now}+00:00")
+        monkeypatch.setattr(Timescale, "now", lambda self: self.from_datetime(start))
+
+        result = calculate_next_events(TIANQI_18, ATHENS, hours=6, above_el=0)
+
+        cut = result["data"][-1]
+        assert cut["event_start"] == "2026-10-26T10:18:24Z"
+        assert self._at(cut["event_end"]) == start + timedelta(hours=6)
+        assert cut["estimated_end"] is True
+
+    def test_only_the_pass_that_is_still_up_is_followed(self, monkeypatch):
+        passes, window_end = self._passes(monkeypatch, "04:28:49", 6)
+
+        # The satellite passes again within the day after the window. Those passes are not listed.
+        assert [p for p in passes if self._at(p["event_start"]) > window_end] == []
+        assert len([p for p in passes if self._at(p["event_end"]) > window_end]) == 1
+
+    @pytest.mark.parametrize("now", ["04:10:00", "04:40:00"])
+    def test_nothing_is_added_when_no_pass_is_up_at_the_end_of_the_window(self, monkeypatch, now):
+        passes, window_end = self._passes(monkeypatch, now, 6)
+
+        assert passes
+        assert all(self._at(p["event_end"]) <= window_end for p in passes)
+
+    def test_the_pass_is_followed_to_where_it_drops_below_the_elevation_asked_for(
+        self, monkeypatch
+    ):
+        whole = self._passes(monkeypatch, "04:00:00", 7, above_el=10)[0][-1]
+        assert (whole["event_start"], whole["event_end"]) == (
+            "2026-10-26T10:20:56Z",
+            "2026-10-26T10:33:12Z",
+        )
+
+        passes, _ = self._passes(monkeypatch, "04:28:49", 6, above_el=10)
+
+        self._assert_the_same_pass(passes[-1], whole)
+
+    def test_a_satellite_below_the_elevation_asked_for_is_not_followed(self, monkeypatch):
+        # At 10:34:30 the satellite is still above the horizon and below 10 degrees.
+        passes, window_end = self._passes(monkeypatch, "04:34:30", 6, above_el=10)
+
+        assert all(self._at(p["event_end"]) <= window_end for p in passes)
+        assert passes[-1]["event_end"] == "2026-10-26T10:33:12Z"
+
+    @staticmethod
+    def _seen_from_below(orbit, minutes):
+        """A place on the equator under a satellite that stays up, and its elevation from there."""
+        ts = load.timescale()
+        start = datetime.fromisoformat("2026-10-26T04:00:00+00:00")
+        satellite = EarthSatellite(orbit["tle1"], orbit["tle2"], "GEO", ts)
+        longitude = wgs84.subpoint_of(satellite.at(ts.from_datetime(start))).longitude.degrees
+        times = ts.from_datetimes([start + timedelta(minutes=minute) for minute in minutes])
+        elevation = (satellite - wgs84.latlon(0.0, longitude)).at(times).altaz()[0].degrees
+        return {"lat": 0.0, "lon": longitude}, elevation
+
+    def test_a_satellite_that_stays_up_still_ends_where_the_window_ends(
+        self, monkeypatch, geo_satellite_tle
+    ):
+        location, elevation = self._seen_from_below(geo_satellite_tle, range(0, 30 * 60, 10))
+        assert elevation.min() > 80
+
+        passes, window_end = self._passes(
+            monkeypatch, "04:00:00", 6, satellite=geo_satellite_tle, location=location
+        )
+
+        assert len(passes) == 1
+        assert passes[0]["estimated_end"] is True
+        assert self._at(passes[0]["event_end"]) == window_end
+
+    def test_the_peak_of_a_satellite_that_stays_up_is_the_one_inside_the_window(
+        self, monkeypatch, geo_satellite_tle
+    ):
+        # The same orbit tilted by 30 degrees. It stays up, and climbs and sinks once a day.
+        tilted = {
+            **geo_satellite_tle,
+            "tle2": geo_satellite_tle["tle2"].replace("  0.0500 ", " 30.0000 "),
+        }
+        location, in_the_window = self._seen_from_below(tilted, range(61))
+        _, in_the_day_after = self._seen_from_below(tilted, range(60, 25 * 60, 5))
+        assert in_the_day_after.min() > 0
+        assert in_the_day_after.max() > in_the_window.max() + 5
+
+        passes, window_end = self._passes(
+            monkeypatch, "04:00:00", 1, satellite=tilted, location=location
+        )
+
+        assert len(passes) == 1
+        assert passes[0]["peak_altitude"] == pytest.approx(in_the_window.max(), abs=0.1)
+        assert passes[0]["estimated_end"] is True
+        assert self._at(passes[0]["event_end"]) == window_end
