@@ -323,6 +323,21 @@ class FMStereoDemodulator(threading.Thread):
         # The mixer keeps its phase continuous across chunks and retunes.
         return self.mixer.shift(samples, -offset_freq, sample_rate)
 
+    # A broadcast station deviates 75 kHz at most, and that comes out at PROGRAMME_LEVEL.
+    FULL_DEVIATION_HZ = 75e3
+    PROGRAMME_LEVEL = 0.9
+    # Audio below the knee is left as it is. What is above bends towards the ceiling.
+    LIMIT_KNEE = 0.75
+    LIMIT_CEILING = 0.95
+
+    @classmethod
+    def _limit(cls, audio):
+        """Keep audio under the ceiling without touching what is below the knee."""
+        size = np.abs(audio)
+        room = cls.LIMIT_CEILING - cls.LIMIT_KNEE
+        over = np.maximum(size - cls.LIMIT_KNEE, 0.0)
+        return np.sign(audio) * (np.minimum(size, cls.LIMIT_KNEE) + room * np.tanh(over / room))
+
     def _fm_demodulate(self, samples):
         """
         Demodulate FM using phase differentiation.
@@ -632,15 +647,16 @@ class FMStereoDemodulator(threading.Thread):
                     left_resampled = signal.resample(left_deemph, num_output_samples)
                     right_resampled = signal.resample(right_deemph, num_output_samples)
 
-                    # Apply moderate amplification (much lower than mono version)
-                    audio_gain = 1.2  # 1.2x amplification
-                    left_resampled = left_resampled * audio_gain
-                    right_resampled = right_resampled * audio_gain
-
-                    # Soft clipping using tanh for smooth saturation
-                    # This is much gentler than hard clipping
-                    left_resampled = np.tanh(left_resampled * 0.9) * 0.95
-                    right_resampled = np.tanh(right_resampled * 0.9) * 0.95
+                    # The detector gives radians a sample, which grows as the intermediate
+                    # rate falls. Scaled by that rate, a station is as loud at every sample
+                    # rate, and full deviation comes out at PROGRAMME_LEVEL.
+                    level = (
+                        self.PROGRAMME_LEVEL
+                        * intermediate_rate
+                        / (2 * np.pi * self.FULL_DEVIATION_HZ)
+                    )
+                    left_resampled = self._limit(left_resampled * level)
+                    right_resampled = self._limit(right_resampled * level)
 
                     # Interleave L and R channels for stereo output
                     # Format: [L0, R0, L1, R1, L2, R2, ...]
