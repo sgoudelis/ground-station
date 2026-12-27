@@ -21,7 +21,9 @@ TONE_HZ = 100.0
 PILOT_HZ = 19000.0
 PILOT_SHARE = 0.1
 FULL_DEVIATION_HZ = 75e3
-CHUNK_SECONDS = 0.1
+# The audio is resampled a chunk at a time. A chunk this long comes out as a whole number
+# of audio samples at each rate below, so the joins between chunks stay out of it.
+CHUNK_SECONDS = 0.03
 CENTER = 100_000_000
 # Full deviation comes out at this level. The limiter leaves audio below its knee alone
 # and bends what is above towards its ceiling.
@@ -29,7 +31,7 @@ PROGRAMME_LEVEL = 0.9
 KNEE = 0.75
 CEILING = 0.95
 
-# The rate after the decimation stages is 300, 240, 204.8 and 200 kHz.
+# Rates that leave the decimation stages at four different rates.
 RATES = [300_000, 960_000, 1_024_000, 2_400_000]
 
 
