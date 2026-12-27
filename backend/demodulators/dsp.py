@@ -339,7 +339,7 @@ class Decimator(FilterBank):
         return self.filter(data, first, count)[:, 0]
 
 
-# What a first decimation stage leaves of a signal that it folds onto the channel, in dB.
+# What a decimation stage leaves of a signal that it folds onto the channel, in dB.
 ANTI_ALIAS_REJECTION = 80.0
 
 
@@ -352,9 +352,90 @@ def anti_alias_taps(sample_rate, factor, passband):
     In between it is free to roll off, and that keeps it short: about six taps per unit
     of ``factor`` for a passband that is a tenth of the new rate.
     """
-    stop = sample_rate / factor - passband
+    return fold_free_taps(sample_rate, factor, passband, passband)
+
+
+def fold_free_taps(sample_rate, factor, passband, kept):
+    """Design the filter of ``anti_alias_taps`` for a filter after it that passes more.
+
+    It passes 0 Hz to ``passband`` as it is, and attenuates whatever would fold onto 0 Hz
+    to ``kept``. That is for a channel filter which lets through a part of what is past
+    ``passband``, up to ``kept``: nothing may be folded onto that part either.
+    """
+    stop = sample_rate / factor - kept
     count, beta = signal.kaiserord(ANTI_ALIAS_REJECTION, (stop - passband) / (sample_rate / 2))
     return signal.firwin(count, (passband + stop) / 2, window=("kaiser", beta), fs=sample_rate)
+
+
+# An FM channel is brought down to about this rate. A channel wider than 160 kHz gets
+# FM_RATE_PER_WIDTH times its width, so that a 200 kHz broadcast channel is held whole.
+FM_TARGET_RATE = 200e3
+FM_RATE_PER_WIDTH = 1.25
+# Lowest cutoff of the 4th-order FM channel filter, as a part of the Nyquist rate it runs at.
+# It is applied as b and a, and below this that form loses accuracy.
+FM_LOWEST_CUTOFF = 0.001
+# From this width up the channel filter has a straight phase. It rejects by
+# FM_STRAIGHT_REJECTION dB from FM_STRAIGHT_SKIRT times the channel edge.
+FM_STRAIGHT_FROM = 50e3
+FM_STRAIGHT_REJECTION = 70.0
+FM_STRAIGHT_SKIRT = 1.25
+
+
+def straight_channel_stop(rate, edge):
+    """Where the filter of ``straight_channel_taps`` has come down: past this it passes nothing."""
+    return min(FM_STRAIGHT_SKIRT * edge, 0.49 * rate)
+
+
+def straight_channel_taps(rate, edge):
+    """Design the FIR channel filter that passes 0 Hz to ``edge`` with a straight phase.
+
+    A filter that bends the phase near its edge delays the outer parts of a wide FM
+    signal by another time than its middle, and the detector turns that into noise under
+    the programme. This one delays every frequency alike. It is ``FM_STRAIGHT_REJECTION``
+    dB down from ``FM_STRAIGHT_SKIRT`` times the edge, and no later than 0.49 of the rate.
+    """
+    stop = straight_channel_stop(rate, edge)
+    count, beta = signal.kaiserord(FM_STRAIGHT_REJECTION, (stop - edge) / (rate / 2.0))
+    return signal.firwin(count | 1, (edge + stop) / 2.0, window=("kaiser", beta), fs=rate)
+
+
+def fm_decimation_stages(sample_rate, bandwidth):
+    """Design the stages that bring an FM channel ``bandwidth`` Hz wide down from ``sample_rate``.
+
+    Returns the stages, each as ((b, a), factor), and the total decimation, which brings
+    the rate down to about ``FM_TARGET_RATE``, or to ``FM_RATE_PER_WIDTH`` times the
+    bandwidth where that is more. Up to a decimation of 10 one FIR stage does it. From 11
+    up one decimates by 5 and a second by the rest, so that neither is long. Each passes
+    the channel and rejects by ``ANTI_ALIAS_REJECTION`` dB whatever it folds onto what
+    the channel filter lets through.
+
+    The channel filter comes last, at the new rate, with its edge at half the bandwidth
+    and at most 0.4 of that rate. From ``FM_STRAIGHT_FROM`` up it is the FIR filter of
+    ``straight_channel_taps``. A narrower channel keeps the 4th-order Butterworth filter,
+    where a straight-phase filter would be hundreds of taps long.
+    """
+    target = max(FM_TARGET_RATE, FM_RATE_PER_WIDTH * bandwidth)
+    total = max(1, int(sample_rate / target))
+    factors = [total] if total <= 10 else [5, total // 5]
+    decimation = int(np.prod(factors))
+    rate = sample_rate / decimation
+    normalized = max(FM_LOWEST_CUTOFF, min(bandwidth / 2.0, 0.4 * rate) / (rate / 2.0))
+    edge = normalized * rate / 2.0
+    straight = bandwidth >= FM_STRAIGHT_FROM
+    # The straight filter lets through a part of what is between its edge and its stop,
+    # so the stages before it fold nothing onto that part either.
+    kept = straight_channel_stop(rate, edge) if straight else edge
+    stages = []
+    for factor in factors:
+        if factor > 1:
+            taps = fold_free_taps(sample_rate, factor, edge, kept)
+            stages.append(((taps, np.ones(1)), factor))
+        sample_rate /= factor
+    if straight:
+        stages.append(((straight_channel_taps(rate, edge), np.ones(1)), 1))
+    else:
+        stages.append((signal.butter(4, normalized, btype="low"), 1))
+    return stages, decimation
 
 
 class IIRDecimator:
