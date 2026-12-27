@@ -204,6 +204,10 @@ class FMStereoDemodulator(threading.Thread):
             samples = decimator.process(samples)
         return samples
 
+    # The audio low-pass filters have this many taps at this rate after the stages.
+    AUDIO_TAPS = 101
+    AUDIO_TAPS_RATE = 200e3
+
     def _design_audio_filters(self, intermediate_rate):
         """Design audio low-pass filters for L and R channels.
 
@@ -218,7 +222,10 @@ class FMStereoDemodulator(threading.Thread):
         # Ensure normalized cutoff is valid (0 < f < 1)
         normalized_cutoff = min(0.45, max(0.01, normalized_cutoff))
 
-        numtaps = 101
+        # As long in time at every rate, so as steep in Hz: a fixed number of taps lets
+        # more of the 19 kHz pilot through as the rate rises.
+        half = round((self.AUDIO_TAPS - 1) / 2 * intermediate_rate / self.AUDIO_TAPS_RATE)
+        numtaps = max(self.AUDIO_TAPS, 2 * half + 1)
         filter_taps = signal.firwin(numtaps, normalized_cutoff, window="hamming")
 
         return filter_taps
