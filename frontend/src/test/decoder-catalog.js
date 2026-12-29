@@ -48,5 +48,6 @@ export const declareDecoders = () => setDecoderCatalog(loadedCatalog.decoders);
 /** Let the declarations arrive while a form is open. */
 export const sendDeclarations = (store) => {
     declareDecoders();
-    store.dispatch(fetchDecoderCatalog.fulfilled(loadedCatalog, '', {}));
+    store.dispatch(fetchDecoderCatalog.pending('test', {}));
+    store.dispatch(fetchDecoderCatalog.fulfilled(loadedCatalog, 'test', {}));
 };

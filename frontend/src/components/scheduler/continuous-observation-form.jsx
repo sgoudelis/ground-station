@@ -14,7 +14,7 @@ import { alpha } from '@mui/material/styles';
 import { Add, Close, DeleteOutline, ExpandMore, GraphicEq, LockOutlined, SaveOutlined, Tune } from '@mui/icons-material';
 import { useSocket } from '../common/socket.jsx';
 import { mobileFullScreenPaperSx } from '../common/dialog-layout.js';
-import { getDecoderParameters, getParameterOptions, getParameterValue } from '../waterfall/decoder-parameters.js';
+import { getDecoderParameters, getParameterOptions, getParameterValue, updateDecoderParameter } from '../waterfall/decoder-parameters.js';
 import DecoderSettingsNotice from '../waterfall/decoder-settings-notice.jsx';
 import { DecoderValueField } from '../waterfall/decoder-value-field.jsx';
 import LoraProfileSelect from '../waterfall/lora-profile-select.jsx';
@@ -52,7 +52,7 @@ function DecoderParameters({ vfo, onChange, disabled }) {
     return Object.entries(definitions).map(([key, definition]) => {
         if (definition.visibleWhen && !definition.visibleWhen(vfo.decoder_parameters)) return null;
         const value = getParameterValue(definition, vfo.decoder_parameters[key]);
-        const change = (next) => onChange({ ...vfo.decoder_parameters, [key]: next });
+        const change = (next) => onChange(updateDecoderParameter(vfo.decoder, vfo.decoder_parameters, key, next));
         if (definition.type === 'select') {
             // JSON preserves array-valued LoRa choices and null/automatic settings.
             return <ParameterSelect key={key} label={definition.label} value={JSON.stringify(value)}

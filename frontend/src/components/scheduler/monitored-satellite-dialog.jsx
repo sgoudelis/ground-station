@@ -80,7 +80,7 @@ import {
 import { useSocket } from '../common/socket.jsx';
 import { getLibreTargetOptions, isLibrePairSupported, resolveTranslationBackend, TranslationBackendField, useLibreTranslateCapabilities } from '../common/translation-options.jsx';
 import { SatelliteSelector } from './satellite-selector.jsx';
-import { getSatdumpPipelines, getDecoderParameters, getDecoderDefaultParameters, areDecoderParametersValid, getParameterOptions, getParameterValue } from '../waterfall/decoder-parameters.js';
+import { getSatdumpPipelines, getDecoderParameters, getDecoderDefaultParameters, areDecoderParametersValid, getParameterOptions, getParameterValue, updateDecoderParameter } from '../waterfall/decoder-parameters.js';
 import DecoderSettingsNotice from '../waterfall/decoder-settings-notice.jsx';
 import { DecoderValueField } from '../waterfall/decoder-value-field.jsx';
 import { DecoderConfigSuggestion } from './decoder-config-suggestion.jsx';
@@ -682,10 +682,10 @@ export default function MonitoredSatelliteDialog({ onExited }) {
                 ...newTasks[taskIndex],
                 config: {
                     ...newTasks[taskIndex].config,
-                    parameters: {
-                        ...newTasks[taskIndex].config.parameters,
-                        [paramKey]: value,
-                    },
+                    parameters: updateDecoderParameter(
+                        newTasks[taskIndex].config.decoder_type,
+                        newTasks[taskIndex].config.parameters, paramKey, value,
+                    ),
                 },
             };
             return { ...prev, tasks: newTasks };

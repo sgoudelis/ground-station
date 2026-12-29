@@ -37,7 +37,7 @@ import {
 } from '@mui/material';
 import CloseIcon from '@mui/icons-material/Close';
 import { useSelector } from 'react-redux';
-import { areDecoderParametersValid, getDecoderParameters, getParameterOptions, getParameterValue } from './decoder-parameters.js';
+import { areDecoderParametersValid, getDecoderParameters, getParameterOptions, getParameterValue, updateDecoderParameter } from './decoder-parameters.js';
 import DecoderSettingsNotice from './decoder-settings-notice.jsx';
 import { DecoderValueField } from './decoder-value-field.jsx';
 import LoraProfileSelect from './lora-profile-select.jsx';
@@ -413,7 +413,7 @@ const DecoderParamsDialog = ({
                                         disabled={!vfoActive[vfoIndex] || !parametersEnabled}
                                         onChange={(value) => setDraft((current) => ({
                                             ...current,
-                                            parameters: { ...current.parameters, [paramKey]: value },
+                                            parameters: updateDecoderParameter(decoder, current.parameters, paramKey, value),
                                         }))}
                                     />
                                 )}
@@ -431,7 +431,7 @@ const DecoderParamsDialog = ({
                                                 const selectedValue = JSON.parse(e.target.value);
                                                 setDraft((current) => ({
                                                     ...current,
-                                                    parameters: { ...current.parameters, [paramKey]: selectedValue },
+                                                    parameters: updateDecoderParameter(decoder, current.parameters, paramKey, selectedValue),
                                                 }));
                                             }}
                                             sx={{ fontSize: '0.875rem' }}
@@ -464,7 +464,7 @@ const DecoderParamsDialog = ({
                                                     onChange={(e) => {
                                                         setDraft((current) => ({
                                                             ...current,
-                                                            parameters: { ...current.parameters, [paramKey]: e.target.checked },
+                                                            parameters: updateDecoderParameter(decoder, current.parameters, paramKey, e.target.checked),
                                                         }));
                                                     }}
                                                 />

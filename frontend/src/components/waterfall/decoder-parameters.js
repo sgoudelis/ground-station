@@ -175,6 +175,19 @@ export function isDecoderParameterValid(definition, value) {
     return true;
 }
 
+// A hidden field is not validated on Apply, but its value still travels to the
+// decoder. Drop only unfinished edits when their controlling setting hides them.
+export function updateDecoderParameter(decoder, parameters, key, value) {
+    const next = { ...parameters, [key]: value };
+    for (const [name, field] of Object.entries(getDecoderParameters(decoder))) {
+        if (field.visibleWhen && !field.visibleWhen(next) && name in next
+            && !isDecoderParameterValid(field, next[name])) {
+            delete next[name];
+        }
+    }
+    return next;
+}
+
 export function areDecoderParametersValid(decoder, parameters = {}) {
     return Object.entries(getDecoderParameters(decoder)).every(([key, definition]) => (
         (definition.visibleWhen && !definition.visibleWhen(parameters)) ||
@@ -250,7 +263,10 @@ export function mapParametersFromBackend(decoder, parameters = {}) {
     const restored = getDecoderDefaultParameters(decoder);
     for (const [name, value] of Object.entries(values)) {
         const key = name.startsWith(prefix) ? name : `${prefix}${name}`;
-        if (definitions === NOT_DECLARED || (value != null && key in definitions)) restored[key] = value;
+        // Explicit null means Auto even when the declared starting value is a number.
+        const field = definitions[key];
+        const useAuto = value === null && field?.optional;
+        if (definitions === NOT_DECLARED || (field && (value != null || useAuto))) restored[key] = value;
     }
     if (definitions !== NOT_DECLARED) return restored;
 

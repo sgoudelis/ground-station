@@ -157,3 +157,12 @@ describe('a form without declarations', () => {
         expect(select('Rate')).toHaveTextContent('300');
     });
 });
+
+it('does not apply a broken entry after its controller hides the field', () => {
+    const { apply } = renderDialog({ decoder: 'beacon', parameters: { beacon_window: 7 } });
+    choose('Mode', 'Fast mode');
+    enter('spinbutton', 'Window', '99');
+    expect(screen.getByRole('button', { name: 'Apply' })).toBeDisabled();
+    choose('Mode', 'slow');
+    expect(apply()).toEqual({ beacon_window: 7, beacon_mode: 'slow' });
+});

@@ -465,3 +465,10 @@ describe('settings of a decoder that already runs', () => {
         expect(observation.vfos[0].decoder_parameters).toEqual(settings);
     });
 });
+
+it('keeps an explicit Auto setting when a running decoder has a non-null default', () => {
+    const parameter = loadedCatalog.decoders.at(-1).parameters.find(({ key }) => key === 'beacon_gain');
+    setDecoderCatalog([{ name: 'beacon', parameters: [{ ...parameter, default: 3 }] }]);
+    expect(mapParametersFromBackend('beacon', { gain: null })).toEqual({ beacon_gain: null });
+    expect(mapParametersFromBackend('beacon', {})).toEqual({ beacon_gain: 3 });
+});
