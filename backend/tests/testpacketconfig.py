@@ -255,3 +255,16 @@ def test_bpsk_runs_ax25_for_a_saved_task_with_a_framing_it_does_not_have():
 @pytest.mark.parametrize("framing", ["ax25", "ax25_plain", "doka"])
 def test_bpsk_keeps_each_framing_it_has(framing):
     assert PacketConfig("bpsk")({}, {}, {"framing": framing}).framing == framing
+
+
+def test_bpsk_falls_back_even_when_the_transmitter_has_no_mode_or_baud():
+    config = PacketConfig("bpsk")({}, {"mode": None, "baud": None}, {"framing": "usp"})
+    assert (config.baudrate, config.framing) == (9600, "ax25")
+
+
+def test_a_missing_mode_keeps_differential_decoding_in_catalogue_fallback(lookup):
+    lookup({"source": "default", "differential": True})
+    config = PacketConfig("bpsk")(
+        SATELLITE, {"mode": None, "description": "DOKA", "baud": 1200}, {}
+    )
+    assert (config.framing, config.differential) == ("doka", True)
