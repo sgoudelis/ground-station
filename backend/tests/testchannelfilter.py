@@ -22,6 +22,7 @@ from scipy import signal
 from demodulators.amdemodulator import AMDemodulator
 from demodulators.dsp import (
     Decimator,
+    FMFilterStart,
     IIRDecimator,
     anti_alias_taps,
     fold_free_taps,
@@ -203,6 +204,7 @@ def test_fm_stereo_keeps_its_narrowest_channel():
 NARROW_FM_CHANNELS = [
     pytest.param(fm, 12_500, id="fm-12.5k"),
     pytest.param(fm, 25_000, id="fm-25k"),
+    pytest.param(fm, 49_000, id="fm-49k"),
     pytest.param(sstv, 12_500, id="sstv-12.5k"),
 ]
 # From 50 kHz up it has a straight phase.
@@ -242,8 +244,9 @@ def test_fm_decimates_through_fir_stages_and_filters_the_channel_last(make, band
     stages, decimation = make()._design_decimation_filter(sample_rate, bandwidth)
     factors, rate, cutoff = planned(sample_rate, bandwidth)
 
-    # The stages keep free of folds what the 4th-order filter passes to its 3 dB point.
-    assert_fir_stages_decimate(stages, decimation, sample_rate, factors, cutoff, cutoff)
+    # Cover the skirt of the 4th-order filter as well as its passband.
+    kept = min(10 * cutoff, rate / 2)
+    assert_fir_stages_decimate(stages, decimation, sample_rate, factors, cutoff, kept)
     (b, a), _ = stages[-1]
     expected_b, expected_a = signal.butter(4, cutoff / (rate / 2), btype="low")
     np.testing.assert_allclose(b, expected_b, rtol=1e-9)
@@ -331,8 +334,8 @@ def test_fm_rejects_whatever_its_decimation_folds_onto_the_channel(make, bandwid
     stages, decimation = make()._design_decimation_filter(sample_rate, bandwidth)
     rate = sample_rate / decimation
     cutoff = min(bandwidth / 2, 0.4 * rate)
-    # A straight-phase channel filter lets through a part of what is past its edge.
-    reach = cutoff if bandwidth < 50_000 else min(1.25 * cutoff, 0.49 * rate)
+    # The Butterworth rolls off all the way to Nyquist. Count folds into its skirt too.
+    reach = rate / 2 if bandwidth < 50_000 else min(1.25 * cutoff, 0.49 * rate)
 
     # The 4th-order stages that were here before gave as little as 4 dB.
     assert least_rejection(stages, sample_rate, reach) > 75
@@ -415,6 +418,20 @@ def test_without_decimation_fm_has_the_channel_filter_alone(sample_rate):
     assert decimation == 1
     assert [factor for _, factor in stages] == [1]
     assert len(stages[0][0][1]) == 5  # The 4th-order channel filter.
+
+
+def test_the_filter_start_counts_outputs_across_short_chunks():
+    # Two FIRs span 6 + 3 * 4 = 18 input samples of history. After decimation
+    # by six, outputs 3 and 4 give the first reliable phase difference.
+    stages = [((np.ones(7), [1]), 3), ((np.ones(5), [1]), 2)]
+    start = FMFilterStart(stages)
+    assert [start.take(n) for n in (1, 0, 2, 5, 2)] == [1, 0, 2, 1, 0]
+
+
+def test_the_filter_start_rounds_up_and_leaves_an_iir_alone():
+    stages = [((np.ones(8), [1]), 3), (signal.butter(4, 0.1), 1)]
+    assert FMFilterStart(stages).take(20) == 4
+    assert FMFilterStart(stages[1:]).take(20) == 0
 
 
 def test_each_fm_stage_runs_through_the_decimator_for_its_kind():

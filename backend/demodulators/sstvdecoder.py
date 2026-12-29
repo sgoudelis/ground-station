@@ -33,7 +33,7 @@ except Exception:
 
 from demodulators.basedecoderprocess import BaseDecoderProcess
 from demodulators.decoderspec import DecoderCapabilities, Parameter
-from demodulators.dsp import Decimator, IIRDecimator, Mixer, fm_decimation_stages
+from demodulators.dsp import Decimator, FMFilterStart, IIRDecimator, Mixer, fm_decimation_stages
 from demodulators.sstvdsp import AudioResampler, ToneData
 from pipeline.config.decoderconfig import DecoderConfig
 
@@ -326,6 +326,7 @@ class SSTVDecoder(BaseDecoderProcess):
             self.sdr_sample_rate = sdr_rate
             self._stream_bandwidth = bandwidth
             stages, factor = self._design_decimation_filter(sdr_rate, bandwidth)
+            self._filter_start = FMFilterStart(stages)
             self._decimators = [
                 Decimator(b, step) if len(a) == 1 else IIRDecimator(b, a, step)
                 for (b, a), step in stages
@@ -347,7 +348,9 @@ class SSTVDecoder(BaseDecoderProcess):
             decimated = decimator.process(decimated)
         if not len(decimated):
             return np.empty(0, dtype=np.float32)
+        skip = self._filter_start.take(len(decimated))
         demodulated = self._fm_demodulate(decimated)
+        demodulated[:skip] = 0
         audio, self._audio_state = signal.lfilter(
             self.audio_filter, [1.0], demodulated, zi=self._audio_state
         )

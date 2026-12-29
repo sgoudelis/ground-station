@@ -422,9 +422,10 @@ def fm_decimation_stages(sample_rate, bandwidth):
     normalized = max(FM_LOWEST_CUTOFF, min(bandwidth / 2.0, 0.4 * rate) / (rate / 2.0))
     edge = normalized * rate / 2.0
     straight = bandwidth >= FM_STRAIGHT_FROM
-    # The straight filter lets through a part of what is between its edge and its stop,
-    # so the stages before it fold nothing onto that part either.
-    kept = straight_channel_stop(rate, edge) if straight else edge
+    # Keep folds off the skirt too. The Butterworth is only 3 dB down at the
+    # edge. Four poles give at least 80 dB at ten times the edge, or by
+    # Nyquist if that comes first.
+    kept = straight_channel_stop(rate, edge) if straight else min(10 * edge, rate / 2)
     stages = []
     for factor in factors:
         if factor > 1:
@@ -436,6 +437,31 @@ def fm_decimation_stages(sample_rate, bandwidth):
     else:
         stages.append((signal.butter(4, normalized, btype="low"), 1))
     return stages, decimation
+
+
+class FMFilterStart:
+    """Keep the start of a new FM filter out of the power reading and the audio.
+
+    The first outputs of a zero-filled FIR can change sign even on a steady
+    carrier. The detector reads each change as half a turn in one sample.
+    """
+
+    def __init__(self, stages):
+        # Count outputs that still depend on the missing history. Each stage
+        # needs its own history as well as the unsettled part of its input.
+        history = 0
+        for (b, a), factor in stages:
+            if len(a) == 1:
+                history += len(b) - 1
+                history = (history + factor - 1) // factor
+        # The first phase difference still uses the previous IQ sample.
+        self.remaining = history + 1 if history else 0
+
+    def take(self, count):
+        """Number of samples to ignore at the start of this chunk."""
+        skip = min(count, self.remaining)
+        self.remaining -= skip
+        return skip
 
 
 class IIRDecimator:

@@ -25,7 +25,7 @@ import numpy as np
 from scipy import signal
 
 from common.audio_queue_config import get_audio_queue_config
-from demodulators.dsp import Decimator, IIRDecimator, Mixer, fm_decimation_stages
+from demodulators.dsp import Decimator, FMFilterStart, IIRDecimator, Mixer, fm_decimation_stages
 from vfos.state import VFOManager
 
 logger = logging.getLogger("fm-stereo-demodulator")
@@ -74,7 +74,7 @@ class FMStereoDemodulator(threading.Thread):
         self.audio_buffer = np.array([], dtype=np.float32)
 
         # Processing state
-        self.last_sample = 0 + 0j
+        self.last_sample: Optional[complex] = None
         self.mixer = Mixer()
         self.sdr_sample_rate = None
         self.current_center_freq = None
@@ -192,6 +192,8 @@ class FMStereoDemodulator(threading.Thread):
     def _set_up_decimation(self, sdr_rate, bandwidth):
         """Design the decimation stages, start them from rest and return the design."""
         stages, total_decimation = self._design_decimation_filter(sdr_rate, bandwidth)
+        self._filter_start = FMFilterStart(stages)
+        self.last_sample = None
         self.decimators = [
             Decimator(b, step) if len(a) == 1 else IIRDecimator(b, a, step)
             for (b, a), step in stages
@@ -544,7 +546,9 @@ class FMStereoDemodulator(threading.Thread):
 
                 # Measure RF signal power AFTER filtering (within VFO bandwidth)
                 # Calculate on every chunk for accurate squelch operation (if added later)
-                signal_power = np.mean(np.abs(decimated) ** 2)
+                skip = self._filter_start.take(len(decimated))
+                settled = decimated[skip:]
+                signal_power = np.mean(np.abs(settled) ** 2) if len(settled) else 0.0
                 # A Python float: the reading goes out in a socket message, which
                 # cannot carry the float32 that complex64 samples give.
                 rf_power_db = float(10 * np.log10(signal_power + 1e-10))
@@ -564,6 +568,7 @@ class FMStereoDemodulator(threading.Thread):
 
                 # Step 3: FM demodulation (produces MPX signal)
                 mpx_signal = self._fm_demodulate(decimated)
+                mpx_signal[:skip] = 0
 
                 # Step 4: Stereo decoding
                 left_audio, right_audio = self._decode_stereo(mpx_signal, intermediate_rate)
