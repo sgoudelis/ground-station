@@ -731,7 +731,7 @@ async def test_password_reset_during_a_provider_confirmation_ends_it(file_auth_d
         "_create_session",
         lambda: auth.reset_user_password(user_id, "new-password789"),
     )
-    reply = await auth.oidc_reauthenticate(user_id, session_id, _provider_identity())
+    reply = await auth.oidc_reauthenticate(user_id, session_id, _provider_identity(), "operator")
 
     assert (await resets[0])["success"] is True
     if reply["success"]:

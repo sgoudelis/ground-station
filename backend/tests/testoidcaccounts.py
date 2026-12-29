@@ -465,7 +465,9 @@ async def test_reauth_swaps_in_fresh_session(maker, admin):
     first = await auth.oidc_sign_in(_identity(), "operator")
     old_session = await _session_for(maker, first["token"])
 
-    result = await auth.oidc_reauthenticate(first["user"]["id"], str(old_session.id), _identity())
+    result = await auth.oidc_reauthenticate(
+        first["user"]["id"], str(old_session.id), _identity(), "operator"
+    )
     assert result["success"] is True
     assert result["token"] != first["token"]
     assert await auth.authenticate_token(first["token"]) is None
@@ -477,7 +479,10 @@ async def test_reauth_refused_for_another_identity(maker, admin):
     first = await auth.oidc_sign_in(_identity(), "operator")
     await auth.oidc_sign_in(_identity(subject="sub-2", preferred_username="mallory"), "operator")
     result = await auth.oidc_reauthenticate(
-        first["user"]["id"], await _sid(maker, first["token"]), _identity(subject="sub-2")
+        first["user"]["id"],
+        await _sid(maker, first["token"]),
+        _identity(subject="sub-2"),
+        "operator",
     )
     assert result == {"success": False, "error_code": auth.OIDC_ERROR_IDENTITY_MISMATCH}
 
@@ -487,8 +492,38 @@ async def test_reauth_refused_for_revoked_session(maker, admin):
     first = await auth.oidc_sign_in(_identity(), "operator")
     sid = await _sid(maker, first["token"])
     await auth.logout(first["token"])
-    result = await auth.oidc_reauthenticate(first["user"]["id"], sid, _identity())
+    result = await auth.oidc_reauthenticate(first["user"]["id"], sid, _identity(), "operator")
     assert result == {"success": False, "error_code": auth.OIDC_ERROR_SESSION_REQUIRED}
+
+
+async def test_reauth_refused_after_removal_from_groups(maker, admin):
+    # Confirming at the provider must not renew access the provider has taken away.
+    first = await auth.oidc_sign_in(_identity(), "admin")
+    sid = await _sid(maker, first["token"])
+    result = await auth.oidc_reauthenticate(first["user"]["id"], sid, _identity(), None)
+    assert result == {"success": False, "error_code": oidc.ERROR_NO_ROLE}
+    assert (await _session_for(maker, first["token"])).revoke_reason != "reauth"
+
+
+async def test_reauth_applies_role_change(maker, admin):
+    first = await auth.oidc_sign_in(_identity(), "admin")
+    sid = await _sid(maker, first["token"])
+    result = await auth.oidc_reauthenticate(first["user"]["id"], sid, _identity(), "operator")
+    assert result["success"] is True
+    assert result["user"]["role"] == "operator"
+    assert (await auth.authenticate_token(result["token"]))["role"] == "operator"
+
+
+async def test_reauth_keeps_last_active_admin(maker, admin):
+    await auth.oidc_sign_in(_identity(), "admin")
+    # The password admin is disabled, leaving the provider account as the only admin.
+    disabled = await auth.update_user((await _user(maker, "admin")).id, is_active=False)
+    assert disabled["success"] is True
+    first = await auth.oidc_sign_in(_identity(), "admin")
+    sid = await _sid(maker, first["token"])
+    result = await auth.oidc_reauthenticate(first["user"]["id"], sid, _identity(), "operator")
+    assert result["success"] is True
+    assert result["user"]["role"] == "admin"
 
 
 # --- API tokens for accounts without a password ---------------------------------------
@@ -504,7 +539,7 @@ async def _confirmed_sign_in(maker):
     """Sign in through the provider, then confirm there again as the token dialog does."""
     signed_in = await auth.oidc_sign_in(_identity(), "operator")
     confirmed = await auth.oidc_reauthenticate(
-        signed_in["user"]["id"], await _sid(maker, signed_in["token"]), _identity()
+        signed_in["user"]["id"], await _sid(maker, signed_in["token"]), _identity(), "operator"
     )
     assert confirmed["success"] is True
     return confirmed

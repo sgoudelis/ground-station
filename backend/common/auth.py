@@ -1200,6 +1200,20 @@ async def _is_last_active_admin(session: Any, user_row: Any) -> bool:
     return int(other_admins or 0) == 0
 
 
+async def _apply_provider_role(session: Any, user_row: Any, role: str) -> None:
+    """Give an account the role its provider groups map to.
+
+    The provider decides the role every time it confirms someone, except that the last
+    active admin is never demoted (same rule as update_user).
+    """
+    if user_row.role == role:
+        return
+    if await _is_last_active_admin(session, user_row):
+        logger.warning("Not demoting user %s: they are the last active admin", user_row.id)
+        return
+    user_row.role = role
+
+
 async def _run_identity_change(operation_name: str, work: Any) -> Dict[str, Any]:
     """Run `work(session)` holding the write lock from its first check to its commit.
 
@@ -1243,15 +1257,7 @@ async def oidc_sign_in(
             identity_row, user_row = found
             if not user_row.is_active:
                 return _oidc_error(OIDC_ERROR_USER_DISABLED)
-            # The provider decides the role on every sign-in, except that the last
-            # active admin is never demoted (same rule as update_user).
-            if user_row.role != normalized_role:
-                if await _is_last_active_admin(session, user_row):
-                    logger.warning(
-                        "Not demoting user %s: they are the last active admin", user_row.id
-                    )
-                else:
-                    user_row.role = normalized_role
+            await _apply_provider_role(session, user_row, normalized_role)
             identity_row.last_login_at = now
             identity_row.updated_at = now
         else:
@@ -1429,15 +1435,21 @@ async def oidc_reauthenticate(
     user_id: Optional[str],
     session_id: Optional[str],
     identity: OidcIdentity,
+    role: Optional[str],
     client_ip: Optional[str] = None,
     user_agent: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Confirm a signed-in user through the provider and swap in a fresh session.
 
     Used where a password account would retype its password (creating API tokens).
+    `role` comes from the provider's groups, as in oidc_sign_in: the fresh session must
+    not outlive access the provider has taken away, so None is refused here too.
     """
     if not user_id or not session_id:
         return _oidc_error(OIDC_ERROR_SESSION_REQUIRED)
+    if role is None:
+        return _oidc_error(oidc.ERROR_NO_ROLE)
+    normalized_role = _normalize_role(role)
     target_id = _to_uuid(user_id)
     old_session_id = _to_uuid(session_id)
 
@@ -1454,6 +1466,7 @@ async def oidc_reauthenticate(
         if not user_row.is_active:
             return _oidc_error(OIDC_ERROR_USER_DISABLED)
 
+        await _apply_provider_role(session, user_row, normalized_role)
         identity_row.last_login_at = now
         identity_row.updated_at = now
         token, _ = await _create_session(

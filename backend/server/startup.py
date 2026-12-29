@@ -914,7 +914,12 @@ async def _finish_oidc_flow(request: Request) -> Dict[str, Any]:
         result = await authsvc.oidc_link_identity(flow.user_id, flow.session_id, identity)
     elif flow.intent == oidc.INTENT_REAUTH:
         result = await authsvc.oidc_reauthenticate(
-            flow.user_id, flow.session_id, identity, client_ip=client_ip, user_agent=user_agent
+            flow.user_id,
+            flow.session_id,
+            identity,
+            oidc.resolve_role(config, identity.groups),
+            client_ip=client_ip,
+            user_agent=user_agent,
         )
     else:
         result = await authsvc.oidc_sign_in(
