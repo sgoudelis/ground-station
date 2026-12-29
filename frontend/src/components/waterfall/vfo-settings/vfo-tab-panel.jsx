@@ -80,6 +80,7 @@ const VfoTabPanelComponent = ({
 
                 {/* Transmitter Lock */}
                 <TransmitterLockSelect
+                    decoder={vfo?.decoder}
                     vfoIndex={vfoIndex}
                     vfoActive={vfoActive[vfoIndex]}
                     lockedTransmitterId={vfo?.lockedTransmitterId}

@@ -361,6 +361,16 @@ export const getDecoderConfig = (decoder) => {
     return DECODERS[decoder] || DECODERS.none;
 };
 
+// A manual FSK channel must fit the signal whichever control was chosen first.
+export const fskLockBandwidth = (transmitter) => {
+    const baud = Number(transmitter?.baud);
+    const deviation = Number(transmitter?.deviation);
+    const fallback = DECODERS.fsk.defaultBandwidth;
+    if (!Number.isFinite(baud) || baud <= 0) return fallback;
+    const excursion = Number.isFinite(deviation) ? Math.abs(deviation) : 0;
+    return Math.max(fallback, DECODERS.fsk.calculateBandwidth({ baud }), 2 * excursion + baud);
+};
+
 /**
  * Get bandwidth configuration for a mode
  *

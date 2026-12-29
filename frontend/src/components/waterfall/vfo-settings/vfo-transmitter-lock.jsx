@@ -14,6 +14,7 @@ import { useTranslation } from 'react-i18next';
 import CapsButton from '../../common/capsbutton.jsx';
 import { getFrequencyBand } from '../../common/common.jsx';
 import { selectRunningRigTransmitters } from '../../target/transmitter-selectors.js';
+import { fskLockBandwidth } from '../vfo-marker/vfo-config.js';
 import TransmitterTargetLabel from '../transmitter-target-label.jsx';
 
 const sameIdentifier = (left, right) => {
@@ -35,6 +36,7 @@ const getTransmitterOptionValue = (transmitter) => (
 export const TransmitterLockSelect = ({
     vfoIndex,
     vfoActive,
+    decoder,
     lockedTransmitterId,
     lockedTransmitterTrackerId,
     transmitters,
@@ -47,6 +49,16 @@ export const TransmitterLockSelect = ({
     const store = useStore();
     const [retuneDialogOpen, setRetuneDialogOpen] = useState(false);
     const [pendingTransmitter, setPendingTransmitter] = useState(null);
+
+    const applyLock = (transmitter) => {
+        onVFOPropertyChange(vfoIndex, {
+            lockedTransmitterId: transmitter.id,
+            lockedTransmitterTrackerId: transmitter.trackerId || null,
+            frequency: transmitter.downlink_observed_freq,
+            frequencyOffset: 0,
+            ...(decoder === 'fsk' && { bandwidth: fskLockBandwidth(transmitter) }),
+        });
+    };
 
     const handleChange = (e) => {
         const optionValue = e.target.value;
@@ -64,7 +76,6 @@ export const TransmitterLockSelect = ({
                 )) || selectedOption
             );
             if (transmitter) {
-                const transmitterId = transmitter.id;
                 const txFrequency = transmitter.downlink_observed_freq;
                 const parsedSampleRate = typeof sampleRate === 'number' ? sampleRate : Number(sampleRate);
                 const safeSampleRate = Number.isFinite(parsedSampleRate) ? parsedSampleRate : 0;
@@ -76,16 +87,11 @@ export const TransmitterLockSelect = ({
 
                 if (isOutsideBandwidth && onCenterFrequencyChange) {
                     // Show dialog asking user if they want to retune
-                    setPendingTransmitter({ transmitter, transmitterId });
+                    setPendingTransmitter(transmitter);
                     setRetuneDialogOpen(true);
                 } else {
                     // Lock VFO to transmitter (frequency is within bandwidth)
-                    onVFOPropertyChange(vfoIndex, {
-                        lockedTransmitterId: transmitterId,
-                        lockedTransmitterTrackerId: transmitter.trackerId || null,
-                        frequency: txFrequency,
-                        frequencyOffset: 0
-                    });
+                    applyLock(transmitter);
                 }
             }
         } else {
@@ -100,7 +106,7 @@ export const TransmitterLockSelect = ({
 
     const handleRetuneConfirm = async () => {
         if (pendingTransmitter) {
-            const { transmitter, transmitterId } = pendingTransmitter;
+            const transmitter = pendingTransmitter;
             const txFrequency = transmitter.downlink_observed_freq;
             const parsedSampleRate = typeof sampleRate === 'number' ? sampleRate : Number(sampleRate);
             const safeSampleRate = Number.isFinite(parsedSampleRate) ? parsedSampleRate : 0;
@@ -113,12 +119,7 @@ export const TransmitterLockSelect = ({
 
             // If takeover was canceled, keep the VFO within the live IQ band.
             if (response?.success !== false) {
-                onVFOPropertyChange(vfoIndex, {
-                    lockedTransmitterId: transmitterId,
-                    lockedTransmitterTrackerId: transmitter.trackerId || null,
-                    frequency: txFrequency,
-                    frequencyOffset: 0
-                });
+                applyLock(transmitter);
             }
         }
         setRetuneDialogOpen(false);
@@ -259,8 +260,8 @@ export const TransmitterLockSelect = ({
                     <DialogContentText>
                         {t('vfo_transmitter_lock.the_transmitter_frequency', { defaultValue: 'The transmitter frequency' })}{' '}
                         <strong>
-                            {pendingTransmitter?.transmitter?.downlink_observed_freq
-                                ? `${(pendingTransmitter.transmitter.downlink_observed_freq / 1e6).toFixed(6)} MHz`
+                            {pendingTransmitter?.downlink_observed_freq
+                                ? `${(pendingTransmitter.downlink_observed_freq / 1e6).toFixed(6)} MHz`
                                 : ''}
                         </strong>
                         {' '}{t('vfo_transmitter_lock.is_outside_the_current_sdr_bandwidth', { defaultValue: 'is outside the current SDR bandwidth.' })}

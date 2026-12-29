@@ -242,6 +242,12 @@ export const vfoSlice = createSlice({
             if (state.vfoMarkers[vfoNumber]) {
                 const vfo = state.vfoMarkers[vfoNumber];
 
+                // Tracking can also clear the lock without going through the menu.
+                if (updates.lockedTransmitterId === 'none' && updates.bandwidth === undefined
+                    && vfo.decoder === 'fsk' && vfo.lockedTransmitterId && vfo.lockedTransmitterId !== 'none') {
+                    vfo.bandwidth = getDecoderConfig('fsk').defaultBandwidth;
+                }
+
                 // Apply all updates
                 Object.entries(updates).forEach(([property, value]) => {
                     vfo[property] = value;
