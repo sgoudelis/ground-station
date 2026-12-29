@@ -20,7 +20,7 @@ import uuid
 from datetime import timedelta
 
 import pytest
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from common import apitokens, auth, oidc
@@ -496,13 +496,37 @@ async def test_reauth_refused_for_revoked_session(maker, admin):
     assert result == {"success": False, "error_code": auth.OIDC_ERROR_SESSION_REQUIRED}
 
 
-async def test_reauth_refused_after_removal_from_groups(maker, admin):
+async def _session_count(maker, user_id):
+    async with maker() as session:
+        return (
+            await session.execute(
+                select(func.count())
+                .select_from(AuthSessions)
+                .where(AuthSessions.user_id == auth._to_uuid(user_id))
+            )
+        ).scalar_one()
+
+
+async def test_reauth_refused_after_removal_from_groups(maker, admin, monkeypatch):
     # Confirming at the provider must not renew access the provider has taken away.
     first = await auth.oidc_sign_in(_identity(), "admin")
-    sid = await _sid(maker, first["token"])
-    result = await auth.oidc_reauthenticate(first["user"]["id"], sid, _identity(), None)
+    before = await _session_for(maker, first["token"])
+    user_id = first["user"]["id"]
+
+    result = await auth.oidc_reauthenticate(user_id, str(before.id), _identity(), None)
     assert result == {"success": False, "error_code": oidc.ERROR_NO_ROLE}
-    assert (await _session_for(maker, first["token"])).revoke_reason != "reauth"
+
+    # The session they already had is left exactly as it was, and no other was made.
+    after = await _session_for(maker, first["token"])
+    assert after.revoked_at is None
+    assert after.expires_at == before.expires_at
+    assert await _session_count(maker, user_id) == 1
+    assert (await auth.authenticate_token(first["token"]))["role"] == "admin"
+
+    # It still ends when it was always going to.
+    expiry = before.expires_at
+    monkeypatch.setattr(auth, "_utcnow", lambda: expiry + timedelta(seconds=1))
+    assert await auth.authenticate_token(first["token"]) is None
 
 
 async def test_reauth_applies_role_change(maker, admin):
