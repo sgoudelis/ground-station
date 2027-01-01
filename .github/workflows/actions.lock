@@ -8,6 +8,9 @@ workflows:
         - 'github/gh-actions-lock@5fa07d19c267d19e29f4341f10fdf7f516375038'
     '.github/workflows/cla.yml':
         - 'contributor-assistant/github-action@ca4a40a7d1004f18d9960b404b97e5f30a505a08'
+    '.github/workflows/plumber.yml':
+        - 'actions/checkout@11d5960a326750d5838078e36cf38b85af677262'
+        - 'getplumber/plumber@f2818a49b87f65b0b8f73c6bd5d255a4ac6f194d'
     '.github/workflows/release-from-images.yml':
         - 'actions/checkout@11d5960a326750d5838078e36cf38b85af677262'
         - 'softprops/action-gh-release@de2c0eb89ae2a093876385947365aca7b0e5f844'
@@ -29,6 +32,11 @@ dependencies:
         commit: 'sha1-49933ea5288caeca8642d1e84afbd3f7d6820020'
         owner_id: 44036562
         repo_id: 189476904
+    'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9':
+        ref: 'v7.0.2'
+        commit: 'sha1-cf430e030ddbb5b0abf93d22962f4752f3646cd9'
+        owner_id: 44036562
+        repo_id: 192625955
     'actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02':
         ref: 'v4.6.2'
         commit: 'sha1-ea165f8d65b6e75b540449e92b4886f43607fa02'
@@ -54,6 +62,19 @@ dependencies:
         commit: 'sha1-8d2750c68a42422c14e847fe6c8ac0403b4cbd6f'
         owner_id: 5429470
         repo_id: 288485773
+    'getplumber/plumber@f2818a49b87f65b0b8f73c6bd5d255a4ac6f194d':
+        ref: 'v0.7.40'
+        commit: 'sha1-f2818a49b87f65b0b8f73c6bd5d255a4ac6f194d'
+        owner_id: 255179076
+        repo_id: 1137327132
+        uses:
+            - 'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9'
+            - 'github/codeql-action@915412ff23e8b7659517e607487dbeae018f2934'
+    'github/codeql-action@915412ff23e8b7659517e607487dbeae018f2934':
+        ref: 'v4.39.5'
+        commit: 'sha1-915412ff23e8b7659517e607487dbeae018f2934'
+        owner_id: 9919
+        repo_id: 259445878
     'github/gh-actions-lock@5fa07d19c267d19e29f4341f10fdf7f516375038':
         ref: 'verify/v0.5.1'
         commit: 'sha1-5fa07d19c267d19e29f4341f10fdf7f516375038'
