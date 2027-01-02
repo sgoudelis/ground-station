@@ -4,9 +4,6 @@ import waterfallReducer from '../waterfall-slice.jsx';
 import backendSyncMiddleware, { setSocketForMiddleware } from '../vfo-marker/vfo-middleware.jsx';
 import vfoReducer, { setVFOProperty, setVfoActive } from '../vfo-marker/vfo-slice.jsx';
 
-const LORA_SETTINGS = ['sf', 'bw', 'cr', 'sync_word', 'preamble_len', 'ldro_mode',
-    'implicit_header', 'payload_length', 'has_crc', 'invert_iq'];
-
 let sent;
 let store;
 
@@ -46,7 +43,7 @@ it('sends no LoRa overrides until the user turns them on', async () => {
     expect(sent.at(-1).active).toBe(true);
 
     for (const request of sent) {
-        expect(LORA_SETTINGS.filter((key) => key in request)).toEqual([]);
+        expect(request).not.toHaveProperty('parameters');
         expect(request).not.toHaveProperty('parametersEnabled');
     }
 });
@@ -55,13 +52,18 @@ it('sends the overrides while they are on', async () => {
     await change({ frequency: 436_100_000, decoder: 'lora', mode: 'none' });
     const { parameters } = store.getState().vfo.vfoMarkers[1];
 
-    const on = await change({ parametersEnabled: true, parameters: { ...parameters, lora_sf: 10 } });
-    expect(on).toMatchObject({ parametersEnabled: true, sf: 10, bw: 125000, sync_word: [0x12] });
+    const on = await change({
+        parametersEnabled: true, parameters: { ...parameters, lora_sf: 10, lora_sync_word: [0x12], fsk_baudrate: 1200 },
+    });
+    expect(on.parametersEnabled).toBe(true);
+    expect(on.parameters).toMatchObject({ lora_sf: 10, lora_sync_word: [0x12] });
+    // The settings of another decoder stay here.
+    expect(on.parameters).not.toHaveProperty('fsk_baudrate');
 
     // A later change sends them too.
-    expect(await change({ volume: 30 })).toMatchObject({ volume: 30, sf: 10 });
+    expect(await change({ volume: 30 })).toMatchObject({ volume: 30, parameters: { lora_sf: 10 } });
 
     const off = await change({ parametersEnabled: false });
     expect(off.parametersEnabled).toBe(false);
-    expect(LORA_SETTINGS.filter((key) => key in off)).toEqual([]);
+    expect(off).not.toHaveProperty('parameters');
 });

@@ -1973,48 +1973,7 @@ const ObservationFormDialog = ({ onExited, routeOpen, routeActive = true, routeO
                                                             }
                                                             show={!!task.config.transmitter_id && decoderType !== 'none'}
                                                             onApply={(config) => {
-                                                                // Apply the configuration to the decoder parameters
-                                                                const newParams = { ...currentParams };
-                                                                const prefix = decoderType;
-
-                                                                // Map config fields to parameter keys based on decoder type
-                                                                if (['gmsk', 'gfsk', 'fsk'].includes(decoderType)) {
-                                                                    if (config.baudrate) newParams[`${prefix}_baudrate`] = config.baudrate;
-                                                                    if (config.framing) newParams[`${prefix}_framing`] = config.framing;
-                                                                    if (config.deviation !== null && config.deviation !== undefined) {
-                                                                        newParams[`${prefix}_deviation`] = config.deviation;
-                                                                    }
-                                                                    // Apply framing-specific parameters (e.g., GEOSCAN frame_size)
-                                                                    if (config.framing === 'geoscan' && config.framing_params?.frame_size) {
-                                                                        newParams[`${prefix}_geoscan_frame_size`] = config.framing_params.frame_size;
-                                                                    }
-                                                                } else if (decoderType === 'bpsk') {
-                                                                    if (config.baudrate) newParams.bpsk_baudrate = config.baudrate;
-                                                                    if (config.framing) newParams.bpsk_framing = config.framing;
-                                                                    if (config.differential !== null && config.differential !== undefined) {
-                                                                        newParams.bpsk_differential = config.differential;
-                                                                    }
-                                                                    // Apply framing-specific parameters (e.g., GEOSCAN frame_size)
-                                                                    if (config.framing === 'geoscan' && config.framing_params?.frame_size) {
-                                                                        newParams.bpsk_geoscan_frame_size = config.framing_params.frame_size;
-                                                                    }
-                                                                } else if (decoderType === 'radiosonde') {
-                                                                    newParams.radiosonde_type = config.radiosonde_type ?? 'auto';
-                                                                    newParams.radiosonde_sample_rate = config.radiosonde_sample_rate ?? 48000;
-                                                                    newParams.radiosonde_save_interval = config.radiosonde_save_interval ?? 5;
-                                                                } else if (decoderType === 'aprs') {
-                                                                    if (config.baudrate) newParams.aprs_baudrate = config.baudrate;
-                                                                    if (config.deviation !== null && config.deviation !== undefined) {
-                                                                        newParams.aprs_deviation = config.deviation;
-                                                                    }
-                                                                    if (config.af_carrier) newParams.aprs_af_carrier = config.af_carrier;
-                                                                } else if (decoderType === 'lora') {
-                                                                    for (const key of ['sf', 'bw', 'cr', 'sync_word', 'preamble_len', 'ldro_mode', 'implicit_header', 'payload_length', 'has_crc', 'invert_iq']) {
-                                                                        if (config[key] !== null && config[key] !== undefined) {
-                                                                            newParams[`lora_${key}`] = config[key];
-                                                                        }
-                                                                    }
-                                                                }
+                                                                const newParams = { ...currentParams, ...config.parameters };
 
                                                                 // Update the task parameters
                                                                 setFormData((prev) => {

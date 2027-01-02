@@ -154,50 +154,11 @@ const DecoderParamsDialog = ({
         : null;
     const suggestionSatellite = lockTrackerSatelliteDetails || activeSatelliteDetails;
 
-    const handleApplySuggestedConfig = (config) => {
-        setDraft((current) => {
-            const parameters = { ...current.parameters };
-
-            // Keep this mapping aligned with scheduler tasks so a suggested
-            // configuration produces the same decoder settings in either workflow.
-            if (['gmsk', 'gfsk', 'fsk'].includes(decoder)) {
-                if (config.baudrate) parameters[`${decoder}_baudrate`] = config.baudrate;
-                if (config.framing) parameters[`${decoder}_framing`] = config.framing;
-                if (config.deviation !== null && config.deviation !== undefined) {
-                    parameters[`${decoder}_deviation`] = config.deviation;
-                }
-                if (config.framing === 'geoscan' && config.framing_params?.frame_size) {
-                    parameters[`${decoder}_geoscan_frame_size`] = config.framing_params.frame_size;
-                }
-            } else if (decoder === 'bpsk') {
-                if (config.baudrate) parameters.bpsk_baudrate = config.baudrate;
-                if (config.framing) parameters.bpsk_framing = config.framing;
-                if (config.differential !== null && config.differential !== undefined) {
-                    parameters.bpsk_differential = config.differential;
-                }
-                if (config.framing === 'geoscan' && config.framing_params?.frame_size) {
-                    parameters.bpsk_geoscan_frame_size = config.framing_params.frame_size;
-                }
-            } else if (decoder === 'radiosonde') {
-                parameters.radiosonde_type = config.radiosonde_type ?? 'auto';
-                parameters.radiosonde_sample_rate = config.radiosonde_sample_rate ?? 48000;
-                parameters.radiosonde_save_interval = config.radiosonde_save_interval ?? 5;
-            } else if (decoder === 'aprs') {
-                if (config.baudrate) parameters.aprs_baudrate = config.baudrate;
-                if (config.deviation !== null && config.deviation !== undefined) parameters.aprs_deviation = config.deviation;
-                if (config.af_carrier) parameters.aprs_af_carrier = config.af_carrier;
-            } else if (decoder === 'lora') {
-                for (const key of ['sf', 'bw', 'cr', 'sync_word', 'preamble_len', 'ldro_mode', 'implicit_header', 'payload_length', 'has_crc', 'invert_iq']) {
-                    if (config[key] !== null && config[key] !== undefined) {
-                        parameters[`lora_${key}`] = config[key];
-                    }
-                }
-            }
-
-            // Suggested values must be active for the decoder to consume them.
-            return { parameters, parametersEnabled: true };
-        });
-    };
+    // Suggested values must be active for the decoder to consume them.
+    const handleApplySuggestedConfig = (config) => setDraft((current) => ({
+        parameters: { ...current.parameters, ...config.parameters },
+        parametersEnabled: true,
+    }));
 
     const commitDraft = (extraUpdates = {}) => {
         if (!parametersValid) return;

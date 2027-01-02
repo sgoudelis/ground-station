@@ -87,7 +87,7 @@ const filterUIOnlyFields = (vfoState) => {
     // frequencyOffset is UI-only (used for doppler offset calculations)
     // lockedTransmitterTrackerId is frontend-only tracker scoping metadata
     // lockedTransmitterId is now sent to backend as locked_transmitter_id
-    // parameters is frontend-only (mapped to decoder-specific fields below)
+    // parameters also holds the settings of other decoders, which are left out below
     const {
         frequencyOffset,
         lockedTransmitterId,
@@ -111,14 +111,11 @@ const filterUIOnlyFields = (vfoState) => {
         backendFields.parametersEnabled = parametersEnabled;
     }
 
-    // Map decoder parameters from frontend format to backend format
-    // Frontend: { parameters: { lora_sf: 7, lora_bw: 125000, ... } }
-    // Backend: { sf: 7, bw: 125000, ... }
+    // The settings of the selected decoder: { parameters: { lora_sf: 7, lora_bw: 125000, ... } }
     // Only send parameters once the user has turned overrides on. A VFO always holds LoRa
     // defaults, and sent as overrides they would replace the transmitter's own settings.
     if (parametersEnabled && parameters && vfoState.decoder && vfoState.decoder !== 'none') {
-        const decoderParams = mapParametersToBackend(vfoState.decoder, parameters);
-        Object.assign(backendFields, decoderParams);
+        backendFields.parameters = mapParametersToBackend(vfoState.decoder, parameters);
     }
 
     return backendFields;

@@ -18,6 +18,7 @@
 from typing import Any, Dict, Optional, Union
 
 from pipeline.config.decoderconfigservice import decoder_config_service
+from pipeline.config.savedparameters import suggested_decoder_parameters
 from pipeline.registries.decoderregistry import DECODER_MODULES, decoder_registry
 
 
@@ -60,6 +61,7 @@ async def get_decoder_config(
                 "af_carrier": int,
                 "differential": bool,
                 ...
+                "parameters": dict  # the suggested values under the names they are saved by
             },
             "error": str  # Only present on failure
         }
@@ -121,6 +123,8 @@ async def get_decoder_config(
 
         # Convert to dict for JSON serialization
         config_dict = config.to_dict()
+        # The same settings under their saved names, for a form to take over.
+        config_dict["parameters"] = suggested_decoder_parameters(decoder_type, config)
 
         logger.info(
             f"Resolved {decoder_type.upper()} config from {config.config_source}: "

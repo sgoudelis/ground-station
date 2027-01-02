@@ -213,7 +213,8 @@ describe('SDR joining', () => {
                         1: { active: true, center_freq: 145_810_000, modulation: 'FM', bandwidth: 14500 },
                         2: { active: true, selected: true, center_freq: 145_820_000, decoder: 'fsk', bandwidth: 27000,
                             locked_transmitter_id: 'old-transmitter', parameters_enabled: false,
-                            decoder_parameters: { baudrate: 4800, framing: 'ax25', deviation: 2400 } },
+                            decoder_parameters: { baudrate: 4800, framing: 'ax25', deviation: 2400 },
+                            parameters: { fsk_baudrate: 4800, fsk_framing: 'ax25', fsk_deviation: 2400 } },
                     },
                     decoder_statuses: [{ session_id: 'original-session', vfo: 2, decoder_type: 'fsk',
                         status: 'decoding', decoder_id: 'decoder-original' }],
@@ -240,6 +241,8 @@ describe('SDR joining', () => {
             receivingSessionId: 'original-session', backgroundStreaming: true, isRecording: true,
             recordingStartTime: '2026-11-03T10:00:00Z', recordingDuration: 120 });
         expect(state.vfo.vfoMarkers[1]).toMatchObject({ frequency: 145_810_000, bandwidth: 14500, lockedTransmitterId: 'none' });
+        // One the session does not use starts empty.
+        expect(state.vfo.vfoMarkers[3].parameters).toEqual({});
         expect(state.vfo.vfoMarkers[2]).toMatchObject({ frequency: 145_820_000, bandwidth: 27000, mode: 'none',
             decoder: 'fsk', parametersEnabled: false, lockedTransmitterId: 'none', lockedTransmitterTrackerId: null,
             parameters: { fsk_baudrate: 4800, fsk_deviation: 2400, fsk_framing: 'ax25' } });

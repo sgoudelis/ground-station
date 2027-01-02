@@ -26,52 +26,10 @@ from db import AsyncSessionLocal
 from db.models import Satellites, Transmitters
 from demodulators.decoderspec import DecoderCapabilities
 from pipeline.config.decoderconfigservice import decoder_config_service
+from pipeline.config.savedparameters import map_scheduler_decoder_parameters
 from pipeline.config.transmitterinfo import describe_transmitter
 from pipeline.registries.decoderregistry import decoder_registry
 from vfos.state import VFOManager
-
-# What a stored task may set on a decoder: the settings the decoders declare. No decoder
-# declares packet_size. BPSK and FSK only show it in their label.
-_BACKEND_OVERRIDE_KEYS = decoder_registry.parameter_settings() | {"packet_size"}
-
-
-def map_scheduler_decoder_parameters(decoder_type: str, parameters: Any) -> Dict[str, Any]:
-    """Translate persisted scheduler parameter keys into decoder config overrides."""
-    if not isinstance(parameters, dict):
-        return {}
-
-    decoder_type = str(decoder_type or "").lower()
-    # The scheduler saves each parameter under the decoder's name and the parameter's key.
-    frontend_to_backend: Dict[str, str] = {}
-    for parameter in decoder_registry.get_parameters(decoder_type):
-        setting = parameter.setting or parameter.key
-        # The frame size is nested under the framing, below.
-        if setting != "framing_params":
-            frontend_to_backend[f"{decoder_type}_{parameter.key}"] = setting
-        for alias in parameter.aliases:
-            frontend_to_backend[f"{decoder_type}_{alias}"] = alias
-
-    overrides = {
-        backend_key: parameters[frontend_key]
-        for frontend_key, backend_key in frontend_to_backend.items()
-        if frontend_key in parameters
-    }
-
-    # Also accept already-normalized keys for API-created or legacy tasks.
-    for key in _BACKEND_OVERRIDE_KEYS:
-        if key in parameters and key not in overrides:
-            overrides[key] = parameters[key]
-
-    # The scheduler stores GEOSCAN's frame size in a flat UI field, while the
-    # decoder configuration service expects framing-specific values to be nested.
-    geoscan_frame_size_key = f"{decoder_type}_geoscan_frame_size"
-    if (
-        parameters.get(f"{decoder_type}_framing") == "geoscan"
-        and geoscan_frame_size_key in parameters
-    ):
-        overrides["framing_params"] = {"frame_size": parameters[geoscan_frame_size_key]}
-
-    return overrides
 
 
 def default_bandwidth(

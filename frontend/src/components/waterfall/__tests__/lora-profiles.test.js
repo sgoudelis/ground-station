@@ -1,12 +1,12 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { declareDecoders } from '../../../test/decoder-catalog.js';
-import { getDecoderParameters, mapParametersToBackend } from '../decoder-parameters.js';
+import { getDecoderParameters } from '../decoder-parameters.js';
 import { findLoraProfile, getLoraProfileParameters, LORA_PROFILES } from '../lora-profiles.js';
 
 beforeEach(declareDecoders);
 
 describe('LoRa receiver profile contracts', () => {
-    it('provides complete profiles supported by the parameter controls and backend mapping', () => {
+    it('provides complete profiles supported by the parameter controls', () => {
         const definitions = getDecoderParameters('lora');
         expect(new Set(LORA_PROFILES.map(profile => profile.id)).size).toBe(LORA_PROFILES.length);
         for (const profile of LORA_PROFILES) {
@@ -25,9 +25,9 @@ describe('LoRa receiver profile contracts', () => {
                 }
             }
             expect(findLoraProfile(parameters, profile.id)?.id).toBe(profile.id);
-            expect(mapParametersToBackend('lora', parameters)).toEqual(expect.objectContaining({
-                implicit_header: false, ldro_mode: 2, payload_length: 255,
-            }));
+            expect(parameters).toMatchObject({
+                lora_implicit_header: false, lora_ldro_mode: 2, lora_payload_length: 255,
+            });
         }
         // A sparse VFO still displays the generic profile; an edited network
         // byte must never continue displaying a preset that cannot receive it.
@@ -54,10 +54,10 @@ describe('LoRa receiver profile contracts', () => {
         ]);
         for (const profile of LORA_PROFILES.filter(profile => profile.family === 'lorawan')) {
             const downlink = profile.id.includes('-downlink-');
-            expect(mapParametersToBackend('lora', getLoraProfileParameters(profile))).toEqual(expect.objectContaining({
-                sync_word: [0x34], preamble_len: 8, cr: 1,
-                invert_iq: downlink, has_crc: !downlink,
-            }));
+            expect(getLoraProfileParameters(profile)).toMatchObject({
+                lora_sync_word: [0x34], lora_preamble_len: 8, lora_cr: 1,
+                lora_invert_iq: downlink, lora_has_crc: !downlink,
+            });
         }
     });
 });

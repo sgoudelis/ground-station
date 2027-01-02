@@ -9,6 +9,7 @@ from dataclasses import asdict, dataclass
 from typing import Any, Dict, Optional
 from uuid import uuid4
 
+from pipeline.config.savedparameters import saved_decoder_parameters
 from vfos.parameters import decoder_parameter_overrides
 from vfos.state import VFOManager
 
@@ -19,6 +20,13 @@ class ReceivingSession:
     sdr_id: str
     controller: Optional[str]
     enabled: bool = True
+
+
+def _config_settings(config: Any) -> Dict[str, Any]:
+    """A decoder's configuration, with the settings that have no field of their own."""
+    values = asdict(config)
+    values.update(values.pop("settings"))
+    return values
 
 
 class BackgroundSessions:
@@ -86,11 +94,10 @@ class BackgroundSessions:
             entry = process_info.get("decoders", {}).get(session_id, {}).get(number, {})
             config = entry.get("config")
             if config is not None:
-                values = asdict(config)
-                # Settings without a field of their own are overrides like the others.
-                values.update(values.pop("settings"))
                 decoder_parameter_overrides[f"{session_id}_{number}"] = {
-                    key: value for key, value in values.items() if value is not None
+                    key: value
+                    for key, value in _config_settings(config).items()
+                    if value is not None
                 }
             VFOManager().update_vfo_state(
                 session_id, number, locked_transmitter_id="none", doppler_status="idle"
@@ -113,10 +120,14 @@ class BackgroundSessions:
             entry = process_info.get("decoders", {}).get(session_id, {}).get(number, {})
             config = entry.get("config")
             parameters = asdict(config) if config is not None else {}
+            overrides = decoder_parameter_overrides.get(f"{session_id}_{number}", {})
+            settings = _config_settings(config) if config is not None else {}
             vfos[number] = {
                 **asdict(state),
                 "decoder_parameters": parameters,
-                "decoder_overrides": decoder_parameter_overrides.get(f"{session_id}_{number}", {}),
+                "decoder_overrides": overrides,
+                # The settings in use under the names the settings form saves them by.
+                "parameters": saved_decoder_parameters(state.decoder, {**settings, **overrides}),
             }
             if entry:
                 instance = entry.get("instance")

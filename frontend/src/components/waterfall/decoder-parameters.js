@@ -53,8 +53,6 @@ const translate = (t, text) => {
     return key ? t([key, `common:${key}`], { defaultValue: text }) : text;
 };
 
-const NOT_DECLARED = Object.freeze({});
-
 // The declared decoders. The store keeps this up to date, because the helpers below also
 // serve code that is not a React component.
 let declaredDecoders = [];
@@ -143,7 +141,7 @@ export const getDecoderParameterDefinitions = (t = englishFallback) => Object.fr
  */
 export function getDecoderParameters(decoder, t = englishFallback) {
     if (!definitionsCache.has(t)) definitionsCache.set(t, getDecoderParameterDefinitions(t));
-    return definitionsCache.get(t)[decoder] ?? NOT_DECLARED;
+    return definitionsCache.get(t)[decoder] ?? {};
 }
 
 /** Whether a select offers the value. */
@@ -246,133 +244,13 @@ export const getSatdumpPipelines = (t = englishFallback) => ({
 });
 
 /**
- * The settings of a decoder that already runs, under the names they are saved by.
- * Before the backend has declared the decoder, only the values that go back to it are kept.
+ * The settings of one decoder, which the backend takes under the names they are saved by.
+ * A VFO also keeps the settings of the decoders it used before.
  *
  * @param {string} decoder - Decoder name
- * @param {Object} parameters - The decoder's configuration in the backend
- * @returns {Object} Frontend parameters object
- */
-export function mapParametersFromBackend(decoder, parameters = {}) {
-    const prefix = `${decoder}_`;
-    const definitions = getDecoderParameters(decoder);
-    const { framing_params: framingParams, fldro, ...given } = parameters;
-    const values = { geoscan_frame_size: framingParams?.frame_size, ...given };
-    if (values.ldro_mode == null && fldro != null) values.ldro_mode = fldro ? 1 : 2;
-
-    const restored = getDecoderDefaultParameters(decoder);
-    for (const [name, value] of Object.entries(values)) {
-        const key = name.startsWith(prefix) ? name : `${prefix}${name}`;
-        // Explicit null means Auto even when the declared starting value is a number.
-        const field = definitions[key];
-        const useAuto = value === null && field?.optional;
-        if (definitions === NOT_DECLARED || (field && (value != null || useAuto))) restored[key] = value;
-    }
-    if (definitions !== NOT_DECLARED) return restored;
-
-    // Which values are settings is not known yet. Those that change what goes back are needed to
-    // keep the decoder running as it is. The others, such as its satellite, must not be stored.
-    const sent = (saved) => JSON.stringify(mapParametersToBackend(decoder, saved));
-    return Object.fromEntries(Object.entries(restored).filter(([key]) => (
-        sent({ ...restored, [key]: undefined }) !== sent(restored)
-    )));
-}
-
-/**
- * Map frontend parameter names to backend names
- * Frontend uses prefixed flat keys (lora_sf), backend uses unprefixed names (sf)
- *
- * @param {string} decoder - Decoder name (e.g., 'lora', 'fsk', 'gmsk', 'gfsk', 'bpsk')
  * @param {Object} parameters - Frontend parameters object
- * @returns {Object} Backend-compatible parameters (for DecoderConfigService overrides)
+ * @returns {Object} The parameters that belong to the decoder
  */
-export function mapParametersToBackend(decoder, parameters) {
-    if (decoder === 'lora') {
-        return {
-            sf: parameters.lora_sf,
-            bw: parameters.lora_bw,
-            cr: parameters.lora_cr,
-            sync_word: parameters.lora_sync_word,
-            preamble_len: parameters.lora_preamble_len,
-            ldro_mode: parameters.lora_ldro_mode ?? (parameters.lora_fldro ? 1 : 2),
-            implicit_header: parameters.lora_implicit_header,
-            payload_length: parameters.lora_payload_length,
-            has_crc: parameters.lora_has_crc,
-            invert_iq: parameters.lora_invert_iq
-        };
-    }
-
-    // FSK-family decoders (FSK, GMSK, GFSK) share the same parameter structure
-    if (decoder === 'fsk' || decoder === 'gmsk' || decoder === 'gfsk') {
-        const prefix = `${decoder}_`;
-        const backendParams = {
-            baudrate: parameters[`${prefix}baudrate`],
-            framing: parameters[`${prefix}framing`],
-            deviation: parameters[`${prefix}deviation`]
-        };
-
-        // Add framing-specific parameters
-        const framing = parameters[`${prefix}framing`];
-        if (framing === 'geoscan') {
-            backendParams.framing_params = {
-                frame_size: parameters[`${prefix}geoscan_frame_size`] || 66
-            };
-        }
-
-        return backendParams;
-    }
-
-    if (decoder === 'bpsk') {
-        return {
-            baudrate: parameters.bpsk_baudrate,
-            framing: parameters.bpsk_framing,
-            differential: parameters.bpsk_differential
-        };
-    }
-
-    if (decoder === 'aprs') {
-        return {
-            baudrate: parameters.aprs_baudrate,
-            af_carrier: parameters.aprs_af_carrier,
-            deviation: parameters.aprs_deviation,
-            framing: 'aprs'
-        };
-    }
-
-    if (decoder === 'sstv') {
-        return {
-            sstv_mode: parameters.sstv_mode ?? 'auto'
-        };
-    }
-
-    if (decoder === 'adsb') {
-        return {
-            adsb_save_interval: parameters.adsb_save_interval ?? 5,
-            adsb_capture_messages: parameters.adsb_capture_messages ?? false,
-        };
-    }
-    if (decoder === 'radiosonde') {
-        return {
-            radiosonde_type: parameters.radiosonde_type ?? 'auto',
-            radiosonde_sample_rate: parameters.radiosonde_sample_rate ?? 48000,
-            radiosonde_save_interval: parameters.radiosonde_save_interval ?? 5
-        };
-    }
-
-    if (decoder === 'gnss') {
-        return {
-            gnss_sample_rate: parameters.gnss_sample_rate ?? 4000000,
-            gnss_total_channels: parameters.gnss_total_channels ?? 24,
-            gnss_output_rate_ms: parameters.gnss_output_rate_ms ?? 500,
-            gnss_doppler_max: parameters.gnss_doppler_max ?? 6000,
-            gnss_enable_gps: parameters.gnss_enable_gps ?? true,
-            gnss_enable_galileo: parameters.gnss_enable_galileo ?? false,
-            gnss_enable_glonass: parameters.gnss_enable_glonass ?? false,
-            gnss_enable_beidou: parameters.gnss_enable_beidou ?? false,
-            gnss_enable_qzss: parameters.gnss_enable_qzss ?? false
-        };
-    }
-
-    // Other decoders have no parameters
-    return {};
-}
+export const mapParametersToBackend = (decoder, parameters) => Object.fromEntries(
+    Object.entries(parameters).filter(([key]) => key.startsWith(`${decoder}_`))
+);
