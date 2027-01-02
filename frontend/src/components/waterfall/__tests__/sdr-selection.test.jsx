@@ -258,6 +258,98 @@ it('sends an unset antenna when switching devices and offers only the new SDR po
     expect(screen.queryByRole('option', { name: 'ANT-A' })).not.toBeInTheDocument();
 });
 
+// Receiver A is an RTL-SDR with the gain given. Receiver B offers the listed gains.
+function gainOf(gain, offered, type = 'rtlsdr') {
+    const emit = socket.emit.getMockImplementation();
+    socket.emit.mockImplementation((event, request, callback) => {
+        if (request.cmd !== 'get-sdr-parameters' || request.data === 'sdr-a') return emit(event, request, callback);
+        return callback({ success: true, data: { ...parameters('ANT-B'), gain_values: offered } });
+    });
+    return receiver({
+        parameters: { ...parameters('ANT-A'), gain_values: [0, 20, 40] }, config: { gain },
+        devices: [{ id: 'sdr-a', name: 'SDR a', type: 'rtlsdr' }, { id: 'sdr-b', name: 'SDR b', type }],
+    });
+}
+
+const lastConfiguration = () => socket.emit.mock.calls
+    .filter(([, request]) => request.cmd === 'sdr.configure-sdr').at(-1)[1].data;
+
+it('does not carry a gain over to a receiver that does not offer it', async () => {
+    const { store, ref } = gainOf(40, [0, 1, 2, 3, 4, 5, 6, 7, 8], 'airspyhf');
+    expect(screen.getByRole('combobox', { name: 'Gain (dB)' })).toHaveTextContent('40 dB');
+
+    await act(async () => { await ref.current.handleSDRChange('sdr-b'); });
+
+    expect(lastConfiguration()).toMatchObject({ selectedSDRId: 'sdr-b', gain: 'none' });
+    expect(store.getState().waterfall.gain).toBe('none');
+    const attenuation = screen.getByRole('combobox', { name: 'Attenuation (dB)' });
+    expect(attenuation).toHaveTextContent('[no gain selected]');
+    fireEvent.mouseDown(attenuation);
+    expect(screen.getAllByRole('option').map((option) => option.textContent)).toEqual(
+        ['[no gain selected]', ...[0, 6, 12, 18, 24, 30, 36, 42, 48].map((step) => `${step} dB att.`)]
+    );
+});
+
+it.each([
+    ['offers the same value', 40, [0, 20, 40], 'sdr-b'],
+    ['lists no gains at all', 40, [], 'sdr-b'],
+    ['is the one that was selected already', 25.4, [0, 20], 'sdr-a'],
+])('keeps the gain when the receiver %s', async (_name, gain, offered, selected) => {
+    const { store, ref } = gainOf(gain, offered);
+
+    await act(async () => { await ref.current.handleSDRChange(selected); });
+
+    expect(lastConfiguration()).toMatchObject({ selectedSDRId: selected, gain });
+    expect(store.getState().waterfall.gain).toBe(gain);
+});
+
+it('keeps a gain between the steps when the parameters of its receiver are loaded again', async () => {
+    const { store } = gainOf(25.4, [0, 20]);
+    fireEvent.click(screen.getByRole('button', { name: 'Reload SDR parameters (uses cached capabilities when available)' }));
+
+    await waitFor(() => expect(lastConfiguration()).toMatchObject({ selectedSDRId: 'sdr-a', gain: 25.4 }));
+    expect(store.getState().waterfall.gain).toBe(25.4);
+});
+
+it('leaves the gain alone when the parameters of an older selection arrive late', async () => {
+    const emit = socket.emit.getMockImplementation();
+    let late;
+    socket.emit.mockImplementation((event, request, callback) => {
+        if (request.cmd !== 'get-sdr-parameters' || request.data === 'sdr-a') return emit(event, request, callback);
+        // Receiver B answers late and does not offer 40. Receiver C offers it.
+        if (request.data === 'sdr-b') { late = callback; return undefined; }
+        return callback({ success: true, data: { ...parameters('ANT-C'), gain_values: [0, 40] } });
+    });
+    const { store, ref } = receiver({
+        parameters: { ...parameters('ANT-A'), gain_values: [0, 20, 40] }, config: { gain: 40 },
+    });
+    let older;
+    await act(async () => { older = ref.current.handleSDRChange('sdr-b'); });
+    await act(async () => { await ref.current.handleSDRChange('sdr-c'); });
+
+    await act(async () => {
+        late({ success: true, data: { ...parameters('ANT-B'), gain_values: [0, 8] } });
+        await older;
+    });
+
+    expect(store.getState().waterfall).toMatchObject({ selectedSDRId: 'sdr-c', gain: 40 });
+    expect(lastConfiguration()).toMatchObject({ selectedSDRId: 'sdr-c', gain: 40 });
+});
+
+it('brings the gain back with the receiver when the new one cannot be configured', async () => {
+    const { store, ref } = gainOf(40, [0, 8]);
+    const emit = socket.emit.getMockImplementation();
+    socket.emit.mockImplementation((event, request, callback) => {
+        if (request.cmd !== 'sdr.configure-sdr') return emit(event, request, callback);
+        return callback({ success: false, error: 'Receiver is not attached' });
+    });
+
+    await act(async () => { await ref.current.handleSDRChange('sdr-b'); });
+
+    expect(lastConfiguration()).toMatchObject({ selectedSDRId: 'sdr-b', gain: 'none' });
+    expect(store.getState().waterfall).toMatchObject({ selectedSDRId: 'sdr-a', gain: 40 });
+});
+
 it('leaves Bias-T off for a receiver whose driver reports it as on', async () => {
     const emit = socket.emit.getMockImplementation();
     socket.emit.mockImplementation((event, request, callback) => {

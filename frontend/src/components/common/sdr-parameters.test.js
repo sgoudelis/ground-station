@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-    formatSdrGain, getSdrBandwidthOptions, getSdrCaptureBandwidth, getSdrSetting,
+    carriedSdrGain, formatSdrGain, getSdrBandwidthOptions, getSdrCaptureBandwidth, getSdrSetting,
     isSameSdrRate, isSdrBandwidthUnavailable, normalizeSdrGain, setSdrSetting,
 } from './sdr-parameters.js';
 
@@ -48,6 +48,20 @@ describe('UHD receiver configuration', () => {
         const saved = { gain: 15, sdr_settings: { gains: { PGA: 0 } } };
         expect(normalizeSdrGain(soapy, capabilities, saved).gain).toBe(0);
         expect(normalizeSdrGain({ type: 'soapysdrlocal', driver: 'sdrplay' }, capabilities, saved)).toBe(saved);
+    });
+});
+
+describe('carriedSdrGain', () => {
+    it.each([
+        ['a value the receiver does not offer', 40, [0, 1, 2, 8], 'none'],
+        ['a value between the steps of another receiver', 7.7, [0, 7, 8], 'none'],
+        ['a value the receiver offers', 8, [0, 1, 2, 8], 8],
+        ['zero', 0, [0, 20], 0],
+        ['no choice', 'none', [0, 20], 'none'],
+        ['a receiver that lists no gains', 40, [], 40],
+        ['a receiver whose list is missing', 40, undefined, 40],
+    ])('%s', (_name, gain, offered, kept) => {
+        expect(carriedSdrGain(gain, offered)).toBe(kept);
     });
 });
 
