@@ -79,7 +79,9 @@ The sign-in screen shows **Sign in with SSO** under the password form.
   nobody can take over a local account by picking its name at the provider. To join them, sign
   in with the local account's password and link it (below).
 - **Role:** read from the groups on every sign-in, so a change at the provider applies at the
-  next sign-in. The last active admin is never demoted by a group change.
+  next sign-in. The same check runs when someone confirms at the provider to create an API
+  token: a person no longer in a mapped group is refused there and keeps only the session
+  they already have. The last active admin is never demoted by a group change.
 - **Session length:** provider sign-ins last one day; password sessions keep their usual
   length. Signing out of Ground Station does not sign out of the provider.
 - **Removing someone:** taking a person out of the groups at the provider refuses their next

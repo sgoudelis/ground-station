@@ -16,6 +16,7 @@
 """HTTP tests for the provider sign-in routes, end to end against a fake provider."""
 
 import secrets
+import time
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
@@ -190,6 +191,43 @@ async def test_person_in_no_group_is_refused(maker, admin, settings, provider):
         query = await _start(client, provider)
         callback = await _callback(client, code="code-1", state=query["state"][0])
     assert _redirect_query(callback) == {"oidc_error": oidc.ERROR_NO_ROLE}
+
+
+@pytest.mark.parametrize(
+    "groups_before, groups_now, outcome, role_after",
+    [
+        # Removed from both mapped groups: refused, and the old session is all they keep.
+        (["gs-admins"], ["someone-elses-group"], {"oidc_error": oidc.ERROR_NO_ROLE}, "admin"),
+        (["gs-admins"], ["gs-operators"], {"oidc": "reauth"}, "operator"),
+        (["gs-admins"], ["gs-admins"], {"oidc": "reauth"}, "admin"),
+        # In both groups: admin wins.
+        (["gs-operators"], ["gs-operators", "gs-admins"], {"oidc": "reauth"}, "admin"),
+    ],
+)
+async def test_confirming_at_the_provider_follows_the_groups(
+    maker, admin, settings, provider, groups_before, groups_now, outcome, role_after
+):
+    async with _client() as client:
+        provider.claims_override = {"groups": groups_before}
+        query = await _start(client, provider)
+        signed_in = await _callback(client, code="code-1", state=query["state"][0])
+        assert _redirect_query(signed_in) == {"oidc": "signin"}
+        session_before = client.cookies.get("gs_session")
+
+        provider.claims_override = {"groups": groups_now, "auth_time": int(time.time())}
+        query = await _start(client, provider, intent="reauth")
+        confirmed = await _callback(client, code="code-2", state=query["state"][0])
+        assert _redirect_query(confirmed) == outcome
+        fresh_session = any(
+            c.startswith("gs_session=") for c in confirmed.headers.get_list("set-cookie")
+        )
+        assert fresh_session is ("oidc" in outcome)
+        if not fresh_session:
+            assert client.cookies.get("gs_session") == session_before
+
+        status = (await client.get("/api/auth/status")).json()
+    assert status["authenticated"] is True
+    assert status["user"]["role"] == role_after
 
 
 async def test_unreachable_provider_on_start(maker, admin, settings, provider):
