@@ -67,10 +67,14 @@ const RegenerationPreviewDialog = ({ open, onClose, previewData, onConfirm, isGe
     };
 
     const handleConfirm = () => {
-        const choices = { ...conflictChoices };
+        // Only the choices for the passes on screen are sent. One made in an earlier preview stays here.
+        const choices = {};
         conflicts.forEach((conflict) => {
-            if (conflict.replacement_allowed === false) {
-                choices[conflict.pass_id] = 'keep_existing';
+            const choice = conflict.replacement_allowed === false
+                ? 'keep_existing'
+                : conflictChoices[conflict.pass_id];
+            if (choice) {
+                choices[conflict.pass_id] = choice;
             }
         });
         onConfirm(choices);

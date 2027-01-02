@@ -120,3 +120,30 @@ it('discards a replacement selection when refreshed preview data protects the ob
     await user.click(screen.getByRole('button', { name: /Confirm & Generate/ }));
     expect(props.onConfirm).toHaveBeenCalledWith({ 'candidate-1': 'keep_existing' });
 });
+
+it('sends only the choices for the passes of the preview on screen', async () => {
+    const user = userEvent.setup();
+    const props = { open: true, onClose: () => {}, onConfirm: vi.fn() };
+    const { rerender } = render(<RegenerationPreviewDialog {...props} previewData={previewData} />);
+    await user.click(screen.getByRole('button', { name: /Candidate Pass Candidate Sat/ }));
+    expect(screen.getByRole('radio', { name: /Schedule New Pass/ })).toBeChecked();
+
+    // A later preview times the same pass a second later, which gives it another id.
+    const later = {
+        ...previewData,
+        conflicting_passes: [
+            { ...previewData.conflicting_passes[0], pass_id: 'candidate-1-later' },
+            { ...previewData.conflicting_passes[0], pass_id: 'candidate-2', time_window: '14:00 - 14:10' },
+        ],
+    };
+    rerender(<RegenerationPreviewDialog {...props} previewData={later} />);
+
+    expect(screen.getAllByRole('radio', { name: /Keep Existing Pass/ }).map((radio) => radio.checked))
+        .toEqual([true, true]);
+    await user.click(screen.getByRole('button', { name: /Confirm & Generate/ }));
+    expect(props.onConfirm.mock.lastCall[0]).toStrictEqual({});
+
+    await user.click(screen.getAllByRole('button', { name: /Candidate Pass Candidate Sat/ })[1]);
+    await user.click(screen.getByRole('button', { name: /Confirm & Generate/ }));
+    expect(props.onConfirm.mock.lastCall[0]).toStrictEqual({ 'candidate-2': 'replace_blockers' });
+});

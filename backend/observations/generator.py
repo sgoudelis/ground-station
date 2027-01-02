@@ -15,6 +15,7 @@
 
 """Core observation generation logic."""
 
+import re
 import traceback
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
@@ -134,6 +135,44 @@ def _build_pass_id(monitored_satellite_id: str, norad_id: int, pass_data: dict) 
         f"{monitored_satellite_id}:{norad_id}:"
         f"{pass_data.get('event_start', '')}:{pass_data.get('event_end', '')}"
     )
+
+
+_INSTANT = r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})"
+_PASS_ID = re.compile(rf"(?P<owner>.+):(?P<start>{_INSTANT}):(?P<end>{_INSTANT})")
+
+
+def _parse_pass_id(pass_id: str) -> Optional[tuple[str, datetime, datetime]]:
+    """Whose pass an id names and when the pass is, or None when it is not a pass id."""
+    match = _PASS_ID.fullmatch(pass_id)
+    if match is None:
+        return None
+    try:
+        start = datetime.fromisoformat(match["start"])
+        end = datetime.fromisoformat(match["end"])
+    except ValueError:
+        return None
+    return match["owner"], start, end
+
+
+def _choice_for_pass(choices: dict, pass_id: str) -> Any:
+    """
+    Return what the user chose in the preview for this pass, or None.
+
+    The preview and the run each predict the passes, and the two can time the same pass a second
+    apart, which gives it another id. So a choice also counts for the pass of the same monitored
+    satellite that overlaps the one it was made for. Two passes of one satellite never overlap.
+    """
+    if pass_id in choices:
+        return choices[pass_id]
+    this_pass = _parse_pass_id(pass_id)
+    if this_pass is None:
+        return None
+    owner, start, end = this_pass
+    for previewed_id, choice in choices.items():
+        previewed = _parse_pass_id(previewed_id)
+        if previewed and previewed[0] == owner and previewed[1] < end and previewed[2] > start:
+            return choice
+    return None
 
 
 async def cleanup_old_observations(session: AsyncSession) -> int:
@@ -531,7 +570,7 @@ async def _generate_observations_for_satellite(
                     )
                     if new_elevation > max_existing_elevation:
                         strategy_action = "replace_blockers"
-                raw_user_action = user_conflict_overrides.get(pass_id)
+                raw_user_action = _choice_for_pass(user_conflict_overrides, pass_id)
                 user_action = raw_user_action
                 if raw_user_action == "keep":
                     user_action = "keep_existing"
