@@ -13,13 +13,10 @@ import {
     getParameterValue,
     getSatdumpPipelines,
     isDecoderParameterValid,
-    mapParametersFromBackend,
     mapParametersToBackend,
     setDecoderCatalog,
 } from '../decoder-parameters.js';
 import { getDecoderConfig } from '../vfo-marker/vfo-config.js';
-import vfoReducer, { restoreReceivingSession } from '../vfo-marker/vfo-slice.jsx';
-import { createContinuousObservationFromSession } from '../../scheduler/continuous-observation-utils.js';
 
 beforeEach(declareDecoders);
 afterEach(async () => { await i18n.changeLanguage('en'); });
@@ -27,25 +24,17 @@ afterEach(async () => { await i18n.changeLanguage('en'); });
 it('offers validated manual ADS-B parameters with explicit raw capture opt-in', () => {
     expect(DECODER_SUPPORT.adsb).toBe(true);
     expect(getDecoderDefaultParameters('adsb')).toEqual({adsb_save_interval: 5, adsb_capture_messages: false});
-    expect(mapParametersToBackend('adsb', {adsb_save_interval: 0, adsb_capture_messages: true}))
-        .toEqual({adsb_save_interval: 0, adsb_capture_messages: true});
     expect(getDecoderParameters('adsb').adsb_save_interval.label).toBe('Aircraft history interval (seconds)');
 });
 
 describe('Radiosonde decoder parameters', () => {
-    it('offers Auto and all sonde families and maps settings to the backend', () => {
+    it('offers Auto and all sonde families', () => {
         expect(DECODER_SUPPORT.radiosonde).toBe(true);
         expect(getDecoderDefaultParameters('radiosonde')).toEqual({ radiosonde_type: 'auto', radiosonde_sample_rate: 48000, radiosonde_save_interval: 5 });
         expect(getDecoderParameters('radiosonde').radiosonde_type.options.map(option => option.value))
             .toEqual(['auto', 'rs41', 'dfm', 'm10m20']);
-        expect(mapParametersToBackend('radiosonde', { radiosonde_type: 'dfm' }))
-            .toEqual({ radiosonde_type: 'dfm', radiosonde_sample_rate: 48000, radiosonde_save_interval: 5 });
         expect(getDecoderParameters('radiosonde').radiosonde_sample_rate.options.map(option => option.value))
             .toEqual([48000, 96000]);
-        expect(mapParametersToBackend('radiosonde', { radiosonde_sample_rate: 96000 }))
-            .toEqual({ radiosonde_type: 'auto', radiosonde_sample_rate: 96000, radiosonde_save_interval: 5 });
-        expect(mapParametersToBackend('radiosonde', { radiosonde_save_interval: 0 }).radiosonde_save_interval).toBe(0);
-        expect(mapParametersToBackend('radiosonde', { radiosonde_save_interval: 10 }).radiosonde_save_interval).toBe(10);
     });
 });
 
@@ -70,19 +59,11 @@ describe('APRS decoder parameters', () => {
         expect(Object.keys(getDecoderParameters('afsk'))).toHaveLength(0);
     });
 
-    it('uses Bell 202 defaults and maps them to the raw-IQ backend decoder', () => {
-        const defaults = getDecoderDefaultParameters('aprs');
-
-        expect(defaults).toEqual({
+    it('uses Bell 202 defaults', () => {
+        expect(getDecoderDefaultParameters('aprs')).toEqual({
             aprs_baudrate: 1200,
             aprs_af_carrier: 1700,
             aprs_deviation: 500,
-        });
-        expect(mapParametersToBackend('aprs', defaults)).toEqual({
-            baudrate: 1200,
-            af_carrier: 1700,
-            deviation: 500,
-            framing: 'aprs',
         });
     });
 });
@@ -92,12 +73,11 @@ describe('Geoscan image', () => {
         expect(DECODER_SUPPORT).not.toHaveProperty('geoscanimage');
         expect(getDecoderConfig('geoscanimage')).toBe(getDecoderConfig('none'));
         expect(getDecoderParameters('geoscanimage')).toEqual({});
-        expect(mapParametersToBackend('geoscanimage', { geoscanimage_baudrate: 9600 })).toEqual({});
     });
 });
 
 describe('SSTV decoder parameters', () => {
-    it('offers only implemented modes and maps a forced mode to the backend', () => {
+    it('offers only implemented modes', () => {
         const mode = getDecoderParameters('sstv').sstv_mode;
 
         expect(mode.options.map((option) => option.value)).toEqual([
@@ -110,9 +90,6 @@ describe('SSTV decoder parameters', () => {
             'scottie_dx',
             'wraase_sc2_180',
         ]);
-        expect(mapParametersToBackend('sstv', { sstv_mode: 'scottie_s2' })).toEqual({
-            sstv_mode: 'scottie_s2',
-        });
     });
 });
 
@@ -127,27 +104,14 @@ describe('GNSS decoder parameters', () => {
             gnss_enable_beidou: false,
             gnss_enable_qzss: false,
         });
-        expect(mapParametersToBackend('gnss', defaults)).toMatchObject(defaults);
     });
 });
 
 describe('LoRa decoder parameters', () => {
-    it('enables LoRa and maps complete PHY controls, preserving false and zero', () => {
+    it('enables LoRa and offers its PHY controls', () => {
         expect(DECODER_SUPPORT.lora).toBe(true);
-        const defaults = getDecoderDefaultParameters('lora');
-        expect(mapParametersToBackend('lora', {
-            ...defaults, lora_sf: 8, lora_sync_word: [52], lora_ldro_mode: 0,
-            lora_implicit_header: true, lora_payload_length: 107, lora_has_crc: false,
-        })).toEqual({
-            sf: 8, bw: 125000, cr: 1, sync_word: [52], preamble_len: 8,
-            ldro_mode: 0, implicit_header: true, payload_length: 107, has_crc: false,
-            invert_iq: false,
-        });
-        expect(mapParametersToBackend('lora', { lora_fldro: true }).ldro_mode).toBe(1);
-        expect(mapParametersToBackend('lora', { lora_fldro: false }).ldro_mode).toBe(2);
         const preamble = getDecoderParameters('lora').lora_preamble_len;
         expect(preamble.type).toBe('number');
-        expect(mapParametersToBackend('lora', { lora_preamble_len: 9 }).preamble_len).toBe(9);
         const sync = getDecoderParameters('lora').lora_sync_word.options;
         expect(sync.some(option => JSON.stringify(option.value) === '[52]')).toBe(true);
         expect(sync.some(option => JSON.stringify(option.value) === '[0,0]')).toBe(true);
@@ -156,7 +120,6 @@ describe('LoRa decoder parameters', () => {
     it('accepts custom integer preambles and rejects invalid drafts before saving', () => {
         for (const value of [5, 9, 15, 17, 18, 65535]) {
             expect(areDecoderParametersValid('lora', { lora_preamble_len: value })).toBe(true);
-            expect(mapParametersToBackend('lora', { lora_preamble_len: value }).preamble_len).toBe(value);
         }
         for (const value of ['', 4, 15.5, 65536, NaN, Infinity]) {
             expect(areDecoderParametersValid('lora', { lora_preamble_len: value })).toBe(false);
@@ -166,12 +129,11 @@ describe('LoRa decoder parameters', () => {
 });
 
 describe('AX.25 without a scrambler', () => {
-    it.each(['fsk', 'gmsk', 'gfsk', 'bpsk'])('is offered for %s and sent to the backend as ax25_plain', (decoder) => {
+    it.each(['fsk', 'gmsk', 'gfsk', 'bpsk'])('is offered for %s', (decoder) => {
         const key = `${decoder}_framing`;
         const option = getDecoderParameters(decoder)[key].options.find(({ value }) => value === 'ax25_plain');
 
         expect(option.label).toBe('AX.25 (no scrambler)');
-        expect(mapParametersToBackend(decoder, { [key]: 'ax25_plain' }).framing).toBe('ax25_plain');
     });
 
     describe.each(['de', 'el', 'es', 'fr', 'it', 'nl', 'zh'])('%s translations', (language) => {
@@ -382,93 +344,31 @@ describe('translations of the declared texts', () => {
     });
 });
 
-describe('settings of a decoder that already runs', () => {
-    // The backend sends all it knows about the running decoder, with nulls for other decoders.
-    const running = {
-        baudrate: 4800, framing: 'geoscan', framing_params: { frame_size: 74 }, deviation: null,
-        config_source: 'manual', sf: null, settings: {},
-        satellite: { norad_id: 25544, name: 'ISS' }, transmitter: { id: 'tx-1', baud: 4800 },
+describe('settings for the backend', () => {
+    const parameters = {
+        fsk_baudrate: 1200, fsk_deviation: null, gfsk_baudrate: 9600, fskold_baudrate: 300,
+        lora_sync_word: [0], beacon_gain: 0, beacon_invert: false, beacon_new: 'x',
     };
 
-    it('get their saved names, and defaults where nothing is set', () => {
-        expect(mapParametersFromBackend('fsk', running)).toEqual({
-            fsk_baudrate: 4800, fsk_framing: 'geoscan', fsk_deviation: null, fsk_geoscan_frame_size: 74,
-        });
-        expect(mapParametersFromBackend('adsb', { adsb_save_interval: 0 }))
-            .toEqual({ adsb_save_interval: 0, adsb_capture_messages: false });
-        expect(mapParametersFromBackend('sstv', { sstv_mode: null })).toEqual({ sstv_mode: 'auto' });
-        expect(mapParametersFromBackend('beacon', { rate: 300, unknown: 1 }))
-            .toEqual({ ...getDecoderDefaultParameters('beacon'), beacon_rate: 300 });
+    it('are those of the one decoder, under their saved names and as they are', () => {
+        expect(mapParametersToBackend('fsk', parameters)).toEqual({ fsk_baudrate: 1200, fsk_deviation: null });
+        expect(mapParametersToBackend('lora', parameters)).toEqual({ lora_sync_word: [0] });
+        expect(mapParametersToBackend('sstv', parameters)).toEqual({});
     });
 
-    it('reads the older LoRa flag', () => {
-        const mode = (parameters) => mapParametersFromBackend('lora', parameters).lora_ldro_mode;
-        expect([{ fldro: true }, { fldro: false }, { fldro: true, ldro_mode: 0 }, {}].map(mode)).toEqual([1, 2, 0, 2]);
-
-        // Without either the declared default counts, whatever it is.
-        const lora = loadedCatalog.decoders.find(({ name }) => name === 'lora');
-        setDecoderCatalog([{ ...lora, parameters: lora.parameters.map((parameter) => ({ ...parameter, default: 0 })) }]);
-        expect(mode({ fldro: null })).toBe(0);
-    });
-
-    it('are the only values kept when the declarations have not arrived, and go back as they came', () => {
+    it('need no declaration', () => {
         setDecoderCatalog([]);
 
-        const restored = mapParametersFromBackend('fsk', running);
-        // An automatic deviation goes back too, or the transmitter's would replace it.
-        expect(restored).toEqual({ fsk_baudrate: 4800, fsk_framing: 'geoscan', fsk_deviation: null, fsk_geoscan_frame_size: 74 });
-        expect(mapParametersToBackend('fsk', restored)).toEqual({
-            baudrate: 4800, framing: 'geoscan', framing_params: { frame_size: 74 }, deviation: null,
-        });
-        expect(mapParametersFromBackend('lora', { ...running, sf: 9, fldro: true })).toEqual({ lora_sf: 9, lora_ldro_mode: 1 });
-        expect(mapParametersFromBackend('gnss', { ...running, gnss_total_channels: 12, gnss_enable_gps: null }))
-            .toEqual({ gnss_total_channels: 12 });
-        expect(mapParametersFromBackend('beacon', { ...running, beacon_rate: 300 })).toEqual({});
-        expect(mapParametersFromBackend('none')).toEqual({});
-    });
-
-    const changed = ({ type, default: initial, options }) => {
-        if (type === 'select') return options.at(-1).value;
-        return type === 'switch' ? !initial : initial + 1;
-    };
-    const decoders = loadedCatalog.decoders.map(({ name }) => name).filter((name) => name !== 'beacon');
-    it.each(decoders)('of %s come out the same when the declarations arrive after them', (decoder) => {
-        const definitions = Object.entries(getDecoderParameters(decoder));
-        const defaults = getDecoderDefaultParameters(decoder);
-        const others = Object.fromEntries(definitions.map(([key, definition]) => [key, changed(definition)]));
-        // The frame size counts only with this framing.
-        if (`${decoder}_geoscan_frame_size` in others) others[`${decoder}_framing`] = 'geoscan';
-
-        for (const settings of [defaults, others]) {
-            declareDecoders();
-            const expected = mapParametersFromBackend(decoder, { ...running, ...settings });
-            setDecoderCatalog([]);
-            const restored = mapParametersFromBackend(decoder, { ...running, ...settings });
-            expect(mapParametersToBackend(decoder, restored)).toEqual(mapParametersToBackend(decoder, expected));
-            // Those left out are the ones the decoder starts with.
-            expect({ ...defaults, ...restored }).toEqual(expected);
-        }
-    });
-
-    it('are all that a VFO stores when a session is joined before the declarations arrive', () => {
-        setDecoderCatalog([]);
-        const vfo = vfoReducer(undefined, restoreReceivingSession({ vfos: { 1: {
-            active: true, center_freq: 437_000_000, bandwidth: 20_000, decoder: 'fsk', decoder_parameters: running,
-        } } }));
-        const settings = { fsk_baudrate: 4800, fsk_framing: 'geoscan', fsk_deviation: null, fsk_geoscan_frame_size: 74 };
-        expect(vfo.vfoMarkers[1].parameters).toEqual(settings);
-
-        // The backend refuses an observation that has anything else in it.
-        declareDecoders();
-        const waterfall = { selectedSDRId: 'sdr-1', centerFrequency: 437_000_000, sampleRate: 2_000_000, gain: 0, selectedAntenna: 'RX' };
-        const observation = createContinuousObservationFromSession({ waterfall, vfo, sdrs: { sdrs: [] } }, 'From the session');
-        expect(observation.vfos[0].decoder_parameters).toEqual(settings);
+        expect(mapParametersToBackend('beacon', parameters))
+            .toEqual({ beacon_gain: 0, beacon_invert: false, beacon_new: 'x' });
     });
 });
 
 it('keeps an explicit Auto setting when a running decoder has a non-null default', () => {
     const parameter = loadedCatalog.decoders.at(-1).parameters.find(({ key }) => key === 'beacon_gain');
     setDecoderCatalog([{ name: 'beacon', parameters: [{ ...parameter, default: 3 }] }]);
-    expect(mapParametersFromBackend('beacon', { gain: null })).toEqual({ beacon_gain: null });
-    expect(mapParametersFromBackend('beacon', {})).toEqual({ beacon_gain: 3 });
+    const field = getDecoderParameters('beacon').beacon_gain;
+    const joined = mapParametersToBackend('beacon', { beacon_gain: null });
+    expect(getParameterValue(field, joined.beacon_gain)).toBeNull();
+    expect(getParameterValue(field, undefined)).toBe(3);
 });

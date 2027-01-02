@@ -19,7 +19,10 @@ vi.mock('../../target/transmitter-selectors.js', () => {
 
 vi.mock('../../scheduler/decoder-config-suggestion.jsx', () => ({
     DecoderConfigSuggestion: ({ show, onApply, applyLabel }) => show && (
-        <button onClick={() => onApply({ baudrate: 1200, framing: 'geoscan', framing_params: { frame_size: 74 } })}>
+        <button onClick={() => onApply({
+            baudrate: 1200, framing: 'geoscan', framing_params: { frame_size: 74 },
+            parameters: { fsk_baudrate: 1200, fsk_framing: 'geoscan', fsk_geoscan_frame_size: 74 },
+        })}>
             {applyLabel}
         </button>
     ),
@@ -182,6 +185,7 @@ describe('Waterfall VFO parameter dialogs', () => {
         expect(screen.getByRole('combobox', { name: 'Bandwidth' })).toHaveTextContent('62.5 kHz');
         expect(screen.getByRole('combobox', { name: 'Coding Rate' })).toHaveTextContent('4/8');
         expect(screen.getByText('Suggested frequency: 869.618 MHz')).toBeInTheDocument();
+        expect(screen.getByText(/^SF8 · BW62.5k · CR4\/8 · SW 0x12 · Preamble 32/)).toBeInTheDocument();
 
         fireEvent.change(screen.getByRole('spinbutton', { name: 'Preamble Length' }), { target: { value: '24' } });
         expect(screen.getByRole('combobox', { name: 'LoRa profile' })).toHaveTextContent('Custom');
@@ -344,7 +348,7 @@ describe('Waterfall VFO parameter dialogs', () => {
         const vfo = {
             decoder: 'fsk',
             parametersEnabled: false,
-            parameters: { fsk_baudrate: 9600 },
+            parameters: { fsk_baudrate: 9600, fsk_deviation: 2400 },
             lockedTransmitterId: 'tx-1',
         };
         const view = renderDecoderDialog(vfo, onVFOPropertyChange, onClose);
@@ -361,6 +365,9 @@ describe('Waterfall VFO parameter dialogs', () => {
         expect(screen.getByRole('button', { name: 'Apply' })).toBeDisabled();
 
         fireEvent.click(screen.getByRole('button', { name: 'Use suggestion' }));
+        expect(screen.getByRole('combobox', { name: 'GEOSCAN Frame Size' })).toHaveTextContent('74');
+        // A setting the suggestion does not mention keeps its value.
+        expect(screen.getByRole('combobox', { name: 'Frequency Deviation' })).toHaveTextContent('2.4 kHz');
         fireEvent.click(screen.getByRole('button', { name: 'Apply' }));
         expect(onVFOPropertyChange).toHaveBeenCalledExactlyOnceWith(1, {
             parametersEnabled: true,
@@ -368,6 +375,7 @@ describe('Waterfall VFO parameter dialogs', () => {
                 fsk_baudrate: 1200,
                 fsk_framing: 'geoscan',
                 fsk_geoscan_frame_size: 74,
+                fsk_deviation: 2400,
             },
         });
     });

@@ -7,12 +7,8 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from db.models import Base, Satellites, Transmitters
 from demodulators.decoderspec import fsk_bandwidth, packet_bandwidth
 from observations.tasks import decoderhandler
-from observations.tasks.decoderhandler import (
-    DecoderHandler,
-    VFOManager,
-    decoder_registry,
-    map_scheduler_decoder_parameters,
-)
+from observations.tasks.decoderhandler import DecoderHandler, VFOManager, decoder_registry
+from pipeline.config.savedparameters import map_scheduler_decoder_parameters
 
 
 def test_maps_radiosonde_scheduler_parameters_to_decoder_overrides():

@@ -23,7 +23,7 @@ const sdr = {
     center_frequency: 145000000, auto_center_frequency: false,
 };
 
-function renderForm({ editing = false, passSelected = true, availablePasses = [pass], overrides = {}, catalog = loadedCatalog } = {}) {
+function renderForm({ editing = false, passSelected = true, availablePasses = [pass], overrides = {}, catalog = loadedCatalog, answers = {} } = {}) {
     const observation = {
         ...(editing ? { id: 'obs-1' } : {}), name: 'My observation', enabled: true,
         status: 'scheduled', satellite, pass: passSelected ? pass : null,
@@ -40,7 +40,7 @@ function renderForm({ editing = false, passSelected = true, availablePasses = [p
             'get-sdr-parameters': { gain_values: [0], antennas: { rx: ['RX'] } },
             'get-libretranslate-capabilities': { configured: false, languages: [] },
             'get-satellites': [satellite], 'get-transmitters': [],
-            'fetch-next-passes': availablePasses,
+            'fetch-next-passes': availablePasses, ...answers,
         };
         acknowledge({ success: true, data: responses[request.cmd] ?? [] });
     });
@@ -120,6 +120,20 @@ describe('observation form validation and save errors', () => {
         expect(await saveTask(form)).toEqual({
             beacon_rate: 777, beacon_slots: null, beacon_words: [1, 2], beacon_mode: 'fast', beacon_window: 7, beacon_invert: true,
         });
+    });
+
+    it('takes over a suggested configuration for a decoder the app does not know', async () => {
+        const overrides = decoderTask('beacon', { beacon_rate: 1200, beacon_call: 'W1AW' });
+        overrides.sessions[0].tasks[0].config.transmitter_id = 'tx-1';
+        const form = renderForm({ editing: true, overrides, answers: {
+            'get-transmitters': [{ id: 'tx-1', description: 'Telemetry', downlink_low: 145000000, alive: true }],
+            'get-decoder-config': { rate: 300, parameters: { beacon_rate: 300, beacon_invert: true } },
+        } });
+        fireEvent.click(await screen.findByRole('button', { name: /BEACON/ }));
+
+        fireEvent.click(await screen.findByRole('button', { name: 'Apply' }));
+
+        expect(await saveTask(form)).toEqual({ beacon_rate: 300, beacon_call: 'W1AW', beacon_invert: true });
     });
 
     it('keeps the saved settings while the declarations have not arrived', async () => {

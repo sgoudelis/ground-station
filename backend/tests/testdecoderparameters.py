@@ -6,8 +6,8 @@ from pydantic import TypeAdapter, ValidationError
 from common import continuous
 from common.continuous import Definition
 from demodulators.decoderspec import DecoderCapabilities, Parameter
-from observations.tasks.decoderhandler import map_scheduler_decoder_parameters
 from pipeline.config.parameterrules import parameter_rule
+from pipeline.config.savedparameters import map_scheduler_decoder_parameters
 from pipeline.registries import decoderregistry
 from pipeline.registries.decoderregistry import decoder_registry
 

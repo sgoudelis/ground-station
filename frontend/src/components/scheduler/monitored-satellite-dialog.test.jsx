@@ -5,7 +5,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { declareDecoders, loadedCatalog, missingCatalog, sendDeclarations } from '../../test/decoder-catalog.js';
 import '../../i18n/config.js';
-import schedulerReducer from './scheduler-slice.jsx';
+import schedulerReducer, { setGroupOfSats, setSatelliteId } from './scheduler-slice.jsx';
 import MonitoredSatelliteDialog from './monitored-satellite-dialog.jsx';
 import decoderCatalogReducer from '../waterfall/decoder-catalog-slice.js';
 import { getDecoderDefaultParameters, setDecoderCatalog } from '../waterfall/decoder-parameters.js';
@@ -143,6 +143,27 @@ describe('monitored satellite dialog', () => {
         expect(savedParameters()).toEqual({
             beacon_rate: 777, beacon_slots: null, beacon_words: [1, 2], beacon_mode: 'fast', beacon_window: 7, beacon_invert: true,
         });
+    });
+
+    it('takes over a suggested configuration for a decoder the app does not know', async () => {
+        const selectedSatellite = decoderTask('beacon', { beacon_rate: 1200, beacon_call: 'W1AW' });
+        selectedSatellite.sessions[0].tasks[0].config.transmitter_id = 'tx-1';
+        const store = renderDialog(true, selectedSatellite);
+        act(() => { store.dispatch(setGroupOfSats([{ ...satellite.satellite, transmitters: [
+            { id: 'tx-1', description: 'Telemetry', downlink_low: 145000000, alive: true },
+        ] }])); store.dispatch(setSatelliteId(satellite.satellite.norad_id)); });
+        fireEvent.click(screen.getByRole('button', { name: /Decoder.*BEACON/ }));
+        await waitFor(() => expect(requests.at(-1)?.cmd).toBe('get-decoder-config'));
+        await acknowledge(requests.at(-1), { success: true, data: {
+            rate: 300, parameters: { beacon_rate: 300, beacon_invert: true },
+        } });
+
+        fireEvent.click(screen.getByRole('button', { name: 'Apply' }));
+
+        const save = screen.getByRole('button', { name: 'Save and Generate' });
+        await waitFor(() => expect(save).toBeEnabled());
+        fireEvent.click(save);
+        expect(savedParameters()).toEqual({ beacon_rate: 300, beacon_call: 'W1AW', beacon_invert: true });
     });
 
     it('keeps the saved settings while the declarations have not arrived', async () => {

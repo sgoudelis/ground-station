@@ -29,6 +29,7 @@ from handlers.entities.sdr import handle_vfo_demodulator_state
 from handlers.entities.transcriptionhelpers import fetch_transmitter_and_satellite
 from handlers.routing import get_auth_context
 from pipeline.config.decoderconfigservice import decoder_config_service
+from pipeline.config.savedparameters import map_scheduler_decoder_parameters
 from pipeline.config.transmitterinfo import describe_transmitter
 from pipeline.orchestration.processmanager import process_manager
 from pipeline.registries.decoderregistry import decoder_registry
@@ -119,14 +120,19 @@ async def update_vfo_parameters(
     )
 
     # Extract decoder-specific parameters from incoming data (if present)
-    # These are sent from the UI when user changes decoder parameters
-    # Format example: { baudrate: 9600, deviation: 5000, framing: "ax25", differential: false }
+    # These are sent from the UI when user changes decoder parameters, under the names an
+    # observation saves them by: { parameters: { fsk_baudrate: 9600, fsk_framing: "ax25" } }
+    # The decoder's own names are accepted too: { baudrate: 9600, framing: "ax25" }
     decoder_param_overrides = {}
     decoder_param_keys = sorted(decoder_registry.parameter_settings())
 
     for key in decoder_param_keys:
         if key in data:
             decoder_param_overrides[key] = data[key]
+    decoder = data.get("decoder") or (old_vfo_state.decoder if old_vfo_state else None)
+    decoder_param_overrides.update(
+        map_scheduler_decoder_parameters(decoder, data.get("parameters"))
+    )
 
     # Only update cache if we actually have decoder parameter overrides
     # Otherwise, preserve existing cached overrides (don't overwrite with empty dict)

@@ -21,7 +21,6 @@
 import { createSlice, createAsyncThunk } from '@reduxjs/toolkit';
 import { getDefaultVFOConfig, DEMODULATORS, getDemodulatorConfig, getDecoderConfig, DEFAULT_VFO_COLORS } from './vfo-config.js';
 import { setIsStreaming } from '../waterfall-slice.jsx';
-import { mapParametersFromBackend } from '../decoder-parameters.js';
 
 export const backendUpdateVFOParameters = createAsyncThunk(
     'vfo/updateVFOParameters',
@@ -194,9 +193,7 @@ export const vfoSlice = createSlice({
                     vadSensitivity: vfo.vad_sensitivity || 'medium',
                     vadCloseDelayMs: vfo.vad_close_delay_ms ?? 300,
                     parametersEnabled: vfo.parameters_enabled ?? true,
-                    parameters: mapParametersFromBackend(decoder, {
-                        ...vfo.decoder_parameters, ...vfo.decoder_overrides,
-                    }),
+                    parameters: vfo.parameters ?? {},
                     transcriptionEnabled: Boolean(vfo.transcription_enabled),
                     transcriptionProvider: vfo.transcription_provider || 'gemini',
                     transcriptionLanguage: vfo.transcription_language || 'auto',

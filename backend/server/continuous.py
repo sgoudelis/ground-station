@@ -13,7 +13,7 @@ from common.sdrconfig import SDRConfig
 from crud import continuous
 from crud.hardware import fetch_sdr
 from db import AsyncSessionLocal
-from observations.tasks.decoderhandler import map_scheduler_decoder_parameters
+from pipeline.config.savedparameters import map_scheduler_decoder_parameters
 from pipeline.registries.decoderregistry import decoder_registry
 from pipeline.registries.demodulatorregistry import demodulator_registry
 from server import runtimestate

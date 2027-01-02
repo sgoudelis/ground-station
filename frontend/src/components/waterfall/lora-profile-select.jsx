@@ -4,7 +4,6 @@
 import React from 'react';
 import { Box, FormControl, FormHelperText, InputLabel, ListSubheader, MenuItem, Select, Typography } from '@mui/material';
 import { useTranslation } from 'react-i18next';
-import { mapParametersToBackend } from './decoder-parameters.js';
 import { findLoraProfile, getLoraProfileParameters, LORA_PROFILE_GROUPS, LORA_PROFILES } from './lora-profiles.js';
 import { formatLoraConfig } from '../../utils/lora-config.js';
 
@@ -17,7 +16,9 @@ const LoraProfileSelect = ({ parameters, disabled, onSelect, vfoIndex, helperTex
     const labelId = `vfo-${vfoIndex}-lora-profile-label`;
     const helpId = `vfo-${vfoIndex}-lora-profile-help`;
     const label = t('lora_profiles.label', { defaultValue: 'LoRa profile' });
-    const config = selected ? mapParametersToBackend('lora', getLoraProfileParameters(selected)) : null;
+    // The summary has the names of the LoRa settings, without the decoder's.
+    const config = selected && Object.fromEntries(Object.entries(getLoraProfileParameters(selected))
+        .map(([key, value]) => [key.slice('lora_'.length), value]));
 
     return (
         <Box sx={{ mb: 3 }}>
