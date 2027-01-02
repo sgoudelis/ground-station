@@ -377,6 +377,8 @@ async def _generate_observations_for_satellite(
         home_location=home_location,
         hours=lookahead_hours,
         above_el=0,  # Always calculate from horizon to get full pass times
+        # A pass that is still up when the lookahead ends is stored whole.
+        follow_open_passes=True,
     )
 
     if not passes_result["success"]:
