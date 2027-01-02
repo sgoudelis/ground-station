@@ -332,8 +332,13 @@ def sigmf_playback_worker_process(
                 logger.error(f"Error processing configuration: {str(e)}")
 
             try:
-                # Read samples from file
-                data = read_whole_samples(data_file, num_samples, bytes_per_sample)
+                # Read samples from file. A block ends where the next capture begins,
+                # so that every sample of it is on the frequency it is published with.
+                data = read_whole_samples(
+                    data_file,
+                    samples_before_next_capture(captures, total_samples_read, num_samples),
+                    bytes_per_sample,
+                )
 
                 # Nothing left to read: the block before this one ended the recording.
                 # The last block is played like the others, however short it is.
@@ -345,7 +350,11 @@ def sigmf_playback_worker_process(
                         current_capture_idx = 0
                         current_freq = captures[0].get("core:frequency", 100e6)
                         # Read again from the beginning
-                        data = read_whole_samples(data_file, num_samples, bytes_per_sample)
+                        data = read_whole_samples(
+                            data_file,
+                            samples_before_next_capture(captures, 0, num_samples),
+                            bytes_per_sample,
+                        )
                     else:
                         logger.info("Reached end of recording, stopping playback")
                         break
@@ -375,7 +384,7 @@ def sigmf_playback_worker_process(
 
                 # Check if we've moved into a new capture segment
                 for idx in range(current_capture_idx + 1, len(captures)):
-                    if total_samples_read >= captures[idx].get("core:sample_start", 0):
+                    if file_start_sample >= captures[idx].get("core:sample_start", 0):
                         current_capture_idx = idx
                         current_freq = captures[idx].get("core:frequency", current_freq)
                         logger.info(
@@ -583,6 +592,16 @@ def resolve_capture_segment(captures, sample_index: int, default_frequency: floa
         active_frequency = capture.get("core:frequency", active_frequency)
 
     return active_index, active_frequency
+
+
+def samples_before_next_capture(captures, sample_index: int, num_samples: int) -> int:
+    """
+    Return how many samples a block that starts at sample_index may hold.
+
+    That is num_samples, or fewer when a capture starts before the block would end.
+    """
+    starts = [int(capture.get("core:sample_start", 0) or 0) for capture in captures]
+    return min([num_samples, *(start - sample_index for start in starts if start > sample_index)])
 
 
 def calculate_samples_per_scan(sample_rate, fft_size):
