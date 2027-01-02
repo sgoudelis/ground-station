@@ -575,6 +575,8 @@ PARAMETERS = (
     Parameter(
         "preamble_len",
         int,
+        minimum=5,
+        maximum=65535,
         default=8,
         label="Preamble Length",
         help_text="Number of preamble symbols.",

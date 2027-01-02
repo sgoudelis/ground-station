@@ -20,6 +20,7 @@ from common.continuous import (
     Definition,
     UpdateDefinition,
     VersionedIdentity,
+    normalize_stored_vfo,
 )
 from crud import continuous
 from crud.hardware import delete_sdrs
@@ -328,7 +329,8 @@ RULES = {
         **{f"enable_{system}": FLAG for system in ("gps", "galileo", "glonass", "beidou", "qzss")},
     },
     "lora": {
-        **{key: WHOLE for key in ("sf", "bw", "cr", "preamble_len", "ldro_mode", "payload_length")},
+        **{key: WHOLE for key in ("sf", "bw", "cr", "ldro_mode", "payload_length")},
+        "preamble_len": ([5, 65535], [4, 65536]),
         **{key: FLAG for key in ("implicit_header", "has_crc", "invert_iq")},
         "sync_word": ([[], [18], [0, 4095]], [[4096], [-1], [1, 2, 3], 18]),
     },
@@ -677,3 +679,14 @@ async def test_fractional_mhz_tuning_limits(db_session, receiver, payload):
     payload["vfos"][0]["frequency"] = 9000
     saved = await continuous.create_definition(db_session, Definition.model_validate(payload))
     assert saved["sdr"]["center_frequency"] == 9000
+
+
+def test_old_decoder_rows_can_omit_the_optional_settings():
+    stored = {"decoder": "bpsk", "modulation": "fm"}
+    assert normalize_stored_vfo(stored) == {**stored, "modulation": "none"}
+    assert stored["modulation"] == "fm"
+
+
+def test_bpsk_compatibility_does_not_rewrite_another_decoders_settings():
+    stored = {"decoder": "fsk", "modulation": "none", "decoder_parameters": {"bpsk_framing": "usp"}}
+    assert normalize_stored_vfo(stored) == stored

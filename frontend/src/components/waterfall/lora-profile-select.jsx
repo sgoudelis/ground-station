@@ -5,7 +5,7 @@ import React from 'react';
 import { Box, FormControl, FormHelperText, InputLabel, ListSubheader, MenuItem, Select, Typography } from '@mui/material';
 import { useTranslation } from 'react-i18next';
 import { mapParametersToBackend } from './decoder-parameters.js';
-import { findLoraProfile, LORA_PROFILE_GROUPS, LORA_PROFILES } from './lora-profiles.js';
+import { findLoraProfile, getLoraProfileParameters, LORA_PROFILE_GROUPS, LORA_PROFILES } from './lora-profiles.js';
 import { formatLoraConfig } from '../../utils/lora-config.js';
 
 const LoraProfileSelect = ({ parameters, disabled, onSelect, vfoIndex, helperText }) => {
@@ -17,7 +17,7 @@ const LoraProfileSelect = ({ parameters, disabled, onSelect, vfoIndex, helperTex
     const labelId = `vfo-${vfoIndex}-lora-profile-label`;
     const helpId = `vfo-${vfoIndex}-lora-profile-help`;
     const label = t('lora_profiles.label', { defaultValue: 'LoRa profile' });
-    const config = selected ? mapParametersToBackend('lora', selected.parameters) : null;
+    const config = selected ? mapParametersToBackend('lora', getLoraProfileParameters(selected)) : null;
 
     return (
         <Box sx={{ mb: 3 }}>
@@ -33,7 +33,7 @@ const LoraProfileSelect = ({ parameters, disabled, onSelect, vfoIndex, helperTex
                         const next = LORA_PROFILES.find(candidate => candidate.id === event.target.value);
                         if (next) {
                             setProfileId(next.id);
-                            onSelect(structuredClone(next.parameters));
+                            onSelect(getLoraProfileParameters(next));
                         }
                     }}
                 >

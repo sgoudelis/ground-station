@@ -3,7 +3,7 @@
 
 import { normalizeContinuousVfo, setContinuousModulation } from './continuous-observation-utils.js';
 import { getDecoderConfig } from '../waterfall/vfo-marker/vfo-config.js';
-import { getDecoderDefaultParameters, getDecoderParameters, isDecoderParameterValid } from '../waterfall/decoder-parameters.js';
+import { getDecoderDefaultParameters, getDecoderParameters, isDecoderParameterValid, isParameterOption } from '../waterfall/decoder-parameters.js';
 
 const positive = (value) => Number.isFinite(value) && value > 0;
 const PACKET_DECODERS = ['fsk', 'gfsk', 'gmsk', 'bpsk'];
@@ -18,8 +18,8 @@ const resolveDecoder = (transmitter, mode) => {
     const aprs = mode === 'APRS' || (['FM', 'AFSK', ''].includes(mode)
         && /\bAPRS\b/i.test(transmitter.description || ''));
     // This project's APRS decoder implements Bell 202, not 9600-baud FSK APRS.
-    const aprsRates = getDecoderParameters('aprs').aprs_baudrate.options;
-    if (aprs && (transmitter.baud == null || aprsRates.some(({ value }) => value === transmitter.baud))) return 'aprs';
+    const rate = getDecoderParameters('aprs').aprs_baudrate;
+    if (aprs && (transmitter.baud == null || !rate || rate.options.some(({ value }) => value === transmitter.baud))) return 'aprs';
     return null;
 };
 
@@ -35,6 +35,9 @@ export const applyContinuousTransmitter = (vfo, transmitter) => {
         return ['FM', 'AM', 'USB', 'LSB', 'CW'].includes(mode)
             ? setContinuousModulation(result, mode.toLowerCase()) : result;
     }
+    const definitions = getDecoderParameters(decoder);
+    // The backend has not declared the decoder, so its settings cannot be checked.
+    if (!Object.keys(definitions).length) return result;
 
     result.decoder = decoder;
     result.modulation = 'none';
@@ -42,7 +45,6 @@ export const applyContinuousTransmitter = (vfo, transmitter) => {
     // the same decoder unless the selected record supplies an explicit value.
     const parameters = { ...structuredClone(getDecoderDefaultParameters(decoder)),
         ...(decoder === vfo.decoder ? structuredClone(vfo.decoder_parameters) : {}) };
-    const definitions = getDecoderParameters(decoder);
     const supplied = {};
     const applied = new Set();
     if (PACKET_DECODERS.includes(decoder) || decoder === 'aprs') {
@@ -64,10 +66,9 @@ export const applyContinuousTransmitter = (vfo, transmitter) => {
         // Packet rates and deviations can be valid catalog values outside the
         // usual dropdown choices; the form adds them as selectable custom values.
         const customNumber = key.endsWith('_baudrate') || key.endsWith('_deviation');
-        const valid = definition.type === 'switch' ? typeof value === 'boolean'
-            : definition.type === 'select' ? customNumber || definition.options.some((option) => (
-                definition.compare ? definition.compare(option.value, value) : option.value === value
-            )) : isDecoderParameterValid(definition, value);
+        let valid = isDecoderParameterValid(definition, value);
+        if (definition.type === 'switch') valid = typeof value === 'boolean';
+        else if (definition.type === 'select') valid = customNumber || isParameterOption(definition, value);
         if (valid) {
             parameters[key] = structuredClone(value);
             applied.add(key);

@@ -3,10 +3,12 @@ import { configureStore } from '@reduxjs/toolkit';
 import { Provider } from 'react-redux';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { declareDecoders, loadedCatalog, missingCatalog, sendDeclarations } from '../../test/decoder-catalog.js';
 import '../../i18n/config.js';
 import schedulerReducer, { setDialogOpen } from './scheduler-slice.jsx';
 import ObservationFormDialog from './observation-form-dialog.jsx';
-import { getDecoderDefaultParameters } from '../waterfall/decoder-parameters.js';
+import decoderCatalogReducer from '../waterfall/decoder-catalog-slice.js';
+import { getDecoderDefaultParameters, setDecoderCatalog } from '../waterfall/decoder-parameters.js';
 
 const socket = vi.hoisted(() => ({ emit: vi.fn() }));
 vi.mock('../common/socket.jsx', () => ({ useSocket: () => ({ socket }) }));
@@ -21,7 +23,7 @@ const sdr = {
     center_frequency: 145000000, auto_center_frequency: false,
 };
 
-function renderForm({ editing = false, passSelected = true, availablePasses = [pass], overrides = {} } = {}) {
+function renderForm({ editing = false, passSelected = true, availablePasses = [pass], overrides = {}, catalog = loadedCatalog } = {}) {
     const observation = {
         ...(editing ? { id: 'obs-1' } : {}), name: 'My observation', enabled: true,
         status: 'scheduled', satellite, pass: passSelected ? pass : null,
@@ -48,8 +50,9 @@ function renderForm({ editing = false, passSelected = true, availablePasses = [p
             scheduler: schedulerReducer, sdrs: () => hardwareState,
             rotators: () => hardwareState, rigs: () => hardwareState,
             trackerInstances: () => hardwareState,
+            decoderCatalog: decoderCatalogReducer,
         },
-        preloadedState: { scheduler: {
+        preloadedState: { decoderCatalog: catalog, scheduler: {
             ...schedulerReducer(undefined, { type: '@@INIT' }), dialogOpen: true,
             selectedObservation: observation, observations: editing ? [observation] : [],
         } },
@@ -60,6 +63,7 @@ function renderForm({ editing = false, passSelected = true, availablePasses = [p
 
 describe('observation form validation and save errors', () => {
     beforeEach(() => {
+        declareDecoders();
         socket.emit.mockReset();
         vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-11-06T11:00:00Z'));
     });
@@ -83,6 +87,61 @@ describe('observation form validation and save errors', () => {
         expect(pendingSaves[0].request.data.pass).toMatchObject({
             event_start: pass.event_start, event_end: pass.event_end,
         });
+    });
+
+    const decoderTask = (decoder_type, parameters) => ({ sessions: [{ sdr, tasks: [{
+        id: 'decoder-task', type: 'decoder', config: { decoder_type, transmitter_id: '', parameters },
+    }] }] });
+    const saveTask = async ({ save, pendingSaves }) => {
+        await waitFor(() => expect(save).toBeEnabled());
+        fireEvent.click(save);
+        await waitFor(() => expect(pendingSaves).toHaveLength(1));
+        return pendingSaves[0].request.data.sessions[0].tasks[0].config.parameters;
+    };
+    const choose = (label, option) => {
+        const control = screen.getByText(label, { selector: 'label' }).parentElement;
+        fireEvent.mouseDown(within(control).getByRole('combobox'));
+        fireEvent.click(screen.getByRole('option', { name: option }));
+    };
+
+    it('gives a decoder the app does not know a form with each kind of parameter', async () => {
+        const form = renderForm({ editing: true, overrides: decoderTask('beacon', { beacon_rate: 777, beacon_slots: 3 }) });
+        fireEvent.click(await screen.findByRole('button', { name: /BEACON/ }));
+
+        fireEvent.change(await screen.findByRole('textbox', { name: 'Words' }), { target: { value: '1, 2' } });
+        expect(screen.queryByRole('spinbutton', { name: 'Window' })).not.toBeInTheDocument();
+        choose('Mode', 'Fast mode');
+        fireEvent.change(screen.getByRole('spinbutton', { name: 'Window' }), { target: { value: '7' } });
+        fireEvent.click(screen.getByRole('checkbox', { name: /^Invert/ }));
+        choose('Slots', 'Auto');
+        // A saved value that is not offered is shown and kept.
+        expect(screen.getByText('777')).toBeVisible();
+
+        expect(await saveTask(form)).toEqual({
+            beacon_rate: 777, beacon_slots: null, beacon_words: [1, 2], beacon_mode: 'fast', beacon_window: 7, beacon_invert: true,
+        });
+    });
+
+    it('keeps the saved settings while the declarations have not arrived', async () => {
+        setDecoderCatalog([]);
+        const form = renderForm({
+            editing: true, overrides: decoderTask('lora', { lora_sf: 9 }), catalog: missingCatalog,
+        });
+        fireEvent.click(await screen.findByRole('button', { name: /LoRa/ }));
+
+        expect(await screen.findByText(/The decoder settings have not arrived from the server yet/)).toBeVisible();
+        expect(await saveTask(form)).toEqual({ lora_sf: 9 });
+    });
+
+    it('shows the settings when the declarations arrive in an open form', async () => {
+        setDecoderCatalog([]);
+        const { store } = renderForm({ editing: true, overrides: decoderTask('beacon', { beacon_words: [1, 2] }), catalog: missingCatalog });
+        fireEvent.click(await screen.findByRole('button', { name: /BEACON/ }));
+        await screen.findByText(/The decoder settings have not arrived/);
+
+        await act(async () => sendDeclarations(store));
+        expect(screen.getByRole('textbox', { name: 'Words' })).toHaveValue('1, 2');
+        expect(screen.queryByText(/The decoder settings have not arrived/)).not.toBeInTheDocument();
     });
 
     it('shows no settings for a task saved with the removed Geoscan image decoder and can change it', async () => {

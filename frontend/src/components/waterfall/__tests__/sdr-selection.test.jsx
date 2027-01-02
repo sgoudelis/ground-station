@@ -4,6 +4,7 @@ import { configureStore } from '@reduxjs/toolkit';
 import { Provider } from 'react-redux';
 import { ThemeProvider } from '@mui/material/styles';
 import { beforeEach, expect, it, vi } from 'vitest';
+import { declareDecoders } from '../../../test/decoder-catalog.js';
 import '../../../i18n/config.js';
 import { setupTheme } from '../../../theme.js';
 import WaterfallSettings from '../settings-column.jsx';
@@ -39,6 +40,7 @@ const parameters = (antenna) => ({
 });
 
 beforeEach(() => {
+    declareDecoders();
     socket.emit.mockReset();
     socket.emit.mockImplementation((_event, request, callback) => {
         if (request.cmd === 'get-sdr-parameters') {

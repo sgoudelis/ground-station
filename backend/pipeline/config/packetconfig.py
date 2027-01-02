@@ -126,9 +126,10 @@ class PacketConfig:
 
         return self._get_default_baudrate(transmitter.get("mode", ""))
 
-    def _get_default_baudrate(self, mode: str) -> int:
+    def _get_default_baudrate(self, mode: Optional[str]) -> int:
         """Get default baudrate based on mode"""
-        mode_upper = mode.upper()
+        # An imported transmitter can have an explicit null mode.
+        mode_upper = (mode or "").upper()
 
         # Weather satellite modes (baudrate not typically used)
         if any(m in mode_upper for m in ["APT", "LRPT", "HRPT", "HRIT", "LRIT", "GGAK", "GMDSS"]):
@@ -204,8 +205,8 @@ class PacketConfig:
         # If source is NOT satellite_config, satellite was not found in gr-satellites
         # In that case, detect framing from transmitter metadata instead of using default
         if sat_params.get("source") != "satellite_config":
-            mode = transmitter.get("mode", "")
-            description = transmitter.get("description", "")
+            mode = transmitter.get("mode") or ""
+            description = transmitter.get("description") or ""
             framing = self._detect_framing(mode, description)
             # Detect deviation from transmitter metadata
             deviation = self._detect_deviation(decoder_type, transmitter, baudrate)

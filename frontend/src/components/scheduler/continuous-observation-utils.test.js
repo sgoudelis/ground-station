@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { declareDecoders } from '../../test/decoder-catalog.js';
 import { getSdrTuningRangeHz } from '../common/sdr-parameters.js';
 import {
     CONTINUOUS_DECODERS, calculateContinuousCenterFrequency, createContinuousObservation, createContinuousObservationFromSession, createContinuousVfo,
@@ -247,6 +248,7 @@ describe('continuous observation configuration', () => {
     });
 
     it('initializes decoder parameters and rejects invalid numeric decoder settings', () => {
+        declareDecoders();
         const draft = definition();
         draft.vfos[0] = setContinuousDecoder(draft.vfos[0], 'adsb');
         expect(draft.vfos[0].bandwidth).toBe(2000000);

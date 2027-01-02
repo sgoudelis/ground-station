@@ -2,13 +2,16 @@ import React from 'react';
 import { configureStore } from '@reduxjs/toolkit';
 import { MemoryRouter } from 'react-router-dom';
 import { Provider } from 'react-redux';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { declareDecoders, loadedCatalog, missingCatalog, sendDeclarations } from '../../test/decoder-catalog.js';
 import '../../i18n/config.js';
 import ContinuousObservations from './continuous-observations.jsx';
 import continuousReducer, { continuousObservationsInitialState } from './continuous-observations-slice.js';
 import schedulerReducer from './scheduler-slice.jsx';
 import { createContinuousObservation, createContinuousVfo } from './continuous-observation-utils.js';
+import decoderCatalogReducer from '../waterfall/decoder-catalog-slice.js';
+import { setDecoderCatalog } from '../waterfall/decoder-parameters.js';
 
 const joinSdr = vi.hoisted(() => vi.fn());
 vi.mock('../waterfall/sdr-join.js', () => ({ joinSdr }));
@@ -16,13 +19,15 @@ const socket = vi.hoisted(() => ({ connected: true, emit: vi.fn() }));
 vi.mock('../common/socket.jsx', () => ({ useSocket: () => ({ socket }) }));
 
 const device = { id: 'radio', name: 'VHF receiver', type: 'rtlsdr', frequency_min: 24, frequency_max: 1766 };
+// The same object each time, as from the real store, so that it draws nothing again by itself.
+const sdrState = { sdrs: [device] };
 const parameters = { gain_values: [0, 20], sample_rate_values: [1000000, 2000000], antennas: { rx: ['RX'] } };
 function savedDefinition() {
     const draft = createContinuousObservation();
     return { ...draft, name: 'VHF monitoring', created_at: '2026-11-08T10:00:00Z', updated_at: '2026-11-08T10:00:00Z',
         sdr: { ...draft.sdr, id: device.id, name: device.name, gain: 0, antenna_port: 'RX', auto_center_frequency: false } };
 }
-function renderPage(definitions = [], { cachedParameters = true, drafts = [], loaded = true, apiOverride } = {}) {
+function renderPage(definitions = [], { cachedParameters = true, drafts = [], loaded = true, apiOverride, catalog = loadedCatalog } = {}) {
     let records = structuredClone(definitions);
     const searchHandler = socket.emit.getMockImplementation();
     socket.emit.mockImplementation((event, payload, callback) => {
@@ -49,8 +54,9 @@ function renderPage(definitions = [], { cachedParameters = true, drafts = [], lo
         callback({ success: true, data: result });
     });
     const store = configureStore({
-        reducer: { continuousObservations: continuousReducer, scheduler: schedulerReducer, sdrs: () => ({ sdrs: [device] }) },
+        reducer: { continuousObservations: continuousReducer, scheduler: schedulerReducer, sdrs: () => sdrState, decoderCatalog: decoderCatalogReducer },
         preloadedState: {
+            decoderCatalog: catalog,
             continuousObservations: { ...continuousObservationsInitialState, definitions, drafts, loaded },
             scheduler: { ...schedulerReducer(undefined, { type: '@@INIT' }), sdrParameters: cachedParameters ? { radio: parameters } : {} },
         },
@@ -58,10 +64,18 @@ function renderPage(definitions = [], { cachedParameters = true, drafts = [], lo
     render(<Provider store={store}><MemoryRouter><ContinuousObservations /></MemoryRouter></Provider>);
     return store;
 }
+// Field labels avoid computing the accessible name of every select in the form.
+const choice = (name) => screen.getByLabelText(name, { selector: '[role="combobox"]' });
 function select(name, option) {
-    // Field labels avoid computing the accessible name of every select in the form.
-    fireEvent.mouseDown(screen.getByLabelText(name, { selector: '[role="combobox"]' }));
+    fireEvent.mouseDown(choice(name));
     fireEvent.click(within(screen.getByRole('listbox')).getByRole('option', { name: option }));
+}
+function editBeaconParameters(decoder_parameters) {
+    const original = savedDefinition();
+    original.vfos[0] = { ...original.vfos[0], modulation: 'none', decoder: 'beacon', decoder_parameters };
+    renderPage([original]);
+    fireEvent.click(screen.getByRole('button', { name: 'Edit VHF monitoring' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Decoder parameters' }));
 }
 function centerDisplay() {
     return screen.getByRole('group', { name: 'Center frequency' });
@@ -76,7 +90,7 @@ function toggleRow(name) {
 }
 
 describe('continuous observation frontend', () => {
-    beforeEach(() => { socket.connected = true; socket.emit.mockReset(); });
+    beforeEach(() => { declareDecoders(); socket.connected = true; socket.emit.mockReset(); });
 
     it('saves a backend definition without sending runtime commands and offers Start without starting the receiver', async () => {
         const store = renderPage();
@@ -260,6 +274,63 @@ describe('continuous observation frontend', () => {
         fireEvent.click(screen.getByRole('button', { name: 'View configuration VHF monitoring' }));
         fireEvent.click(screen.getByRole('button', { name: 'Decoder parameters' }));
         expect(screen.getByLabelText('LoRa profile', { selector: '[role="combobox"]' })).toHaveAttribute('aria-disabled', 'true');
+    });
+
+    it('gives a decoder the app does not know a form with each kind of parameter', () => {
+        editBeaconParameters({ beacon_rate: 777 });
+
+        // A saved value that is not offered is shown.
+        expect(choice('Rate')).toHaveTextContent('777');
+        expect(screen.queryByLabelText('Window')).not.toBeInTheDocument();
+        select('Mode', 'Fast mode');
+        fireEvent.change(screen.getByLabelText('Window'), { target: { value: '7' } });
+        expect(screen.getByLabelText('Window')).toHaveValue(7);
+        fireEvent.change(screen.getByLabelText('Words'), { target: { value: '1, 2, 3' } });
+        expect(screen.getByLabelText('Words')).toHaveValue('1, 2, 3');
+        expect(screen.getByLabelText('Words')).toBeInvalid();
+    });
+
+    it('gives such a decoder a switch, and a third choice when it can be left to the decoder', () => {
+        editBeaconParameters({});
+
+        fireEvent.click(screen.getByLabelText(/^Invert/));
+        expect(screen.getByLabelText(/^Invert/)).toBeChecked();
+        expect(screen.getByText('Swap the tones')).toBeVisible();
+        expect(choice('Squelch')).toHaveTextContent('Auto');
+        select('Squelch', 'Off');
+        expect(choice('Squelch')).toHaveTextContent('Off');
+        select('Squelch', 'Auto');
+        expect(choice('Squelch')).toHaveTextContent('Auto');
+    });
+
+    it('keeps the saved settings while the declarations have not arrived', async () => {
+        setDecoderCatalog([]);
+        const original = savedDefinition();
+        original.vfos[0] = { ...original.vfos[0], modulation: 'none', decoder: 'lora', decoder_parameters: { lora_sf: 9 } };
+        const store = renderPage([original], { catalog: missingCatalog });
+        fireEvent.click(screen.getByRole('button', { name: 'Edit VHF monitoring' }));
+
+        expect(screen.getByText(/The decoder settings have not arrived from the server yet/)).toBeVisible();
+        expect(screen.queryByRole('button', { name: 'Decoder parameters' })).not.toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+        await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+        expect(store.getState().continuousObservations.definitions[0].vfos[0].decoder_parameters).toEqual({ lora_sf: 9 });
+    });
+
+    it('shows the settings when the declarations arrive in an open form', async () => {
+        setDecoderCatalog([]);
+        const original = savedDefinition();
+        original.vfos[0] = { ...original.vfos[0], modulation: 'none', decoder: 'beacon', decoder_parameters: { beacon_rate: 300 } };
+        const store = renderPage([original], { catalog: missingCatalog });
+        fireEvent.click(screen.getByRole('button', { name: 'Edit VHF monitoring' }));
+        // Wait until the page has loaded, so that only the declarations draw the form again.
+        await screen.findByText(/The decoder settings have not arrived/);
+        expect(screen.queryByRole('button', { name: 'Decoder parameters' })).not.toBeInTheDocument();
+
+        await act(async () => sendDeclarations(store));
+        fireEvent.click(screen.getByRole('button', { name: 'Decoder parameters' }));
+        expect(choice('Rate')).toHaveTextContent('300');
+        expect(screen.queryByText(/The decoder settings have not arrived/)).not.toBeInTheDocument();
     });
 
     it('blocks saving a VFO whose channel extends outside reception, then allows a corrected draft', async () => {

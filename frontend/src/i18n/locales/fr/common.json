@@ -1087,6 +1087,19 @@
     "page_not_found": "Page introuvable",
     "the_page_you_requested_does_not_exist_or_may_have_been_m": "La page demandée n'existe pas ou a peut-être été déplacée."
   },
+  "decoder_form": {
+    "auto": "Automatique",
+    "on": "Activé",
+    "off": "Désactivé",
+    "not_loaded": "Les paramètres du décodeur ne sont pas encore arrivés du serveur. Les paramètres enregistrés sont conservés.",
+    "unavailable": "Ce décodeur n'est pas disponible sur le serveur, ses paramètres ne peuvent donc pas être modifiés. Les paramètres enregistrés sont conservés. Raison : {{reason}}",
+    "enter_value": "Saisissez une valeur",
+    "enter_number": "Saisissez un nombre",
+    "enter_whole_number": "Saisissez un nombre entier",
+    "enter_whole_number_between": "Saisissez un nombre entier compris entre {{min}} et {{max}}.",
+    "enter_list": "Saisissez des nombres entiers séparés par des virgules",
+    "enter_list_up_to": "Saisissez jusqu'à {{longest}} nombres entiers séparés par des virgules"
+  },
   "decoder_parameters": {
     "spreading_factor": "Facteur d'étalement",
     "higher_sf_longer_range_but_slower_data_rate": "SF plus élevé = plus de portée mais débit réduit",

@@ -118,7 +118,10 @@ def normalize_stored_vfo(vfo: dict[str, Any]) -> dict[str, Any]:
         return vfo
     # An audio fallback beside a decoder is inactive.
     vfo = {**vfo, "modulation": "none"}
-    parameters = vfo["decoder_parameters"]
+    # Older rows may omit the settings object. Only BPSK needs framing repair.
+    if vfo["decoder"] != "bpsk":
+        return vfo
+    parameters = vfo.get("decoder_parameters") or {}
     # BPSK accepted framings it does not have, and ran AX.25 for them.
     if parameters.get("bpsk_framing", FramingType.AX25) not in BPSK_DECODER_FRAMINGS:
         vfo["decoder_parameters"] = {**parameters, "bpsk_framing": FramingType.AX25}

@@ -1202,6 +1202,19 @@
     "missing_samples": "Campioni mancanti",
     "missing_chunks": "Blocchi mancanti"
   },
+  "decoder_form": {
+    "auto": "Automatico",
+    "on": "Attivo",
+    "off": "Disattivo",
+    "not_loaded": "Le impostazioni del decodificatore non sono ancora arrivate dal server. Le impostazioni salvate vengono mantenute.",
+    "unavailable": "Questo decodificatore non è disponibile sul server, quindi le sue impostazioni non possono essere modificate. Le impostazioni salvate vengono mantenute. Motivo: {{reason}}",
+    "enter_value": "Inserisci un valore",
+    "enter_number": "Inserisci un numero",
+    "enter_whole_number": "Inserisci un numero intero",
+    "enter_whole_number_between": "Inserisci un numero intero compreso tra {{min}} e {{max}}.",
+    "enter_list": "Inserisci numeri interi separati da virgole",
+    "enter_list_up_to": "Inserisci fino a {{longest}} numeri interi separati da virgole"
+  },
   "decoder_parameters": {
     "spreading_factor": "Spreading Factor",
     "higher_sf_longer_range_but_slower_data_rate": "SF più alto = portata maggiore ma velocità di dati inferiore",

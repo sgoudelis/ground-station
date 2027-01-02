@@ -16,6 +16,7 @@ from demodulators.decoderspec import DecoderCapabilities, Parameter, ValueLabel
 from handlers.socket import register_socketio_handlers
 from pipeline.registries import decoderregistry
 from pipeline.registries.decoderregistry import decoder_registry, load_decoders
+from tests.catalogfixture import CATALOG
 
 
 def _decoder(*parameters, name="beacon", label=""):
@@ -255,6 +256,22 @@ async def test_a_browser_in_setup_does_not_get_the_list(sign_in):
         reply = await client.call("api.call", {"cmd": "decoders.list"}, timeout=10)
 
     assert reply["success"] is False and reply["data"] is None
+
+
+@pytest.mark.parametrize("name", sorted(decoderregistry.DECODER_MODULES))
+def test_the_frontend_tests_use_what_the_decoder_declares(name, needs_decoder):
+    needs_decoder(name)
+    used = {decoder["name"]: decoder for decoder in json.loads(CATALOG.read_text())}
+    sent = {
+        decoder["name"]: decoder for decoder in decoder_registry.describe_decoders()["decoders"]
+    }
+
+    assert used[name] == sent[name], "Write the fixture again, see tests/catalogfixture.py"
+
+
+def test_the_frontend_tests_use_each_registered_decoder():
+    names = [decoder["name"] for decoder in json.loads(CATALOG.read_text())]
+    assert sorted(names) == sorted(decoderregistry.DECODER_MODULES)
 
 
 @pytest.mark.parametrize("name", sorted(decoderregistry.DECODER_MODULES))

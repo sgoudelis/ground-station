@@ -3,17 +3,12 @@
 
 import { getDecoderDefaultParameters } from './decoder-parameters.js';
 
-const defaults = getDecoderDefaultParameters('lora');
-
 const profile = (id, label, values, details = {}) => ({
     id,
     label,
     ...details,
-    // Include hidden implicit-mode fields so switching profiles clears old overrides.
-    parameters: {
-        ...defaults,
-        ...Object.fromEntries(Object.entries(values).map(([key, value]) => [`lora_${key}`, value])),
-    },
+    // The settings that differ from the decoder's defaults.
+    parameters: Object.fromEntries(Object.entries(values).map(([key, value]) => [`lora_${key}`, value])),
 });
 
 // Published community presets: https://api.meshcore.nz/api/v1/config
@@ -97,9 +92,15 @@ export const LORA_PROFILE_GROUPS = [
 
 export const LORA_PROFILES = LORA_PROFILE_GROUPS.flatMap(group => group.profiles);
 
+// Include hidden implicit-mode fields so switching profiles clears old overrides.
+export const getLoraProfileParameters = (profile) => structuredClone({
+    ...getDecoderDefaultParameters('lora'), ...profile.parameters,
+});
+
 export const findLoraProfile = (parameters = {}, preferredId) => {
+    const defaults = getDecoderDefaultParameters('lora');
     const matches = LORA_PROFILES.filter(candidate => (
-        Object.entries(candidate.parameters).every(([key, value]) => (
+        Object.entries({ ...defaults, ...candidate.parameters }).every(([key, value]) => (
             JSON.stringify(parameters[key] ?? defaults[key]) === JSON.stringify(value)
         ))
     ));

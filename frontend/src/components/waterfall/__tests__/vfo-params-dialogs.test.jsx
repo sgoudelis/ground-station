@@ -2,7 +2,9 @@ import React from 'react';
 import { configureStore } from '@reduxjs/toolkit';
 import { Provider } from 'react-redux';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import '../../../i18n/config.js';
+import { declareDecoders } from '../../../test/decoder-catalog.js';
 import DecoderParamsDialog from '../decoder-params-dialog.jsx';
 import { TranscriptionParamsDialog } from '../vfo-settings/vfo-dialogs.jsx';
 
@@ -44,6 +46,8 @@ const renderDecoderDialog = (vfo, onVFOPropertyChange = vi.fn(), onClose = vi.fn
         />
     </Provider>
 );
+
+beforeEach(declareDecoders);
 
 describe('Waterfall VFO parameter dialogs', () => {
     it('defaults radiosonde packet saving to five seconds and applies a custom interval', () => {
