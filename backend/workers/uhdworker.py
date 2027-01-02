@@ -266,7 +266,7 @@ def uhd_worker_process(
         # Where the next sample is expected on the device clock, in samples, and
         # whether an overflow was reported since the last good read. Together they
         # give the number of samples an overflow dropped.
-        device_clock = {"expected": None, "overflowed": False}
+        device_clock = {"expected": None, "overflowed": False, "check": False}
 
         def device_sample_position(metadata, rate):
             """Device-clock position of a read's first sample, or None without a timestamp."""
@@ -703,17 +703,22 @@ def uhd_worker_process(
                                 chunk_cut = True
                                 break
                             continue
-                        logger.warning(f"Receiver error: {metadata.strerror()} - skipping frame")
-                        buffer_position = 0
+                        logger.warning(f"Receiver error: {metadata.strerror()}")
+                        # What was read before the error is good and goes out as its own
+                        # chunk. The device clock shows at the next sample whether any
+                        # are missing after it.
+                        device_clock["check"] = True
+                        chunk_cut = buffer_position > 0
                         break
 
                     if num_rx_samples <= 0:
                         continue
                     stats.pop("last_read_error", None)
 
-                    # Measure what an overflow dropped from the device timestamps.
+                    # Measure what an overflow or another error dropped from the device
+                    # timestamps.
                     position = device_sample_position(metadata, actual_rate)
-                    if device_clock["overflowed"]:
+                    if device_clock["overflowed"] or device_clock["check"]:
                         # Nothing of this chunk is stored yet, or the cut would have
                         # ended it: the loss sits just before its first sample.
                         lost = 0
@@ -721,8 +726,12 @@ def uhd_worker_process(
                             lost = max(0, int(round(position - device_clock["expected"])))
                         stats["lost_samples"] += lost
                         lost_before_chunk += lost
-                        gap_before_chunk = True
+                        # An overflow always leaves a gap. Another error leaves one when
+                        # the device clock shows it.
+                        if device_clock["overflowed"] or lost > 0:
+                            gap_before_chunk = True
                         device_clock["overflowed"] = False
+                        device_clock["check"] = False
                     device_clock["expected"] = (
                         position + num_rx_samples if position is not None else None
                     )

@@ -669,9 +669,10 @@ RATE = 15e3
 def _scripted_receive(script, stopped, stop_after, timestamps=True):
     """A device that follows `script`, then streams on without a break.
 
-    Each step is ("read", device position, count) or ("overflow",). Samples carry
-    their device position, so a test can see which ones reached a chunk. The worker
-    is stopped once `stop_after` samples were delivered.
+    Each step is ("read", device position, count), ("overflow",) or ("error",), which
+    is any other receiver error. Samples carry their device position, so a test can
+    see which ones reached a chunk. The worker is stopped once `stop_after` samples
+    were delivered.
     """
     steps = iter(script)
     state = {"position": 0, "delivered": 0}
@@ -681,6 +682,10 @@ def _scripted_receive(script, stopped, stop_after, timestamps=True):
         if step == ("overflow",):
             metadata.error_code = 1
             metadata.strerror = lambda: "overflow"
+            return 0
+        if step == ("error",):
+            metadata.error_code = 2
+            metadata.strerror = lambda: "timeout"
             return 0
         start = step[1] if step else state["position"]
         count = min(step[2] if step else buffer.shape[-1], buffer.shape[-1])
@@ -779,6 +784,94 @@ def test_overflow_without_device_timestamps_is_flagged_with_an_unknown_loss(monk
     assert [message["iq_sequence"] for message in received] == [1, 2]
     assert [bool(message.get("discontinuity")) for message in received] == [False, True]
     assert broadcaster.stats["stream_discontinuities"] == 1
+
+
+def _chunks_after(monkeypatch, script, count, stop_after, timestamps=True):
+    stopped = threading.Event()
+    receive = _scripted_receive(script, stopped, stop_after=stop_after, timestamps=timestamps)
+    _fft_queue, demod_queue, _messages = _run_streaming_worker(monkeypatch, receive, stopped)
+    return _chunk_summary(demod_queue, count)
+
+
+def test_an_error_after_part_of_a_chunk_keeps_the_samples_read_before_it(monkeypatch):
+    # 600 samples, an error, and the device streams on from 600 without a break.
+    chunks = _chunks_after(monkeypatch, [("read", 0, 600), ("error",)], 3, 600 + 2 * 1024)
+
+    # Nothing is thrown away and nothing is missing, so no chunk is flagged.
+    assert chunks == [
+        (600, 0, 0, False, None),
+        (1024, 600, 600, False, None),
+        (1024, 1624, 1624, False, None),
+    ]
+
+
+def test_samples_missing_after_an_error_are_measured_on_the_device_clock(monkeypatch):
+    # 600 samples, an error, and the device goes on at 850: 250 samples are missing.
+    script = [("read", 0, 600), ("error",), ("read", 850, 1024)]
+
+    chunks = _chunks_after(monkeypatch, script, 3, 600 + 2 * 1024)
+
+    assert chunks == [
+        (600, 0, 0, False, None),
+        (1024, 850, 850, True, 250),
+        (1024, 1874, 1874, False, None),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("resumes_at", "second_chunk"),
+    [(1124, (1024, 1124, 1124, True, 100)), (1024, (1024, 1024, 1024, False, None))],
+)
+def test_an_error_between_two_chunks_delivers_no_short_chunk(monkeypatch, resumes_at, second_chunk):
+    script = [("read", 0, 1024), ("error",), ("read", resumes_at, 1024)]
+
+    chunks = _chunks_after(monkeypatch, script, 2, 2 * 1024)
+
+    assert chunks == [(1024, 0, 0, False, None), second_chunk]
+
+
+def test_an_error_without_device_timestamps_keeps_the_samples_and_cannot_show_a_loss(
+    monkeypatch,
+):
+    script = [("read", 0, 600), ("error",), ("read", 850, 1024)]
+
+    chunks = _chunks_after(monkeypatch, script, 2, 600 + 1024, timestamps=False)
+
+    # Unlike an overflow, the error does not say that samples are missing.
+    assert chunks == [(600, 0, 0, False, None), (1024, 600, 850, False, None)]
+
+
+def test_an_error_before_the_first_sample_of_the_stream_is_not_a_gap(monkeypatch):
+    # The device clock does not start at zero, and there is no sample before to compare with.
+    chunks = _chunks_after(monkeypatch, [("error",), ("read", 5000, 1024)], 1, 1024)
+
+    assert chunks == [(1024, 0, 5000, False, None)]
+
+
+@pytest.mark.parametrize("order", [[("error",), ("overflow",)], [("overflow",), ("error",)]])
+def test_an_overflow_next_to_another_error_is_still_a_gap(monkeypatch, order):
+    # The device goes on where it left off, so nothing can be measured as missing.
+    script = [("read", 0, 600), *order, ("read", 600, 1024)]
+
+    chunks = _chunks_after(monkeypatch, script, 2, 600 + 1024)
+
+    assert chunks == [(600, 0, 0, False, None), (1024, 600, 600, True, 0)]
+
+
+def test_the_device_clock_is_read_only_at_the_first_sample_after_an_error(monkeypatch):
+    # An error with nothing missing, and later a jump of the device clock with no error.
+    script = [("read", 0, 600), ("error",), ("read", 600, 1024), ("read", 1624, 500)]
+    script.append(("read", 9000, 524))
+
+    chunks = _chunks_after(monkeypatch, script, 4, 600 + 3 * 1024)
+
+    # A jump that no error announced is inside a chunk. The stream index does not follow it.
+    assert chunks == [
+        (600, 0, 0, False, None),
+        (1024, 600, 600, False, None),
+        (1024, 1624, 1624, False, None),
+        (1024, 2648, 9524, False, None),
+    ]
 
 
 def test_a_retune_pause_is_not_reported_as_a_loss(monkeypatch):
