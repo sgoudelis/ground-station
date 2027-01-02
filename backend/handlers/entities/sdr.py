@@ -31,7 +31,7 @@ from handlers.entities.filebrowser import emit_file_browser_state
 from handlers.entities.transcriptionhelpers import fetch_transmitter_and_satellite
 from handlers.routing import get_auth_context
 from hardware.parameters import get_cached_sdr_parameters
-from pipeline.orchestration.processlifecycle import SdrStartConflict
+from pipeline.orchestration.processlifecycle import ProcessLifecycleManager, SdrStartConflict
 from pipeline.orchestration.processmanager import process_manager
 from server.audiorecorder import start_audio_recording, stop_audio_recording
 from server.recorder import start_recording, stop_recording
@@ -42,6 +42,7 @@ from session.service import session_service
 from session.store import active_sdr_clients
 from session.tracker import session_tracker
 from vfos.state import VFOManager
+from workers.sigmfplaybackworker import playback_settings
 
 SDR_IN_USE_CONFLICT_CODE = "sdr_in_use_conflict"
 
@@ -744,6 +745,11 @@ async def sdr_command_routing(
                     # SigMF playback supports user-selected recordings, but the
                     # selected file must stay inside trusted recording roots.
                     recording_path = str(resolve_sigmf_meta_path(recording_path))
+                    if not process_manager.is_sdr_process_running(sdr_id):
+                        # The recording decides these two, whatever the page asks for.
+                        recorded = playback_settings(recording_path)
+                        center_freq = recorded["center_freq"]
+                        sample_rate = recorded["sample_rate"]
 
                 # Optional SDR settings (SoapySDR-specific capabilities)
                 sdr_settings = data.get("sdrSettings", {})
@@ -832,6 +838,8 @@ async def sdr_command_routing(
                         "superseded": True,
                     }
                     return reply
+                # What a playback refuses must not stay in the session for the next start.
+                ProcessLifecycleManager.check_playback_request(process_info, sdr_config)
                 logger.info(f"Creating an SDR session for client {client_id}")
                 await session_service.configure_sdr(client_id, sdr_device, sdr_config)
 
