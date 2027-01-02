@@ -197,7 +197,7 @@ class AdsbDecoder(BaseDecoderProcess):
             for line in lines:
                 if name == "stderr":
                     logger.debug("readsb: %s", line.decode(errors="replace"))
-                elif self.config.adsb_capture_messages:
+                else:
                     self._raw_message(line)
 
     def _raw_message(self, line):
@@ -220,6 +220,10 @@ class AdsbDecoder(BaseDecoderProcess):
             if remainder & (1 << bit):
                 remainder ^= 0x1FFF409 << (bit - 24)
         if remainder:
+            return
+        # Count accepted frames even when the operator only wants live reception.
+        self.packet_count += 1
+        if not self.config.adsb_capture_messages:
             return
         self.storage.append(
             "messages",
@@ -291,7 +295,6 @@ class AdsbDecoder(BaseDecoderProcess):
         self.storage.append("track", saved)
         self.saved[address] = now
         self.saved_timestamps[address] = record["timestamp"]
-        self.packet_count += 1
 
     def _service(self, force=False):
         now = time.monotonic()
@@ -361,28 +364,53 @@ class AdsbDecoder(BaseDecoderProcess):
             if time.monotonic() > deadline:
                 raise RuntimeError("readsb stopped consuming IQ samples")
 
-    def _stop_child(self):
-        if self.child is not None:
+    def _drain_child(self, child, selector):
+        # EOF lets readsb finish buffered IQ. Waiting before reading can deadlock
+        # when the last batch of frames fills the output pipe.
+        if not child.stdin.closed:
+            if child.stdin in selector.get_map():
+                selector.unregister(child.stdin)
+            child.stdin.close()
+        deadline = time.monotonic() + 1
+        while selector.get_map() and time.monotonic() < deadline:
+            self._read_output(0.05)
+
+    def _finish_child(self, child):
+        try:
+            # Startup can fail between creating the process and registering its pipes.
+            if self.selector is not None:
+                self._drain_child(child, self.selector)
+        finally:
+            if child.poll() is None:
+                child.terminate()
             try:
-                self.child.terminate()
-                try:
-                    self.child.wait(timeout=1)
-                except subprocess.TimeoutExpired:
-                    self.child.kill()
-                    self.child.wait(timeout=1)
+                child.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait(timeout=1)
+
+    def _stop_child(self):
+        child = self.child
+        try:
+            if child is not None:
+                self._finish_child(child)
+        finally:
+            try:
+                # Keep the JSON directory and original tuning until the last
+                # snapshot and raw frames have been saved and announced.
+                self._service(force=True)
             finally:
-                self._read_output()
                 if self.selector:
                     self.selector.close()
-                for stream in (self.child.stdin, self.child.stdout, self.child.stderr):
-                    stream.close()
+                if child is not None:
+                    for stream in (child.stdin, child.stdout, child.stderr):
+                        stream.close()
                 self.child = self.selector = None
-        if self.temporary is not None:
-            self.temporary.cleanup()
-            self.temporary = None
+                if self.temporary is not None:
+                    self.temporary.cleanup()
+                    self.temporary = None
 
     def _reset(self):
-        self._service(force=True)
         self._stop_child()
         self.latest.clear()
         self.pending.clear()
@@ -481,9 +509,8 @@ class AdsbDecoder(BaseDecoderProcess):
             self._status("error", error=str(exc))
         finally:
             try:
-                self._service(force=True)
-            finally:
                 self._stop_child()
+            finally:
                 self.running.value = 0
                 if self.status != "error":
                     self._status("closed")

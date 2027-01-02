@@ -3,6 +3,8 @@
 import asyncio
 import json
 import queue
+import subprocess
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -337,6 +339,7 @@ def test_raw_capture_requires_crc_and_does_not_guess_non_icao_addresses(tmp_path
     worker._raw_message(valid)
     worker._raw_message(b"*8D40621D58C382D690C8AC2863A6;")
     worker._raw_message(b"*00000000000000;")
+    assert worker.packet_count == 1
     worker.storage.flush()
     records = [
         json.loads(line)
@@ -345,6 +348,73 @@ def test_raw_capture_requires_crc_and_does_not_guess_non_icao_addresses(tmp_path
     assert len(records) == 1
     assert records[0]["icao"] == "40621d"
     assert records[0]["validation"] == "crc24_valid_readsb_output"
+
+
+@pytest.mark.parametrize("interval", [0, 5])
+def test_packet_count_follows_frames_without_raw_capture(tmp_path, interval):
+    worker = decoder(tmp_path, adsb_save_interval=interval)
+    for _ in range(3):
+        worker._raw_message(b"*8D40621D58C382D690C8AC2863A7;")
+    worker._save(report(), 1)
+    worker.storage.flush()
+    assert worker.packet_count == 3
+    assert not list(tmp_path.rglob("messages_*.jsonl"))
+
+
+@pytest.mark.parametrize("capture", [False, True])
+def test_shutdown_drains_frames_sent_after_input_eof(tmp_path, monkeypatch, capture):
+    worker = decoder(tmp_path, adsb_capture_messages=capture)
+    # Use real pipes. The child only replies after EOF and writes more than one read.
+    script = tmp_path / "sender"
+    script.write_text(
+        f"#!{sys.executable}\n"
+        "import sys\n"
+        "sys.stdin.buffer.read()\n"
+        "sys.stdout.buffer.write(b'*8D40621D58C382D690C8AC2863A7;\\n' * 2200)\n"
+    )
+    script.chmod(0o700)
+    monkeypatch.setattr(worker, "_binary", lambda: str(script))
+    worker._start()
+    worker._reset()
+    assert worker.child is None
+    assert worker.packet_count == 2200
+    paths = list(tmp_path.rglob("messages_*.jsonl"))
+    if capture:
+        assert len(paths[0].read_text().splitlines()) == 2200
+    else:
+        assert not paths
+    assert not worker.storage.pending
+
+
+def test_shutdown_bounds_a_stalled_child_and_flushes_capture(tmp_path, monkeypatch):
+    worker = decoder(tmp_path, adsb_capture_messages=True)
+    worker._raw_message(b"*8D40621D58C382D690C8AC2863A7;")
+    child = worker.child = Mock()
+    child.stdin.closed = False
+    child.poll.return_value = None
+    child.wait.side_effect = [subprocess.TimeoutExpired("readsb", 1), -9]
+    selector = worker.selector = Mock()
+    selector.get_map.return_value = {child.stdout: "stdout"}
+    selector.select.return_value = []
+    # Keep both output streams open past the drain deadline.
+    monkeypatch.setattr("demodulators.adsbdecoder.time.monotonic", Mock(side_effect=[0, 0, 2, 3]))
+    worker._stop_child()
+    child.terminate.assert_called_once()
+    child.kill.assert_called_once()
+    selector.unregister.assert_not_called()
+    selector.close.assert_called_once()
+    assert next(tmp_path.rglob("messages_*.jsonl")).stat().st_size > 0
+
+
+def test_shutdown_after_incomplete_pipe_setup(tmp_path):
+    worker = decoder(tmp_path)
+    child = worker.child = Mock()
+    child.poll.return_value = 1
+    worker._stop_child()
+    child.terminate.assert_not_called()
+    child.wait.assert_called_once()
+    child.stdin.close.assert_called_once()
+    assert worker.child is None
 
 
 def test_quiet_aircraft_saves_its_final_state_before_expiring(tmp_path, monkeypatch):
