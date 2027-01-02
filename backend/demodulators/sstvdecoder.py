@@ -33,7 +33,7 @@ except Exception:
 
 from demodulators.basedecoderprocess import BaseDecoderProcess
 from demodulators.decoderspec import DecoderCapabilities, Parameter
-from demodulators.dsp import IIRDecimator, Mixer
+from demodulators.dsp import Decimator, FMFilterStart, IIRDecimator, Mixer, fm_decimation_stages
 from demodulators.sstvdsp import AudioResampler, ToneData
 from pipeline.config.decoderconfig import DecoderConfig
 
@@ -297,38 +297,8 @@ class SSTVDecoder(BaseDecoderProcess):
         return self.mixer.shift(samples, -offset_freq, sample_rate)
 
     def _design_decimation_filter(self, sdr_rate, bandwidth):
-        """Design cascaded decimation filters for efficient multi-stage decimation."""
-        target_rate = 200e3
-        total_decimation = int(sdr_rate / target_rate)
-        total_decimation = max(1, total_decimation)
-
-        stages = []
-
-        if total_decimation <= 10:
-            nyquist = sdr_rate / 2.0
-            cutoff = bandwidth / 2.0
-            normalized_cutoff = min(0.4, cutoff / nyquist)
-            b, a = signal.butter(4, normalized_cutoff, btype="low")
-            stages.append(((b, a), total_decimation))
-        else:
-            stage1_decimation = 5
-            nyquist1 = sdr_rate / 2.0
-            cutoff1 = (sdr_rate / stage1_decimation) * 0.4
-            normalized_cutoff1 = min(0.4, max(0.01, cutoff1 / nyquist1))
-            b1, a1 = signal.butter(4, normalized_cutoff1, btype="low")
-            stages.append(((b1, a1), stage1_decimation))
-
-            stage2_decimation = total_decimation // stage1_decimation
-            if stage2_decimation > 1:
-                rate_after_stage1 = sdr_rate / stage1_decimation
-                nyquist2 = rate_after_stage1 / 2.0
-                cutoff2 = min(bandwidth / 2.0, (rate_after_stage1 / stage2_decimation) * 0.4)
-                normalized_cutoff2 = min(0.4, cutoff2 / nyquist2)
-                b2, a2 = signal.butter(4, normalized_cutoff2, btype="low")
-                stages.append(((b2, a2), stage2_decimation))
-
-        # The requested factor need not be divisible by the first stage's factor.
-        return stages, int(np.prod([factor for _, factor in stages]))
+        """Design the decimation stages and channel filter, see ``fm_decimation_stages``."""
+        return fm_decimation_stages(sdr_rate, bandwidth)
 
     def _reset_stream(self):
         """Forget DSP and capture state after a gap or a receiver reconfiguration."""
@@ -356,7 +326,11 @@ class SSTVDecoder(BaseDecoderProcess):
             self.sdr_sample_rate = sdr_rate
             self._stream_bandwidth = bandwidth
             stages, factor = self._design_decimation_filter(sdr_rate, bandwidth)
-            self._decimators = [IIRDecimator(b, a, step) for (b, a), step in stages]
+            self._filter_start = FMFilterStart(stages)
+            self._decimators = [
+                Decimator(b, step) if len(a) == 1 else IIRDecimator(b, a, step)
+                for (b, a), step in stages
+            ]
             intermediate_rate = sdr_rate / factor
             self.audio_filter = self._design_audio_filter(intermediate_rate, bandwidth)
             self._audio_state = np.zeros(len(self.audio_filter) - 1)
@@ -374,7 +348,9 @@ class SSTVDecoder(BaseDecoderProcess):
             decimated = decimator.process(decimated)
         if not len(decimated):
             return np.empty(0, dtype=np.float32)
+        skip = self._filter_start.take(len(decimated))
         demodulated = self._fm_demodulate(decimated)
+        demodulated[:skip] = 0
         audio, self._audio_state = signal.lfilter(
             self.audio_filter, [1.0], demodulated, zi=self._audio_state
         )

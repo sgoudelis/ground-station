@@ -87,10 +87,16 @@ def test_am_and_ssb_decimation_is_the_designed_stages_over_the_whole_stream(
     assert_same_stream(decimated, expected)
 
 
-# One stage or two, narrow or wide, with each stage taking either way through its filter.
+# No FIR stage, one or two, narrow or wide.
 @pytest.mark.parametrize(
     "sample_rate, bandwidth",
-    [(2_400_000, 12_500), (2_048_000, 12_500), (2_048_000, 200_000), (20_000_000, 200_000)],
+    [
+        (2_400_000, 12_500),
+        (2_048_000, 12_500),
+        (2_048_000, 200_000),
+        (20_000_000, 200_000),
+        (250_000, 12_500),
+    ],
 )
 @pytest.mark.parametrize("demodulator_class", STAGED)
 def test_fm_decimation_is_the_designed_stages_over_the_whole_stream(
@@ -126,8 +132,8 @@ def test_the_full_rate_stage_computes_only_the_samples_it_keeps():
 
     assert isinstance(am.decimators[0], Decimator)
     assert isinstance(ssb.decimators[0], Decimator)
-    assert fm.decimators[0]._response is not None
-    assert stereo.decimators[0]._response is not None
+    assert isinstance(fm.decimators[0], Decimator)
+    assert isinstance(stereo.decimators[0], Decimator)
 
 
 def carrier_beside_a_strong_signal(sample_rate, count):

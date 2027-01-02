@@ -20,9 +20,19 @@ import pytest
 from scipy import signal
 
 from demodulators.amdemodulator import AMDemodulator
-from demodulators.dsp import anti_alias_taps
+from demodulators.dsp import (
+    Decimator,
+    FMFilterStart,
+    IIRDecimator,
+    anti_alias_taps,
+    fold_free_taps,
+    straight_channel_stop,
+    straight_channel_taps,
+)
 from demodulators.fmdemodulator import FMDemodulator
+from demodulators.fmstereodemodulator import FMStereoDemodulator
 from demodulators.ssbdemodulator import SSBDemodulator
+from demodulators.sstvdecoder import SSTVDecoder
 from vfos.state import VFOManager
 
 pytestmark = pytest.mark.unit
@@ -42,6 +52,18 @@ def ssb():
 
 def fm():
     return FMDemodulator(queue.Queue(), queue.Queue(), "channel", vfo_number=1)
+
+
+def fm_stereo():
+    return FMStereoDemodulator(queue.Queue(), queue.Queue(), "channel", vfo_number=1)
+
+
+def sstv():
+    # The decoder's IQ path, which needs none of the rest of it.
+    decoder = SSTVDecoder.__new__(SSTVDecoder)
+    decoder.audio_sample_rate = 44100
+    decoder._reset_stream()
+    return decoder
 
 
 def gain(stages, sample_rate, frequencies):
@@ -77,6 +99,7 @@ CHANNELS = [
     pytest.param(ssb, 1_500, 1_500, id="ssb-1.5k"),
     pytest.param(fm, 12_500, 6_250, id="fm-12.5k"),
     pytest.param(fm, 25_000, 12_500, id="fm-25k"),
+    pytest.param(fm, 2_000, 1_000, id="fm-2k"),
 ]
 
 
@@ -163,41 +186,322 @@ def test_am_and_ssb_keep_their_limits_for_rates_and_bandwidths_out_of_range(make
     assert edge(wide, 20_000_000, 50_000) == pytest.approx(0.01 * 5_000_000, rel=0.01)
 
 
-def test_fm_keeps_a_limit_where_its_filters_stay_accurate():
-    # One stage at 2 MS/s: 500 Hz asked, 0.001 of the 1 MHz Nyquist rate given.
-    single, _ = fm()._design_decimation_filter(2_000_000, 1_000)
-    assert len(single) == 1
-    assert edge(single, 2_000_000, 1_000) == pytest.approx(1_000, rel=0.01)
-    # Two stages at 20 MS/s: 1 kHz asked, 0.001 of the second stage's 2 MHz given.
-    staged, _ = fm()._design_decimation_filter(20_000_000, 2_000)
-    assert len(staged) == 2
-    assert edge(staged, 20_000_000, 2_000) == pytest.approx(2_000, rel=0.01)
+def test_fm_keeps_a_limit_where_its_channel_filter_stays_accurate():
+    # The channel filter runs at 200 kS/s here: 50 Hz asked, 0.001 of its 100 kHz Nyquist given.
+    stages, decimation = fm()._design_decimation_filter(2_000_000, 100)
+
+    assert decimation == 10
+    assert edge(stages, 2_000_000, 100) == pytest.approx(100, rel=0.01)
 
 
-def channel_beside_a_neighbour(sample_rate, count, distance):
-    """A carrier at -40 dBFS in the VFO channel and one at -10 dBFS ``distance`` Hz above it."""
+def test_fm_stereo_keeps_its_narrowest_channel():
+    stages, _ = fm_stereo()._design_decimation_filter(2_400_000, 1_000)
+
+    assert edge(stages, 2_400_000, 1_500) == pytest.approx(1_500, rel=0.01)
+
+
+# Demodulator and VFO bandwidth. Below 50 kHz the channel filter is the 4th-order one.
+NARROW_FM_CHANNELS = [
+    pytest.param(fm, 12_500, id="fm-12.5k"),
+    pytest.param(fm, 25_000, id="fm-25k"),
+    pytest.param(fm, 49_000, id="fm-49k"),
+    pytest.param(sstv, 12_500, id="sstv-12.5k"),
+]
+# From 50 kHz up it has a straight phase.
+WIDE_FM_CHANNELS = [
+    pytest.param(fm, 50_000, id="fm-50k"),
+    pytest.param(fm, 150_000, id="fm-150k"),
+    pytest.param(fm, 200_000, id="fm-200k"),
+    pytest.param(fm_stereo, 200_000, id="fm-stereo-200k"),
+]
+FM_CHANNELS = NARROW_FM_CHANNELS + WIDE_FM_CHANNELS
+# Below 2.2 MS/s one stage decimates, from there up two.
+DECIMATED_RATES = [1_024_000, 2_048_000, 2_200_000, 2_400_000, 8_000_000, 20_000_000, 61_440_000]
+
+
+def planned(sample_rate, bandwidth):
+    """The decimation factors, the rate after them and the channel edge, as the design has them."""
+    total = int(sample_rate / max(200e3, 1.25 * bandwidth))
+    factors = [total] if total <= 10 else [5, total // 5]
+    rate = sample_rate / np.prod(factors)
+    return factors, rate, min(bandwidth / 2, 0.4 * rate)
+
+
+def assert_fir_stages_decimate(stages, decimation, sample_rate, factors, cutoff, kept):
+    assert decimation == np.prod(factors)
+    assert [factor for _, factor in stages] == factors + [1]
+    for (taps, one), factor in stages[:-1]:
+        np.testing.assert_array_equal(one, [1.0])
+        expected = fold_free_taps(sample_rate, factor, cutoff, kept)
+        assert len(taps) == len(expected)
+        np.testing.assert_allclose(taps, expected, atol=1e-12)
+        sample_rate /= factor
+
+
+@pytest.mark.parametrize("sample_rate", DECIMATED_RATES)
+@pytest.mark.parametrize("make, bandwidth", NARROW_FM_CHANNELS)
+def test_fm_decimates_through_fir_stages_and_filters_the_channel_last(make, bandwidth, sample_rate):
+    stages, decimation = make()._design_decimation_filter(sample_rate, bandwidth)
+    factors, rate, cutoff = planned(sample_rate, bandwidth)
+
+    # Cover the skirt of the 4th-order filter as well as its passband.
+    kept = min(10 * cutoff, rate / 2)
+    assert_fir_stages_decimate(stages, decimation, sample_rate, factors, cutoff, kept)
+    (b, a), _ = stages[-1]
+    expected_b, expected_a = signal.butter(4, cutoff / (rate / 2), btype="low")
+    np.testing.assert_allclose(b, expected_b, rtol=1e-9)
+    np.testing.assert_allclose(a, expected_a, rtol=1e-9)
+
+
+@pytest.mark.parametrize("sample_rate", DECIMATED_RATES)
+@pytest.mark.parametrize("make, bandwidth", WIDE_FM_CHANNELS)
+def test_a_wide_fm_channel_is_filtered_last_with_a_straight_phase(make, bandwidth, sample_rate):
+    stages, decimation = make()._design_decimation_filter(sample_rate, bandwidth)
+    factors, rate, cutoff = planned(sample_rate, bandwidth)
+
+    # The stages keep free of folds all that the channel filter lets through.
+    kept = min(1.25 * cutoff, 0.49 * rate)
+    assert_fir_stages_decimate(stages, decimation, sample_rate, factors, cutoff, kept)
+    (taps, one), _ = stages[-1]
+    np.testing.assert_array_equal(one, [1.0])
+    np.testing.assert_allclose(taps, straight_channel_taps(rate, cutoff), atol=1e-12)
+    # The same taps read from either end: every frequency is delayed alike.
+    np.testing.assert_array_equal(taps, taps[::-1])
+    # The channel passes as it is, and 1.25 times its edge away the rest is gone.
+    inside = gain(stages, sample_rate, np.linspace(0, bandwidth / 2, 200))
+    assert np.max(np.abs(20 * np.log10(inside))) < 0.02
+    outside = gain(stages, sample_rate, np.linspace(1.25 * bandwidth / 2, rate / 2, 200))
+    assert -20 * np.log10(outside.max()) > 67
+
+
+@pytest.mark.parametrize(
+    "sample_rate, bandwidth, decimation",
+    [
+        (1_024_000, 200_000, 4),
+        (2_048_000, 200_000, 8),
+        (2_400_000, 200_000, 9),
+        (8_000_000, 200_000, 30),
+        (20_000_000, 200_000, 80),
+        # 160 kHz and less fit the 200 kS/s that every narrower channel gets.
+        (1_024_000, 160_000, 5),
+        (1_024_000, 150_000, 5),
+        (8_000_000, 150_000, 40),
+        (1_024_000, 12_500, 5),
+    ],
+)
+def test_a_broadcast_channel_gets_a_rate_of_1_25_times_its_width(
+    sample_rate, bandwidth, decimation
+):
+    assert fm()._design_decimation_filter(sample_rate, bandwidth)[1] == decimation
+    assert fm_stereo()._design_decimation_filter(sample_rate, bandwidth)[1] == decimation
+
+
+def test_the_straight_phase_starts_at_50_khz():
+    (_, below), _ = fm()._design_decimation_filter(2_400_000, 49_999)[0][-1]
+    (_, at), _ = fm()._design_decimation_filter(2_400_000, 50_000)[0][-1]
+
+    assert len(below) == 5  # The 4th-order channel filter.
+    np.testing.assert_array_equal(at, [1.0])
+
+
+@pytest.mark.parametrize(
+    "rate, edge, count, stop",
+    [
+        (256_000, 100_000, 47, 125_000),
+        (200_000, 25_000, 141, 31_250),
+        # 1.25 times the edge is past half the rate here, so the filter stops at 0.49 of it.
+        (250_000, 100_000, 51, 122_500),
+    ],
+)
+def test_the_straight_channel_filter_passes_to_its_edge_and_is_70_db_down_at_its_stop(
+    rate, edge, count, stop
+):
+    taps = straight_channel_taps(rate, edge)
+    frequencies = np.linspace(0, rate / 2, 20_001)
+    shape = 20 * np.log10(np.abs(signal.freqz(taps, 1, worN=frequencies, fs=rate)[1]) + 1e-300)
+
+    assert len(taps) == count
+    np.testing.assert_array_equal(taps, taps[::-1])
+    assert np.max(np.abs(shape[frequencies <= edge])) < 0.005
+    assert np.max(shape[frequencies >= stop]) < -69
+    # Just inside the stop it is not there yet: the filter is no longer than it has to be.
+    assert np.max(shape[frequencies >= edge + 0.8 * (stop - edge)]) > -60
+
+
+@pytest.mark.parametrize("sample_rate", DECIMATED_RATES)
+@pytest.mark.parametrize("make, bandwidth", FM_CHANNELS)
+def test_fm_rejects_whatever_its_decimation_folds_onto_the_channel(make, bandwidth, sample_rate):
+    stages, decimation = make()._design_decimation_filter(sample_rate, bandwidth)
+    rate = sample_rate / decimation
+    cutoff = min(bandwidth / 2, 0.4 * rate)
+    # The Butterworth rolls off all the way to Nyquist. Count folds into its skirt too.
+    reach = rate / 2 if bandwidth < 50_000 else min(1.25 * cutoff, 0.49 * rate)
+
+    # The 4th-order stages that were here before gave as little as 4 dB.
+    assert least_rejection(stages, sample_rate, reach) > 75
+    # And the FIR stages pass the channel as it is.
+    passed = gain(stages[:-1], sample_rate, np.linspace(0, cutoff, 200))
+    assert np.max(np.abs(20 * np.log10(passed))) < 0.01
+
+
+@pytest.mark.parametrize("sample_rate", DECIMATED_RATES)
+@pytest.mark.parametrize("make, bandwidth", WIDE_FM_CHANNELS)
+def test_what_is_past_the_stop_of_a_wide_fm_channel_is_gone_wherever_it_lands(
+    make, bandwidth, sample_rate
+):
+    stages, decimation = make()._design_decimation_filter(sample_rate, bandwidth)
+    # 1.25 times the channel edge, or 0.49 of the rate where that is less, as at 20 MS/s.
+    stop = min(1.25 * bandwidth / 2, 0.49 * sample_rate / decimation)
+
+    outside = gain(stages, sample_rate, np.linspace(stop, sample_rate / 2, 200_000))
+    assert -20 * np.log10(outside.max()) > 67
+
+
+def test_the_fold_free_filter_is_the_anti_alias_filter_when_nothing_more_is_kept():
+    np.testing.assert_array_equal(
+        fold_free_taps(2_048_000, 8, 100_000, 100_000), anti_alias_taps(2_048_000, 8, 100_000)
+    )
+
+
+def test_the_fold_free_filter_keeps_folds_off_more_than_it_passes():
+    # To 256 kS/s: passes 100 kHz, and nothing may fold onto 125 kHz and less.
+    taps = fold_free_taps(1_024_000, 4, 100_000, 125_000)
+    frequencies = np.linspace(0, 512_000, 20_001)
+    shape = 20 * np.log10(np.abs(signal.freqz(taps, 1, worN=frequencies, fs=1_024_000)[1]))
+
+    assert len(taps) == 167
+    assert np.max(np.abs(shape[frequencies <= 100_000])) < 0.01
+    # What folds onto 125 kHz and less starts at 256 - 125 = 131 kHz.
+    assert np.max(shape[frequencies >= 131_000]) < -78
+    # Just before that it is not there yet: the filter is no longer than it has to be.
+    assert np.max(shape[frequencies >= 125_000]) > -60
+
+
+@pytest.mark.parametrize(
+    "rate, edge, stop",
+    [
+        (256_000, 100_000, 125_000),
+        (200_000, 25_000, 31_250),
+        # 1.25 times the edge is past half the rate here.
+        (250_000, 100_000, 122_500),
+    ],
+)
+def test_the_straight_channel_filter_stops_at_1_25_times_its_edge_or_0_49_of_the_rate(
+    rate, edge, stop
+):
+    assert straight_channel_stop(rate, edge) == pytest.approx(stop)
+
+
+# Too slow to be decimated and too slow for 1.25 times the channel's width.
+@pytest.mark.parametrize("sample_rate", [220_000, 240_000])
+def test_a_wide_fm_channel_is_held_to_0_4_of_a_rate_that_cannot_hold_it(sample_rate):
+    stages, decimation = fm()._design_decimation_filter(sample_rate, 200_000)
+    limit = 0.4 * sample_rate
+
+    assert decimation == 1
+    np.testing.assert_allclose(stages[-1][0][0], straight_channel_taps(sample_rate, limit))
+    assert limit < edge(stages, sample_rate, limit) < 1.25 * limit
+
+
+@pytest.mark.parametrize("sample_rate", [250_000, 1_024_000, 2_048_000, 20_000_000])
+def test_a_200_khz_fm_channel_is_passed_whole_where_the_rate_holds_it(sample_rate):
+    stages, _ = fm()._design_decimation_filter(sample_rate, 200_000)
+
+    assert 100_000 < edge(stages, sample_rate, 100_000) < 125_000
+
+
+# Below 400 kS/s nothing is decimated, also below the 200 kS/s that FM decimates to.
+@pytest.mark.parametrize("sample_rate", [150_000, 250_000])
+def test_without_decimation_fm_has_the_channel_filter_alone(sample_rate):
+    stages, decimation = fm()._design_decimation_filter(sample_rate, 12_500)
+
+    assert decimation == 1
+    assert [factor for _, factor in stages] == [1]
+    assert len(stages[0][0][1]) == 5  # The 4th-order channel filter.
+
+
+def test_the_filter_start_counts_outputs_across_short_chunks():
+    # Two FIRs span 6 + 3 * 4 = 18 input samples of history. After decimation
+    # by six, outputs 3 and 4 give the first reliable phase difference.
+    stages = [((np.ones(7), [1]), 3), ((np.ones(5), [1]), 2)]
+    start = FMFilterStart(stages)
+    assert [start.take(n) for n in (1, 0, 2, 5, 2)] == [1, 0, 2, 1, 0]
+
+
+def test_the_filter_start_rounds_up_and_leaves_an_iir_alone():
+    stages = [((np.ones(8), [1]), 3), (signal.butter(4, 0.1), 1)]
+    assert FMFilterStart(stages).take(20) == 4
+    assert FMFilterStart(stages[1:]).take(20) == 0
+
+
+def test_each_fm_stage_runs_through_the_decimator_for_its_kind():
+    for make in (fm, fm_stereo):
+        demodulator = make()
+        demodulator._set_up_decimation(2_400_000, 12_500)
+        assert [type(stage) for stage in demodulator.decimators] == [
+            Decimator,
+            Decimator,
+            IIRDecimator,
+        ]
+
+    decoder = sstv()
+    decoder._process_iq_audio(np.ones(1000, complex), 2_400_000, 12_500, 0)
+    assert [type(stage) for stage in decoder._decimators] == [Decimator, Decimator, IIRDecimator]
+
+
+def channel_beside_a_neighbour(sample_rate, count, distance, level):
+    """A carrier at -40 dBFS in the VFO channel and one at ``level`` dBFS ``distance`` Hz above it."""
     times = np.arange(count) / sample_rate
     wanted = 0.01 * np.exp(2j * np.pi * (VFO_OFFSET + 500) * times)
-    neighbour = 10 ** (-10 / 20) * np.exp(2j * np.pi * (VFO_OFFSET + distance) * times)
+    neighbour = 10 ** (level / 20) * np.exp(2j * np.pi * (VFO_OFFSET + distance) * times)
     return (wanted + neighbour).astype(np.complex64)
 
 
 # The neighbour is outside the bandwidth the VFO asks for and inside the filter that the
 # old limit gave at 20 MS/s: 100 kHz for AM and SSB, 20 kHz for FM.
 @pytest.mark.parametrize(
-    "demodulator_class, modulation, bandwidth, distance, kwargs",
+    "demodulator_class, modulation, bandwidth, distance, level, kwargs, sample_rate",
     [
-        pytest.param(AMDemodulator, "am", 10_000, 30_000, {}, id="am"),
-        pytest.param(SSBDemodulator, "usb", 2_700, 30_000, {"mode": "usb"}, id="ssb"),
-        pytest.param(FMDemodulator, "fm", 12_500, 19_000, {}, id="fm"),
+        pytest.param(AMDemodulator, "am", 10_000, 30_000, -10, {}, 20_000_000, id="am"),
+        pytest.param(
+            SSBDemodulator, "usb", 2_700, 30_000, -10, {"mode": "usb"}, 20_000_000, id="ssb"
+        ),
+        pytest.param(FMDemodulator, "fm", 12_500, 19_000, -10, {}, 20_000_000, id="fm"),
+        # A fifth of the SDR rate away, where FM's first stage folds it onto the channel.
+        pytest.param(
+            FMDemodulator, "fm", 12_500, 4_000_000, 0, {}, 20_000_000, id="fm-first-stage"
+        ),
+        pytest.param(
+            FMStereoDemodulator,
+            "fm_stereo",
+            200_000,
+            4_000_000,
+            0,
+            {},
+            20_000_000,
+            id="fm-stereo-first-stage",
+        ),
+        # 200 kHz away, where the last decimation folds it onto the centre of the channel.
+        pytest.param(
+            FMDemodulator, "fm", 200_000, 200_000, 0, {}, 20_000_000, id="fm-200k-last-stage"
+        ),
+        pytest.param(
+            FMStereoDemodulator,
+            "fm_stereo",
+            200_000,
+            200_000,
+            0,
+            {},
+            2_048_000,
+            id="fm-stereo-200k-one-stage",
+        ),
     ],
 )
-def test_the_running_demodulator_reads_only_its_channel_at_a_high_rate(
-    demodulator_class, modulation, bandwidth, distance, kwargs
+def test_the_running_demodulator_reads_only_its_channel(
+    demodulator_class, modulation, bandwidth, distance, level, kwargs, sample_rate
 ):
-    sample_rate = 20_000_000
     count = 2 * (sample_rate // 10)  # Two chunks of 0.1 s, about what a receiver sends.
-    chunks = np.split(channel_beside_a_neighbour(sample_rate, count, distance), 2)
+    chunks = np.split(channel_beside_a_neighbour(sample_rate, count, distance, level), 2)
     session_id = f"channel-filter-{modulation}"
     manager = VFOManager()
     manager.update_vfo_state(
@@ -226,5 +530,5 @@ def test_the_running_demodulator_reads_only_its_channel_at_a_high_rate(
         manager._session_vfo_states.pop(session_id, None)
 
     assert demodulator.stats["errors"] == 0
-    # The carrier in the channel, without the neighbour 30 dB above it.
+    # The carrier in the channel, without the neighbour 30 or 40 dB above it.
     assert demodulator.last_rf_power_db == pytest.approx(-40.0, abs=1.0)

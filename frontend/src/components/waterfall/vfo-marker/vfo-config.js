@@ -80,7 +80,7 @@ export const DEMODULATORS = {
         internalName: 'FM_STEREO',
         displayName: 'FMS',
         get description() { return t('vfo_config.stereo_frequency_modulation', { defaultValue: 'Stereo Frequency Modulation' }); },
-        defaultBandwidth: 150000, // 150 kHz for broadcast FM
+        defaultBandwidth: 200000, // a broadcast FM channel, which 150 kHz cuts into
         minBandwidth: 3000, // match the FM stereo demodulator's minimum channel width
         maxBandwidth: 200000,
         bandwidthType: 'double-sided',

@@ -25,7 +25,7 @@ import numpy as np
 from scipy import signal
 
 from common.audio_queue_config import get_audio_queue_config
-from demodulators.dsp import IIRDecimator, Mixer
+from demodulators.dsp import Decimator, FMFilterStart, IIRDecimator, Mixer, fm_decimation_stages
 from vfos.state import VFOManager
 
 logger = logging.getLogger("fm-stereo-demodulator")
@@ -74,7 +74,7 @@ class FMStereoDemodulator(threading.Thread):
         self.audio_buffer = np.array([], dtype=np.float32)
 
         # Processing state
-        self.last_sample = 0 + 0j
+        self.last_sample: Optional[complex] = None
         self.mixer = Mixer()
         self.sdr_sample_rate = None
         self.current_center_freq = None
@@ -82,7 +82,7 @@ class FMStereoDemodulator(threading.Thread):
 
         # Filters (will be initialized when we know sample rates)
         self.decimation_filter: Optional[Tuple[np.ndarray, int]] = None
-        self.decimators: List[IIRDecimator] = []
+        self.decimators: List[Decimator | IIRDecimator] = []
         self.audio_filter_left: Optional[np.ndarray] = None
         self.audio_filter_right: Optional[np.ndarray] = None
         self.pilot_filter: Optional[np.ndarray] = None
@@ -178,7 +178,7 @@ class FMStereoDemodulator(threading.Thread):
             return old_state[:new_len]
 
     def _design_decimation_filter(self, sdr_rate, bandwidth):
-        """Design cascaded decimation filters for efficient multi-stage decimation.
+        """Design the decimation stages and channel filter, see ``fm_decimation_stages``.
 
         Full stereo decoding needs the MPX signal up to 53 kHz:
         - L+R: 0-15 kHz (baseband)
@@ -186,64 +186,18 @@ class FMStereoDemodulator(threading.Thread):
         - L-R: 23-53 kHz (38 kHz ± 15 kHz DSB-SC)
 
         Narrow VFO settings deliberately sacrifice stereo content for selectivity.
-
-        Uses cascaded low-order (4th) IIR filters to avoid numerical instability
-        while providing good anti-aliasing at high decimation ratios.
         """
-        # Calculate decimation factor to get to ~200 kHz intermediate rate
-        # This preserves the full stereo MPX signal (0-53 kHz)
-        target_rate = 200e3
-        total_decimation = int(sdr_rate / target_rate)
-        total_decimation = max(1, total_decimation)
-
-        # Honor narrow VFO settings even when they remove the stereo multiplex.
-        min_bandwidth = 3e3
-        effective_bandwidth = max(bandwidth, min_bandwidth)
-
-        # For high decimation ratios, use 2-stage cascaded decimation
-        # This avoids numerical instability and provides better anti-aliasing
-        stages = []
-
-        if total_decimation <= 10:
-            # Single stage for low decimation
-            nyquist = sdr_rate / 2.0
-            cutoff = effective_bandwidth / 2.0
-            # A normalized lower bound would widen a 3 kHz channel at high SDR rates.
-            normalized_cutoff = min(0.4, cutoff / nyquist)
-            b, a = signal.butter(4, normalized_cutoff, btype="low")
-            stages.append(((b, a), total_decimation))
-        else:
-            # Two-stage cascaded decimation for better anti-aliasing
-            # Stage 1: Decimate by 5
-            stage1_decimation = 5
-            nyquist1 = sdr_rate / 2.0
-            # Cutoff at 80% of post-stage1 Nyquist for anti-aliasing
-            cutoff1 = (sdr_rate / stage1_decimation) * 0.4
-            normalized_cutoff1 = min(0.4, max(0.01, cutoff1 / nyquist1))
-            b1, a1 = signal.butter(4, normalized_cutoff1, btype="low")
-            stages.append(((b1, a1), stage1_decimation))
-
-            # Stage 2: Decimate by remaining factor
-            stage2_decimation = total_decimation // stage1_decimation
-            if stage2_decimation > 1:
-                rate_after_stage1 = sdr_rate / stage1_decimation
-                nyquist2 = rate_after_stage1 / 2.0
-                # Apply the selected channel width after the first decimation stage.
-                cutoff2 = min(
-                    effective_bandwidth / 2.0, (rate_after_stage1 / stage2_decimation) * 0.4
-                )
-                normalized_cutoff2 = min(0.4, cutoff2 / nyquist2)
-                b2, a2 = signal.butter(4, normalized_cutoff2, btype="low")
-                stages.append(((b2, a2), stage2_decimation))
-
-        # The stages multiply to less than total_decimation when it is not a multiple
-        # of 5 (12 at 2.4 MS/s gives 5 x 2), so report what they actually do.
-        return stages, int(np.prod([factor for _, factor in stages]))
+        return fm_decimation_stages(sdr_rate, max(bandwidth, 3e3))
 
     def _set_up_decimation(self, sdr_rate, bandwidth):
         """Design the decimation stages, start them from rest and return the design."""
         stages, total_decimation = self._design_decimation_filter(sdr_rate, bandwidth)
-        self.decimators = [IIRDecimator(b, a, step) for (b, a), step in stages]
+        self._filter_start = FMFilterStart(stages)
+        self.last_sample = None
+        self.decimators = [
+            Decimator(b, step) if len(a) == 1 else IIRDecimator(b, a, step)
+            for (b, a), step in stages
+        ]
         return stages, total_decimation
 
     def _decimate(self, samples):
@@ -251,6 +205,10 @@ class FMStereoDemodulator(threading.Thread):
         for decimator in self.decimators:
             samples = decimator.process(samples)
         return samples
+
+    # The audio low-pass filters have this many taps at this rate after the stages.
+    AUDIO_TAPS = 101
+    AUDIO_TAPS_RATE = 200e3
 
     def _design_audio_filters(self, intermediate_rate):
         """Design audio low-pass filters for L and R channels.
@@ -266,7 +224,10 @@ class FMStereoDemodulator(threading.Thread):
         # Ensure normalized cutoff is valid (0 < f < 1)
         normalized_cutoff = min(0.45, max(0.01, normalized_cutoff))
 
-        numtaps = 101
+        # As long in time at every rate, so as steep in Hz: a fixed number of taps lets
+        # more of the 19 kHz pilot through as the rate rises.
+        half = round((self.AUDIO_TAPS - 1) / 2 * intermediate_rate / self.AUDIO_TAPS_RATE)
+        numtaps = max(self.AUDIO_TAPS, 2 * half + 1)
         filter_taps = signal.firwin(numtaps, normalized_cutoff, window="hamming")
 
         return filter_taps
@@ -585,7 +546,9 @@ class FMStereoDemodulator(threading.Thread):
 
                 # Measure RF signal power AFTER filtering (within VFO bandwidth)
                 # Calculate on every chunk for accurate squelch operation (if added later)
-                signal_power = np.mean(np.abs(decimated) ** 2)
+                skip = self._filter_start.take(len(decimated))
+                settled = decimated[skip:]
+                signal_power = np.mean(np.abs(settled) ** 2) if len(settled) else 0.0
                 # A Python float: the reading goes out in a socket message, which
                 # cannot carry the float32 that complex64 samples give.
                 rf_power_db = float(10 * np.log10(signal_power + 1e-10))
@@ -605,6 +568,7 @@ class FMStereoDemodulator(threading.Thread):
 
                 # Step 3: FM demodulation (produces MPX signal)
                 mpx_signal = self._fm_demodulate(decimated)
+                mpx_signal[:skip] = 0
 
                 # Step 4: Stereo decoding
                 left_audio, right_audio = self._decode_stereo(mpx_signal, intermediate_rate)
