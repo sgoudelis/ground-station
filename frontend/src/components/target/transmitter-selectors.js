@@ -172,6 +172,7 @@ const transmitterOptionFields = [
     'downlink_low',
     'downlink_high',
     'baud',
+    'deviation',
     'alive',
 ];
 

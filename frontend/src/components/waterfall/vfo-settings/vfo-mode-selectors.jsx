@@ -11,7 +11,7 @@ import { useTranslation } from 'react-i18next';
 import { BANDWIDTHS, STEP_SIZES } from './vfo-constants.js';
 import { DECODER_SUPPORT } from '../decoder-parameters.js';
 import { formatDecoderParamsSummary } from './vfo-formatters.js';
-import { isLockedBandwidth } from '../vfo-marker/vfo-config.js';
+import { fskLockBandwidth, isLockedBandwidth } from '../vfo-marker/vfo-config.js';
 
 const sameIdentifier = (left, right) => {
     if (left == null || right == null) {
@@ -315,7 +315,7 @@ export const DataDecoderSelector = ({
                 else if (newValue === 'aprs') updates.bandwidth = 12500;
                 else if (newValue === 'radiosonde') updates.bandwidth = 20000;
                 else if (newValue === 'adsb') updates.bandwidth = 2000000;
-                else if (['gmsk', 'gfsk', 'bpsk'].includes(newValue)) {
+                else if (['fsk', 'gmsk', 'gfsk', 'bpsk'].includes(newValue)) {
                     const lockedTransmitterTrackerId = vfo?.lockedTransmitterTrackerId;
                     const lockedTransmitter = vfo?.lockedTransmitterId
                         ? transmitters.find((tx) => {
@@ -328,7 +328,11 @@ export const DataDecoderSelector = ({
                             return sameIdentifier(tx.trackerId, lockedTransmitterTrackerId);
                         })
                         : null;
-                    if (lockedTransmitter && lockedTransmitter.baud) {
+                    if (newValue === 'fsk') {
+                        if (lockedTransmitter?.baud) {
+                            updates.bandwidth = fskLockBandwidth(lockedTransmitter);
+                        }
+                    } else if (lockedTransmitter?.baud) {
                         updates.bandwidth = lockedTransmitter.baud * 3;
                         updates.transmitterBaud = lockedTransmitter.baud;
                     } else {
